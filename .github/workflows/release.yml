@@ -61,6 +61,7 @@ jobs:
           tauriScript: pnpm exec tauri
 
   arch-linux:
+    needs: linux-deb-appimage
     runs-on: ubuntu-24.04
     container:
       image: archlinux:latest
@@ -74,30 +75,72 @@ jobs:
           pacman -S --noconfirm \
             base-devel curl wget file git openssl \
             webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg \
-            nodejs npm rustup github-cli alsa-lib pkgconf
+            nodejs npm rustup github-cli alsa-lib pkgconf \
+            zstd shadow util-linux
           rustup default stable
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Install Tauri CLI and build on Arch Linux
+      - name: Install Tauri CLI and build binary on Arch Linux
         run: |
           cargo install tauri-cli --locked
-          cargo tauri build
+          cargo tauri build --no-bundle
 
-      - name: Package and upload Arch Linux build to Release
+      - name: Package .pkg.tar.zst and upload to Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          mkdir -p dist-arch
-          find src-tauri/target/release -maxdepth 1 -type f -executable ! -name "*.d" -exec cp -v {} dist-arch/ \; 2>/dev/null || true
-          find src-tauri/target/release/bundle -type f \( -name "*.AppImage" -o -name "*.tar.gz" -o -name "*.pkg.tar.zst" \) -exec cp -v {} dist-arch/ \; 2>/dev/null || true
-          ARCHIVE_NAME="auroramp-${VERSION}-arch-x86_64.tar.gz"
-          tar -czf "${ARCHIVE_NAME}" -C dist-arch .
-          gh release upload "${GITHUB_REF_NAME}" "${ARCHIVE_NAME}" --clobber --repo "$GITHUB_REPOSITORY"
-          
+          RAW_VERSION="${GITHUB_REF_NAME#v}"
+          PKGVER="${RAW_VERSION//-/_}"
+
+          mkdir -p arch-pkg/src
+          BIN_PATH="$(find src-tauri/target/release -maxdepth 1 -type f -executable ! -name '*.d' ! -name '*.so' -print -quit)"
+          test -n "$BIN_PATH" || { echo "Compiled binary not found!"; exit 1; }
+          cp "$BIN_PATH" arch-pkg/src/auroramp
+
+          if [ -f "src-tauri/icons/128x128.png" ]; then
+            cp "src-tauri/icons/128x128.png" arch-pkg/src/auroramp.png
+          fi
+
+          cat <<EOF > arch-pkg/PKGBUILD
+          pkgname=auroramp
+          pkgver=${PKGVER}
+          pkgrel=1
+          pkgdesc="AuroraMP"
+          arch=('x86_64')
+          license=('custom')
+          depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'librsvg' 'alsa-lib' 'openssl')
+          options=('!strip' '!debug')
+
+          package() {
+            install -Dm755 "\$srcdir/auroramp" "\$pkgdir/usr/bin/auroramp"
+
+            if [ -f "\$srcdir/auroramp.png" ]; then
+              install -Dm644 "\$srcdir/auroramp.png" "\$pkgdir/usr/share/icons/hicolor/128x128/apps/auroramp.png"
+            fi
+
+            install -dm755 "\$pkgdir/usr/share/applications"
+            cat <<DESKTOP > "\$pkgdir/usr/share/applications/auroramp.desktop"
+          [Desktop Entry]
+          Name=AuroraMP
+          Exec=/usr/bin/auroramp
+          Icon=auroramp
+          Type=Application
+          Categories=AudioVideo;Player;
+          DESKTOP
+          }
+          EOF
+
+          useradd -m builder
+          chown -R builder:builder arch-pkg
+          runuser -u builder -- env PKGEXT='.pkg.tar.zst' bash -c 'cd arch-pkg && makepkg -f --noconfirm'
+
+          PKG_FILE="$(find arch-pkg -maxdepth 1 -type f -name '*.pkg.tar.zst' -print -quit)"
+          test -n "$PKG_FILE" || { echo "Failed to build .pkg.tar.zst!"; exit 1; }
+
+          gh release upload "${GITHUB_REF_NAME}" "${PKG_FILE}" --clobber --repo "$GITHUB_REPOSITORY"
+
   windows:
     runs-on: windows-latest
     steps:
