@@ -81,13 +81,14 @@ export function ImportButton({ onImported }: ImportButtonProps) {
       const uploaded = await uploadFile(file);
 
       if (uploaded?.track) {
+        URL.revokeObjectURL(localPreviewUrl);
         newTracks.push(uploaded.track);
       } else {
         const localDuration = await readAudioDuration(localPreviewUrl);
         newTracks.push({
           id: `track-${file.name}-${file.size}-${Date.now()}-${i}`,
           title: baseName,
-          author: 'Uploaded MP3',
+          author: 'Local audio',
           duration: localDuration ? Math.round(localDuration) : 0,
           thumbnail: '',
           url: localPreviewUrl,
@@ -131,7 +132,7 @@ export function ImportButton({ onImported }: ImportButtonProps) {
       <input
         ref={fileInput}
         type="file"
-        accept="audio/*,.mp3,.wav,.ogg"
+        accept="audio/*,.mp3,.wav,.ogg,.oga,.flac,.m4a,.aac,.opus,.webm"
         multiple
         className="hidden"
         onChange={(e) => {

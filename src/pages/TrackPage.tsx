@@ -1,28 +1,28 @@
-import { Play } from 'lucide-react';
-// AURORA_PATCH: Track Detail Page - Destination for Discord RPC "Show Track" button
 'use client';
 
-import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+// AURORA_PATCH: Track Detail Page - Destination for Discord RPC "Show Track" button
+import { Play } from 'lucide-react';
+import { useParams } from 'next/navigation';
 import { usePlayerStore } from '@/store/usePlayerStore';
-import { useJamStore } from '@/store/useJamStore';
-import { useSettingsStore } from '@/store/useSettingsStore';
 // AURORA_FIX_TRACKPAGE_DUR_V1
 import { isUsableDuration } from '@/lib/audioDuration';
 import { formatTime } from '@/lib/utils';
 import { useState } from 'react';
+import { apiInspectAudioQuality, type AudioQualityInfo } from '@/lib/api';
 
 export default function TrackDetailPage() {
   const params = useParams();
-  const router = useRouter();
   const trackId = params?.id as string;
 
   const tracks = usePlayerStore((s) => s.tracks);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const setCurrentTrack = usePlayerStore((s) => s.setCurrentTrack);
 
-  const createJam = useJamStore((s) => s.createJam);
   const [copied, setCopied] = useState(false);
+  const [quality, setQuality] = useState<AudioQualityInfo | null>(null);
+  const [qualityTrackId, setQualityTrackId] = useState<string | null>(null);
+  const [qualityBusy, setQualityBusy] = useState(false);
+  const [qualityError, setQualityError] = useState<string | null>(null);
 
   // Find track from library or fallback to currently playing track if matching
   const track =
@@ -42,6 +42,26 @@ export default function TrackDetailPage() {
       setTimeout(() => setCopied(false), 2000);
     }
   };
+
+  const inspectQuality = async () => {
+    if (!track?.filePath) return;
+    setQualityBusy(true);
+    setQualityError(null);
+    try {
+      setQuality(await apiInspectAudioQuality(track.filePath));
+      setQualityTrackId(track.id);
+    } catch (error) {
+      setQuality(null);
+      setQualityTrackId(track.id);
+      setQualityError(
+        error instanceof Error ? error.message : 'Could not inspect this audio file.'
+      );
+    } finally {
+      setQualityBusy(false);
+    }
+  };
+
+  const displayedQuality = qualityTrackId === track?.id ? quality : null;
 
   return (
     <div className="space-y-5 font-mono text-xs max-w-2xl">
@@ -96,17 +116,6 @@ export default function TrackDetailPage() {
               </span>
             </div>
 
-            <div className="flex justify-between border-b border-[var(--term-border)] pb-1">
-              <span className="text-[var(--term-text-muted)]">Listen Along:</span>
-              <span
-                className={
-                  false ? 'text-red-300'
-                    : 'text-[var(--term-text-dim)]'
-                }
-              >
-                'Disabled'
-              </span>
-            </div>
           </div>
         </div>
 
@@ -135,6 +144,101 @@ export default function TrackDetailPage() {
           </div>
         )}
       </div>
+
+      <details className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
+        <summary className="cursor-pointer font-semibold text-sm text-[var(--term-text-bright)]">
+          Audio Quality Inspector
+        </summary>
+        <div className="mt-3 space-y-3">
+          <p className="text-[var(--term-text-muted)]">
+            Reads the local file&apos;s technical metadata. A lossless codec or
+            high lossy bitrate does not prove the quality of the original source.
+          </p>
+          <button
+            type="button"
+            onClick={() => void inspectQuality()}
+            disabled={!track?.filePath || qualityBusy}
+            className="border border-[var(--term-border-bright)] px-3 py-1.5 text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] disabled:opacity-40"
+          >
+            {qualityBusy ? '[ Inspecting... ]' : '[ Inspect Local File ]'}
+          </button>
+          {!track?.filePath && (
+            <p className="text-amber-300">
+              No managed local audio file is available for this track.
+            </p>
+          )}
+          {qualityError && (
+            <p role="alert" className="text-red-300">
+              {qualityError}
+            </p>
+          )}
+          {displayedQuality && (
+            <>
+              <dl className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
+                {[
+                  ['Codec', displayedQuality.codec],
+                  ['Container', displayedQuality.container],
+                  [
+                    'Bitrate',
+                    displayedQuality.bitrateKbps
+                      ? `${displayedQuality.bitrateKbps} kb/s`
+                      : 'Unavailable',
+                  ],
+                  [
+                    'Sample rate',
+                    displayedQuality.sampleRateHz
+                      ? `${displayedQuality.sampleRateHz} Hz`
+                      : 'Unavailable',
+                  ],
+                  [
+                    'Bit depth',
+                    displayedQuality.bitDepth
+                      ? `${displayedQuality.bitDepth} bit`
+                      : 'Unavailable',
+                  ],
+                  [
+                    'Channels',
+                    displayedQuality.channels?.toString() ?? 'Unavailable',
+                  ],
+                  ['Duration', formatTime(displayedQuality.durationSeconds)],
+                  [
+                    'File size',
+                    `${(displayedQuality.fileSizeBytes / 1024 / 1024).toFixed(2)} MiB`,
+                  ],
+                  [
+                    'Codec class',
+                    displayedQuality.losslessCodec == null
+                      ? 'Unknown'
+                      : displayedQuality.losslessCodec
+                        ? 'Lossless codec'
+                        : 'Lossy codec',
+                  ],
+                  ['Library source', track?.source ?? 'Unknown'],
+                ].map(([label, value]) => (
+                  <div
+                    key={label}
+                    className="flex justify-between gap-3 border-b border-[var(--term-border)] py-1"
+                  >
+                    <dt className="text-[var(--term-text-muted)]">{label}:</dt>
+                    <dd className="text-right text-[var(--term-text-bright)]">
+                      {value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <ul className="space-y-1 text-[11px] text-[var(--term-text-muted)]">
+                {displayedQuality.notes.map((note) => (
+                  <li key={note}>• {note}</li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-[var(--term-text-dim)]">
+                Track metadata: {track?.title} — {track?.author}
+                {track?.album ? ` — ${track.album}` : ''}
+              </p>
+            </>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

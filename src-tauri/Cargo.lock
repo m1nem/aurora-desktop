@@ -173,6 +173,7 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "sqlx",
+ "symphonia",
  "tauri",
  "tauri-build",
  "tauri-plugin-log",

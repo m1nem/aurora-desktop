@@ -1,9 +1,10 @@
-import { Play, Pause } from 'lucide-react';
-// AURORA_PATCH: TrackList v3 - Clean CLI aesthetics
 'use client';
 
-import { apiFetch } from '@/lib/api';
+// AURORA_PATCH: TrackList v3 - Clean CLI aesthetics
+import { Play, Pause } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { isQueueSelectionMode } from '@/lib/downloadQueue';
+import { useDownloadQueueStore } from '@/store/useDownloadQueueStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { AddToPlaylistMenu } from './AddToPlaylistMenu';
@@ -28,14 +29,17 @@ export function TrackList({
   allowRemove = false,
 }: TrackListProps) {
   const tracks = usePlayerStore((s) => s.tracks);
-  const addTrack = usePlayerStore((s) => s.addTrack);
-  const updateTrack = usePlayerStore((s) => s.updateTrack);
   const removeTrack = usePlayerStore((s) => s.removeTrack);
   const setCurrentTrack = usePlayerStore((s) => s.setCurrentTrack);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
   const ytdlpEnabled = useSettingsStore((s) => s.plugins.ytdlp);
+  const selectedItems = useDownloadQueueStore((s) => s.selectedItems);
+  const addSelection = useDownloadQueueStore((s) => s.addSelection);
+  const removeSelection = useDownloadQueueStore((s) => s.removeSelection);
+  const isBusy = useDownloadQueueStore((s) => s.isBusy);
+  const downloadSingle = useDownloadQueueStore((s) => s.downloadSingle);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
@@ -58,37 +62,10 @@ export function TrackList({
       );
       return;
     }
-    if (downloading) return;
+    if (downloading || isBusy) return;
     setDownloading(r.id);
     try {
-      const params = new URLSearchParams({
-        id: r.id,
-        title: r.title,
-        author: r.author,
-        duration: String(r.duration ?? 0),
-        thumbnail: r.thumbnail ?? '',
-      });
-      if (r.album) params.set('album', r.album);
-      params.set('external', '1');
-      const res = await apiFetch(`/api/download?${params.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Download failed');
-
-      const track: Track = data.track ?? {
-        id: r.id,
-        title: r.title,
-        author: r.author,
-        album: r.album,
-        duration: r.duration,
-        thumbnail: r.thumbnail,
-        url: data.url,
-        source: 'youtube',
-      };
-      if (tracks.some((t) => t.id === track.id)) {
-        updateTrack(track.id, track);
-      } else {
-        addTrack(track);
-      }
+      const track = await downloadSingle(r);
       setCurrentTrack(track);
     } catch (e) {
       setNotice(
@@ -178,6 +155,8 @@ export function TrackList({
 
           const isCurrent = currentTrack?.id === id;
           const isLoading = downloading === id;
+          const isSelected = isSearch && selectedItems.some((entry) => entry.id === id);
+          const selectionMode = isQueueSelectionMode(selectedItems);
           const indexNum = String(i + 1).padStart(2, '0');
 
           return (
@@ -253,28 +232,57 @@ export function TrackList({
 
               {/* Actions */}
               <div
-                className="flex items-center gap-1.5 shrink-0"
+                className="group/download flex items-center gap-1.5 shrink-0"
                 onClick={(e) => e.stopPropagation()}
               >
                 {!isSearch && <AddToPlaylistMenu trackId={id} />}
 
                 {isSearch ? (
-                  <button
-                    onClick={() => downloadAndPlay(sr)}
-                    disabled={isLoading}
-                    title={
-                      ytdlpEnabled
-                        ? 'Download this external track into the local library'
-                        : 'Enable the optional yt-dlp plugin to download'
-                    }
-                    className="px-2.5 py-1 border border-[var(--term-border-bright)] text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] transition-none text-xs disabled:opacity-40"
-                  >
-                    {isLoading
-                      ? '[ Downloading... ]'
-                      : ytdlpEnabled
-                        ? '[ Download ]'
-                        : '[ Downloader Off ]'}
-                  </button>
+                  <>
+                    <button
+                      onClick={() => void downloadAndPlay(sr)}
+                      disabled={isLoading || (isBusy && !isLoading)}
+                      title={
+                        ytdlpEnabled
+                          ? 'Download this external track into the local library'
+                          : 'Enable the optional yt-dlp plugin to download'
+                      }
+                      className="px-2.5 py-1 border border-[var(--term-border-bright)] text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] transition-none text-xs disabled:opacity-40"
+                    >
+                      {isLoading
+                        ? '[ Downloading... ]'
+                        : ytdlpEnabled
+                          ? '[ Download ]'
+                          : '[ Downloader Off ]'}
+                    </button>
+                    <label
+                      className={cn(
+                        'inline-flex h-6 w-6 cursor-pointer items-center justify-center border border-[var(--term-border)] text-[var(--term-text-bright)] transition-opacity',
+                        selectionMode
+                          ? 'opacity-100'
+                          : 'pointer-events-none opacity-0 group-hover/download:pointer-events-auto group-hover/download:opacity-100 group-focus-within/download:pointer-events-auto group-focus-within/download:opacity-100'
+                      )}
+                      title={
+                        isSelected
+                          ? 'Remove from download selection'
+                          : 'Add to download selection'
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() =>
+                          isSelected
+                            ? removeSelection(id)
+                            : addSelection(sr)
+                        }
+                        aria-label={`${isSelected ? 'Remove' : 'Add'} ${sr.title} ${
+                          isSelected ? 'from' : 'to'
+                        } download selection`}
+                        className="h-3.5 w-3.5 accent-[var(--term-border-bright)]"
+                      />
+                    </label>
+                  </>
                 ) : (
                   <button
                     onClick={() => {

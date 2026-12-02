@@ -140,6 +140,13 @@ pub async fn ytdlp_status(state: State<'_, AppState>) -> AppResult<Value> {
     Ok(serde_json::to_value(ytdlp::status(&state.paths).await)?)
 }
 
+#[tauri::command]
+pub async fn install_ytdlp(state: State<'_, AppState>) -> AppResult<Value> {
+    Ok(serde_json::to_value(
+        ytdlp::install_or_update(&state.paths).await?,
+    )?)
+}
+
 /* ------------------------------------------------------------------ */
 /*  Utilities                                                         */
 /* ------------------------------------------------------------------ */

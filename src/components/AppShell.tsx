@@ -1,6 +1,7 @@
 // AURORA_PATCH: AppShell v6 - Local-first desktop shell
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { TitleBar } from './TitleBar';
@@ -10,7 +11,12 @@ import { ThemeInjector } from './ThemeInjector';
 import { PluginRuntime } from './PluginRuntime';
 import { ToastHost } from './ToastHost';
 import { StartupFiles } from './StartupFiles';
+import { OnboardingModal } from './OnboardingModal';
+import { DownloadQueueBar } from './DownloadQueueBar';
 import { cn } from '@/lib/utils';
+import { useSettingsStore } from '@/store/useSettingsStore';
+import { useToastStore } from '@/store/useToastStore';
+import { applyTitleBarMode, type TitleBarMode } from '@/lib/windowDecorations';
 
 const mobileNav = [
   { href: '/', label: 'Home' },
@@ -23,10 +29,43 @@ const mobileNav = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const titleBarMode = useSettingsStore((state) => state.titleBarMode);
+  const onboardingOpen = useSettingsStore((state) => state.onboardingOpen);
+  const setTitleBarMode = useSettingsStore((state) => state.setTitleBarMode);
+  const showToast = useToastStore((state) => state.showToast);
+  const lastAppliedMode = useRef<TitleBarMode>('custom');
+  const [appliedTitleBarMode, setAppliedTitleBarMode] =
+    useState<TitleBarMode | null>(() =>
+      titleBarMode === 'custom' ? 'custom' : null
+    );
+
+  useEffect(() => {
+    let active = true;
+    applyTitleBarMode(titleBarMode)
+      .then(() => {
+        lastAppliedMode.current = titleBarMode;
+        if (active) setAppliedTitleBarMode(titleBarMode);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setTitleBarMode(lastAppliedMode.current);
+        showToast(
+          `Could not apply ${titleBarMode} title bar: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [setTitleBarMode, showToast, titleBarMode]);
 
   return (
     <div className="flex flex-col min-h-dvh bg-[var(--term-bg)] text-[var(--term-text)] font-mono selection:bg-[var(--term-selection-bg)] selection:text-[var(--term-selection-text)]">
-      <TitleBar />
+      {titleBarMode === 'custom' && appliedTitleBarMode === 'custom' && (
+        <TitleBar />
+      )}
 
       <div className="flex flex-1 min-w-0">
         <Sidebar />
@@ -62,10 +101,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <Player />
+      <DownloadQueueBar />
       <ThemeInjector />
       <PluginRuntime />
       <ToastHost />
       <StartupFiles />
+      {onboardingOpen && <OnboardingModal />}
     </div>
   );
 }

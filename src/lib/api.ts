@@ -521,8 +521,29 @@ export interface YtDlpStatus {
   error: string | null;
 }
 
+export interface AudioQualityInfo {
+  container: string;
+  codec: string;
+  bitrateKbps: number | null;
+  sampleRateHz: number | null;
+  bitDepth: number | null;
+  channels: number | null;
+  durationSeconds: number;
+  fileSizeBytes: number;
+  losslessCodec: boolean | null;
+  notes: string[];
+}
+
+export function apiInspectAudioQuality(filePath: string) {
+  return call<AudioQualityInfo>('inspect_audio_quality', { filePath });
+}
+
 export function apiYtDlpStatus() {
   return call<YtDlpStatus>('ytdlp_status');
+}
+
+export function apiInstallYtDlp() {
+  return call<YtDlpStatus>('install_ytdlp');
 }
 
 export function apiSendEmail(to: string, subject: string, body: string) {

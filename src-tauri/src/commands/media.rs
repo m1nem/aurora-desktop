@@ -189,9 +189,7 @@ pub async fn download_track(
     }
 
     let file_name = format!("{id}.mp3");
-    let cached = std::fs::metadata(state.paths.downloads_dir.join(&file_name))
-        .map(|meta| meta.is_file() && meta.len() > 0)
-        .unwrap_or(false);
+    let cached = ytdlp::is_valid_audio_file(&state.paths.downloads_dir.join(&file_name));
     let absolute = ytdlp::download_audio(&state.paths, &id)
         .await
         .map_err(|error| {
@@ -369,4 +367,30 @@ pub async fn resolve_media_url(state: State<'_, AppState>, url: String) -> AppRe
     let file_path =
         resolve_legacy_media_url(&state.paths, &url).map(|path| path.to_string_lossy().to_string());
     Ok(serde_json::json!({ "url": url, "filePath": file_path }))
+}
+
+#[tauri::command]
+pub async fn inspect_audio_quality(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> AppResult<Value> {
+    let media_root =
+        state.paths.media_dir.canonicalize().map_err(|error| {
+            AppError::internal(format!("Could not access media storage: {error}"))
+        })?;
+    let canonical = std::path::PathBuf::from(file_path)
+        .canonicalize()
+        .map_err(|error| AppError::bad_request(format!("Could not open audio file: {error}")))?;
+    if !canonical.starts_with(&media_root) || !canonical.is_file() {
+        return Err(AppError::forbidden(
+            "Audio inspection is limited to files in Aurora's managed media library.",
+        ));
+    }
+
+    let info =
+        tokio::task::spawn_blocking(move || crate::media::metadata::inspect_audio_file(&canonical))
+            .await
+            .map_err(|error| AppError::internal(format!("Audio inspection failed: {error}")))?
+            .map_err(AppError::bad_request)?;
+    Ok(serde_json::to_value(info)?)
 }

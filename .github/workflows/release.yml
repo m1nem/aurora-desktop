@@ -15,16 +15,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
       - name: Enable pnpm via Corepack
         run: |
           corepack enable
           corepack prepare pnpm@latest --activate
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -46,7 +47,7 @@ jobs:
             pkg-config
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Build and upload Linux bundles
         uses: tauri-apps/tauri-action@v0
@@ -69,18 +70,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Arch dependencies, Node, and Rust
+      - name: Install Arch dependencies, Node, pnpm, and Rust
         run: |
           pacman -Syu --noconfirm
           pacman -S --noconfirm \
             base-devel curl wget file git openssl \
             webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg \
-            nodejs npm rustup github-cli alsa-lib pkgconf \
+            nodejs pnpm rustup github-cli alsa-lib pkgconf \
             zstd shadow util-linux
           rustup default stable
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Install Tauri CLI and build binary on Arch Linux
         run: |
@@ -147,22 +148,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
       - name: Enable pnpm via Corepack
         run: |
           corepack enable
           corepack prepare pnpm@latest --activate
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Build and upload Windows bundles
         uses: tauri-apps/tauri-action@v0
@@ -182,22 +184,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
       - name: Enable pnpm via Corepack
         run: |
           corepack enable
           corepack prepare pnpm@latest --activate
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Build and upload macOS bundles
         uses: tauri-apps/tauri-action@v0

@@ -44,7 +44,7 @@ export const PLUGIN_CATALOG: PluginManifest[] = [
     version: '0.1.0',
     author: 'AuroraMP|AURORA_MP|AURORA_PATCH',
     description:
-      'Feature flag reserved for future Web Audio equalizer and tone controls.',
+      'Configure Aurora’s native 10-band equalizer, custom bands, and listening presets.',
     wip: false,
     defaultEnabled: false,
     capabilities: ['audio-processing', 'presets'],

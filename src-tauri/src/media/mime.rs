@@ -17,14 +17,13 @@ pub fn is_audio_file(path: &Path) -> bool {
 
 pub fn is_audio_upload(file_name: &str, mime_type: &str) -> bool {
     mime_type.starts_with("audio/")
-        || matches!(
-            file_name
+        || AUDIO_EXTENSIONS.contains(
+            &file_name
                 .rsplit('.')
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase()
                 .as_str(),
-            "mp3" | "wav" | "ogg" | "m4a" | "flac"
         )
 }
 

@@ -23,6 +23,7 @@ import {
 } from '@/lib/themes';
 import { WipBadge, WipBanner } from '@/components/WipBadge';
 import { UploadPluginModal } from '@/components/UploadPluginModal';
+import { EqualizerSettingsModal } from '@/components/EqualizerSettingsModal';
 import type { CommunityPlugin } from '@/types';
 import { cn } from '@/lib/utils';
 
@@ -82,10 +83,12 @@ function PluginCard({
   plugin,
   enabled,
   onToggle,
+  onConfigure,
 }: {
   plugin: PluginManifest;
   enabled: boolean;
   onToggle: (enabled: boolean) => void;
+  onConfigure?: () => void;
 }) {
   const isWip = plugin.wip;
 
@@ -120,6 +123,15 @@ function PluginCard({
         </div>
 
         <div className="flex items-center gap-3">
+          {onConfigure && (
+            <button
+              type="button"
+              onClick={onConfigure}
+              className="border border-[var(--term-border-bright)] px-2.5 py-1 text-[10px] font-semibold text-[var(--term-border-bright)] hover:bg-[var(--term-bg-hover)]"
+            >
+              [ SETTINGS ]
+            </button>
+          )}
           <span
             className={cn(
               'whitespace-nowrap text-[10px] font-semibold leading-none',
@@ -292,6 +304,7 @@ function MarketplaceContent() {
     searchParams.get('tab') === 'themes' ? 'themes' : 'plugins'
   );
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [equalizerSettingsOpen, setEqualizerSettingsOpen] = useState(false);
   const [deletingPluginId, setDeletingPluginId] = useState<string | null>(null);
 
   const activeTheme = themeById(theme);
@@ -430,6 +443,11 @@ function MarketplaceContent() {
                 plugin={plugin}
                 enabled={plugins[plugin.id]}
                 onToggle={(enabled) => setPlugin(plugin.id, enabled)}
+                onConfigure={
+                  plugin.id === 'equalizer'
+                    ? () => setEqualizerSettingsOpen(true)
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -738,6 +756,11 @@ function MarketplaceContent() {
 
       {uploadOpen && (
         <UploadPluginModal onClose={() => setUploadOpen(false)} />
+      )}
+      {equalizerSettingsOpen && (
+        <EqualizerSettingsModal
+          onClose={() => setEqualizerSettingsOpen(false)}
+        />
       )}
     </div>
   );

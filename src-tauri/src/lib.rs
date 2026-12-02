@@ -1,4 +1,7 @@
+pub mod audio_analysis;
+mod audio_dsp;
 pub mod audio_engine;
+mod audio_normalization;
 mod auth;
 mod commands;
 mod database;
@@ -117,6 +120,7 @@ pub fn run() {
             commands::media::upload_local_file,
             commands::media::fetch_lyrics,
             commands::media::resolve_media_url,
+            commands::media::inspect_audio_quality,
             commands::plugins::get_plugin_state,
             commands::plugins::save_plugin_state,
             commands::plugins::save_preferences,
@@ -133,6 +137,7 @@ pub fn run() {
             commands::misc::discord_probe,
             commands::misc::discord_status,
             commands::misc::ytdlp_status,
+            commands::misc::install_ytdlp,
             commands::misc::audio_integration_status,
             commands::misc::set_default_music_player,
             commands::misc::restore_default_music_player,
@@ -146,7 +151,12 @@ pub fn run() {
             audio_engine::audio_stop,
             audio_engine::audio_seek,
             audio_engine::audio_set_volume,
+            audio_engine::audio_set_equalizer,
+            audio_engine::audio_set_normalization_enabled,
+            audio_engine::audio_set_visualization_enabled,
             audio_engine::audio_get_state,
+            audio_engine::audio_list_output_devices,
+            audio_engine::audio_set_output_device,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Aurora")

@@ -22,6 +22,20 @@ import {
   sanitizeCustomCss,
 } from '@/lib/preferences';
 import type { UserPreferences } from '@/types';
+import {
+  EQUALIZER_PRESETS,
+  FLAT_EQUALIZER_GAINS,
+  inferEqualizerPreset,
+  isEqualizerPresetId,
+  normalizeEqualizerGains,
+  type EqualizerPresetId,
+} from '@/lib/equalizer';
+import type { TitleBarMode } from '@/lib/windowDecorations';
+import {
+  completeOnboardingState,
+  onboardingStateFromPersistence,
+} from '@/lib/onboardingState';
+import { lyricsDisplayModeFromPersistence } from '@/lib/lyricsDisplayPreference';
 
 export { DEFAULT_DISCORD_APP_ID };
 export type Theme = ThemeId;
@@ -43,6 +57,17 @@ interface SettingsState {
    * the signed-in user's profile has replaced them.
    */
   profileHydratedUserId: string | null;
+  audioOutputDeviceId: string | null;
+  audioOutputDeviceName: string | null;
+  equalizerEnabled: boolean;
+  equalizerGains: number[];
+  equalizerPreset: EqualizerPresetId;
+  volumeNormalizationEnabled: boolean;
+  visualizationEnabled: boolean;
+  titleBarMode: TitleBarMode;
+  lyricsDisplayMode: 'original' | 'romanized';
+  onboardingCompleted: boolean;
+  onboardingOpen: boolean;
 
   setDiscordEnabled: (v: boolean) => void;
   setDiscordMode: (mode: DiscordAppIdMode) => void;
@@ -53,6 +78,17 @@ interface SettingsState {
   removeCommunityPlugin: (id: string) => void;
   setCustomCss: (css: string) => void;
   setPlayerCustomization: (patch: Partial<PlayerCustomization>) => void;
+  setAudioOutputDevice: (deviceId: string | null, deviceName?: string | null) => void;
+  setEqualizerEnabled: (enabled: boolean) => void;
+  setEqualizerGain: (band: number, gainDb: number) => void;
+  setEqualizerPreset: (preset: Exclude<EqualizerPresetId, 'custom'>) => void;
+  resetEqualizer: () => void;
+  setVolumeNormalizationEnabled: (enabled: boolean) => void;
+  setVisualizationEnabled: (enabled: boolean) => void;
+  setTitleBarMode: (mode: TitleBarMode) => void;
+  setLyricsDisplayMode: (mode: 'original' | 'romanized') => void;
+  setOnboardingOpen: (open: boolean) => void;
+  completeOnboarding: () => void;
   hydrateFromProfile: (
     preferences?: UserPreferences | null,
     userId?: string | null
@@ -77,6 +113,17 @@ export const useSettingsStore = create<SettingsState>()(
       discordAppId: DEFAULT_DISCORD_APP_ID,
       ...initialPreferences,
       profileHydratedUserId: null,
+      audioOutputDeviceId: null,
+      audioOutputDeviceName: null,
+      equalizerEnabled: false,
+      equalizerGains: [...FLAT_EQUALIZER_GAINS],
+      equalizerPreset: 'flat',
+      volumeNormalizationEnabled: false,
+      visualizationEnabled: true,
+      titleBarMode: 'custom',
+      lyricsDisplayMode: 'original',
+      onboardingCompleted: false,
+      onboardingOpen: true,
 
       setDiscordEnabled: (v) => set({ discordEnabled: v }),
       setDiscordMode: (mode) =>
@@ -114,6 +161,7 @@ export const useSettingsStore = create<SettingsState>()(
             ...state.plugins,
             [id]: enabled,
           },
+          ...(id === 'equalizer' ? { equalizerEnabled: enabled } : {}),
         })),
       setCommunityPlugin: (id, enabled) =>
         set((state) => ({
@@ -129,6 +177,51 @@ export const useSettingsStore = create<SettingsState>()(
           return { communityPlugins };
         }),
       setCustomCss: (css) => set({ customCss: sanitizeCustomCss(css) }),
+      setAudioOutputDevice: (deviceId, deviceName = null) =>
+        set({
+          audioOutputDeviceId: deviceId,
+          audioOutputDeviceName: deviceName,
+        }),
+      setEqualizerEnabled: (enabled) =>
+        set((state) => ({
+          equalizerEnabled: enabled,
+          plugins: { ...state.plugins, equalizer: enabled },
+        })),
+      setEqualizerGain: (band, gainDb) =>
+        set((state) => {
+          if (!Number.isInteger(band) || band < 0 || band >= state.equalizerGains.length) {
+            return state;
+          }
+          const equalizerGains = [...state.equalizerGains];
+          equalizerGains[band] = gainDb;
+          return {
+            equalizerGains: normalizeEqualizerGains(equalizerGains),
+            equalizerPreset: 'custom',
+          };
+        }),
+      setEqualizerPreset: (preset) => {
+        const selected = EQUALIZER_PRESETS.find((item) => item.id === preset);
+        if (!selected) return;
+        set((state) => ({
+          equalizerEnabled: true,
+          equalizerGains: [...selected.gains],
+          equalizerPreset: selected.id,
+          plugins: { ...state.plugins, equalizer: true },
+        }));
+      },
+      resetEqualizer: () =>
+        set({
+          equalizerGains: [...FLAT_EQUALIZER_GAINS],
+          equalizerPreset: 'flat',
+        }),
+      setVolumeNormalizationEnabled: (enabled) =>
+        set({ volumeNormalizationEnabled: enabled }),
+      setVisualizationEnabled: (enabled) =>
+        set({ visualizationEnabled: enabled }),
+      setTitleBarMode: (mode) => set({ titleBarMode: mode }),
+      setLyricsDisplayMode: (mode) => set({ lyricsDisplayMode: mode }),
+      setOnboardingOpen: (open) => set({ onboardingOpen: open }),
+      completeOnboarding: () => set(completeOnboardingState()),
       setPlayerCustomization: (patch) =>
         set((state) => ({
           playerCustomization: normalizeCustomization(
@@ -138,9 +231,11 @@ export const useSettingsStore = create<SettingsState>()(
         })),
       hydrateFromProfile: (preferences, userId) => {
         if (!preferences) return;
+        const plugins = normalizePluginPreferences(preferences.plugins);
         set({
           theme: normalizeTheme(preferences.theme),
-          plugins: normalizePluginPreferences(preferences.plugins),
+          plugins,
+          equalizerEnabled: plugins.equalizer,
           communityPlugins: normalizeCommunityPluginStates(
             preferences.communityPlugins
           ),
@@ -163,10 +258,21 @@ export const useSettingsStore = create<SettingsState>()(
           communityPlugins: { ...initialPreferences.communityPlugins },
           customCss: initialPreferences.customCss,
           playerCustomization: { ...initialPreferences.playerCustomization },
+          audioOutputDeviceId: null,
+          audioOutputDeviceName: null,
+          equalizerEnabled: false,
+          equalizerGains: [...FLAT_EQUALIZER_GAINS],
+          equalizerPreset: 'flat',
+          volumeNormalizationEnabled: false,
+          visualizationEnabled: true,
+          titleBarMode: 'custom',
+          lyricsDisplayMode: 'original',
         }),
     }),
     {
       name: 'aurora-settings',
+      partialize: ({ onboardingOpen: _onboardingOpen, ...persistedState }) =>
+        persistedState,
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Partial<SettingsState>;
         const theme = normalizeTheme(persisted.theme);
@@ -183,12 +289,40 @@ export const useSettingsStore = create<SettingsState>()(
         const discordCustomAppId = (
           persisted.discordCustomAppId ?? legacyCustom
         ).trim() || DEFAULT_DISCORD_APP_ID;
+        const plugins = normalizePluginPreferences(
+          persisted.plugins,
+          DEFAULT_PLUGIN_PREFERENCES
+        );
+        const equalizerEnabled =
+          persisted.equalizerEnabled ?? plugins.equalizer;
+        plugins.equalizer = equalizerEnabled;
         return {
           ...currentState,
           ...persisted,
           // Never trust a persisted hydration marker across page loads.
           profileHydratedUserId: null,
           discordEnabled: persisted.discordEnabled ?? true,
+          audioOutputDeviceId: persisted.audioOutputDeviceId ?? null,
+          audioOutputDeviceName: persisted.audioOutputDeviceName ?? null,
+          equalizerEnabled,
+          equalizerGains: normalizeEqualizerGains(persisted.equalizerGains),
+          equalizerPreset: (() => {
+            const gains = normalizeEqualizerGains(persisted.equalizerGains);
+            const preset = isEqualizerPresetId(persisted.equalizerPreset)
+              ? persisted.equalizerPreset
+              : inferEqualizerPreset(gains);
+            return preset !== 'custom' && inferEqualizerPreset(gains) !== preset
+              ? 'custom'
+              : preset;
+          })(),
+          volumeNormalizationEnabled:
+            persisted.volumeNormalizationEnabled === true,
+          visualizationEnabled: persisted.visualizationEnabled !== false,
+          titleBarMode: persisted.titleBarMode === 'native' ? 'native' : 'custom',
+          lyricsDisplayMode: lyricsDisplayModeFromPersistence(
+            persisted.lyricsDisplayMode
+          ),
+          ...onboardingStateFromPersistence(persisted.onboardingCompleted),
           discordMode,
           discordCustomAppId,
           discordAppId:
@@ -196,10 +330,7 @@ export const useSettingsStore = create<SettingsState>()(
               ? discordCustomAppId
               : DEFAULT_DISCORD_APP_ID,
           theme,
-          plugins: normalizePluginPreferences(
-            persisted.plugins,
-            DEFAULT_PLUGIN_PREFERENCES
-          ),
+          plugins,
           communityPlugins: normalizeCommunityPluginStates(
             persisted.communityPlugins
           ),

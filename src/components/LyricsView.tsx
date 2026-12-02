@@ -3,11 +3,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { nativeAudio } from '@/lib/nativeAudio';
 import { usePlayerStore } from '@/store/usePlayerStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
 import {
   fetchBestLyricsForTrack,
   type LrclibCandidate,
   type LyricsFetchResult,
 } from '@/lib/lyricsClient';
+import {
+  estimateWordTimings,
+  wordsForLyricDisplay,
+} from '@/lib/lyricsSync';
+import {
+  detectLyricsRomanization,
+  lyricsRomanizationKey,
+  romanizeLyrics,
+  selectLyricDisplayLine,
+} from '@/lib/lyricsRomanization';
 import { cn, formatTime } from '@/lib/utils';
 
 export interface WordTiming {
@@ -36,11 +47,10 @@ interface LyricsViewProps {
   compact?: boolean;
 }
 
-const VOWEL_GROUP_RE = /[aeiouyąęóAEIOUYĄĘÓàáâãäåèéêëìíîïòôõöùúûü]+/g;
 const LINE_TAG_RE = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
 const WORD_TAG_RE = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>\s*([^<]+)/g;
 const OFFSET_TAG_RE = /^\[offset:\s*([+-]?\d+)\s*\]$/i;
-const META_TAG_RE = /^\[(ar|ti|al|au|by|re|ve|length):.*\]$/i;
+const META_TAG_RE = /^\[(ar|ti|al|au|by|re|ve|length|la|lang|language):.*\]$/i;
 
 function parseTimestamp(minStr: string, secStr: string, fracStr?: string): number {
   const mins = parseInt(minStr, 10) || 0;
@@ -49,59 +59,6 @@ function parseTimestamp(minStr: string, secStr: string, fracStr?: string): numbe
   const padded = fracStr.padEnd(3, '0').slice(0, 3);
   const ms = parseInt(padded, 10) || 0;
   return mins * 60 + secs + ms / 1000;
-}
-
-function estimateWordTimings(
-  text: string,
-  lineStart: number,
-  rawLineEnd: number
-): WordTiming[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
-
-  const tokens = trimmed.match(/\S+\s*/g) || [trimmed];
-  const nonSpaceChars = trimmed.replace(/\s+/g, '').length;
-  const wordCount = tokens.length;
-
-  const rawGap = Math.max(0.3, rawLineEnd - lineStart);
-  const naturalSpan = Math.max(1.0, nonSpaceChars * 0.125 + wordCount * 0.14);
-  const effectiveDuration =
-    rawGap > naturalSpan * 1.8 && rawGap > 4.2
-      ? Math.min(rawGap * 0.85, naturalSpan * 1.4)
-      : rawGap * 0.96;
-
-  const weights = tokens.map((tok) => {
-    const clean = tok.trim();
-    const core = clean.replace(/[^\p{L}\p{N}]/gu, '');
-    const coreLen = Math.max(1, core.length);
-    const vowelGroups = (clean.match(VOWEL_GROUP_RE) || []).length;
-    const punctPause = /[.!?…]$/.test(clean)
-      ? 0.85
-      : /[,;:\-—]$/.test(clean)
-        ? 0.45
-        : 0;
-    return Math.max(0.55, coreLen * 0.7 + vowelGroups * 0.6 + punctPause);
-  });
-
-  const totalWeight = weights.reduce((acc, w) => acc + w, 0) || 1;
-  let cursor = lineStart;
-
-  return tokens.map((tok, idx) => {
-    const match = tok.match(/^(\S+)(\s*)$/);
-    const wordText = match ? match[1] : tok.trim();
-    const trailingSpace = match ? match[2] : ' ';
-    const slice = (weights[idx] / totalWeight) * effectiveDuration;
-    const start = cursor;
-    const end = idx === tokens.length - 1 ? lineStart + effectiveDuration : cursor + slice;
-    cursor = end;
-
-    return {
-      text: wordText,
-      trailingSpace,
-      start,
-      end: Math.max(start + 0.05, end),
-    };
-  });
 }
 
 function parseEnhancedWords(
@@ -261,12 +218,30 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   const storeDuration = usePlayerStore((s) => s.duration);
   const storeIsPlaying = usePlayerStore((s) => s.isPlaying);
   const setProgress = usePlayerStore((s) => s.setProgress);
+  const lyricsDisplayMode = useSettingsStore((s) => s.lyricsDisplayMode);
+  const setLyricsDisplayMode = useSettingsStore((s) => s.setLyricsDisplayMode);
 
   const [fetchedResult, setFetchedResult] = useState<LyricsFetchResult | null>(null);
+  const [fetchedTrackId, setFetchedTrackId] = useState<string | null>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [scriptDetection, setScriptDetection] = useState<{
+    lyrics: string;
+    trackId: string;
+    result: Awaited<ReturnType<typeof detectLyricsRomanization>>;
+  } | null>(null);
+  const [romanizedLyrics, setRomanizedLyrics] = useState<{
+    key: string;
+    result: Awaited<ReturnType<typeof romanizeLyrics>>;
+  } | null>(null);
+  const [romanizationError, setRomanizationError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const [romanizationRetryNonce, setRomanizationRetryNonce] = useState(0);
+  const romanizationRequestRef = useRef(0);
 
   const nativeDur =
     Number.isFinite(nativeAudio.duration) && nativeAudio.duration > 0
@@ -298,6 +273,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
 
     if (!currentTrack) {
       setFetchedResult(null);
+      setFetchedTrackId(null);
       setSelectedCandidateId(null);
       setLoading(false);
       return;
@@ -319,6 +295,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       .then((res) => {
         if (!active || controller.signal.aborted) return;
         setFetchedResult(res);
+        setFetchedTrackId(currentTrack.id);
         setSelectedCandidateId(res?.candidates?.[0]?.id ?? null);
         setLoading(false);
 
@@ -343,20 +320,68 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     };
   }, [currentTrack?.id, currentTrack?.title, currentTrack?.author, roundedDuration, propLyrics, retryNonce]);
 
+  const currentFetchedResult =
+    currentTrack && fetchedTrackId === currentTrack.id ? fetchedResult : null;
+
   const activeCandidate: LrclibCandidate | null = useMemo(() => {
-    if (!fetchedResult?.candidates?.length) return null;
+    if (!currentFetchedResult?.candidates?.length) return null;
     if (selectedCandidateId !== null) {
-      const found = fetchedResult.candidates.find((c) => c.id === selectedCandidateId);
+      const found = currentFetchedResult.candidates.find(
+        (c) => c.id === selectedCandidateId
+      );
       if (found) return found;
     }
-    return fetchedResult.candidates[0];
-  }, [fetchedResult, selectedCandidateId]);
+    return currentFetchedResult.candidates[0];
+  }, [currentFetchedResult, selectedCandidateId]);
 
   const rawLyrics =
     propLyrics ??
     (activeCandidate
       ? activeCandidate.syncedLyrics || activeCandidate.plainLyrics || ''
-      : fetchedResult?.lyrics ?? embeddedLyrics ?? '');
+      : currentFetchedResult?.lyrics ?? embeddedLyrics ?? '');
+
+  const languageHint = (
+    currentTrack as (typeof currentTrack & { language?: string }) | null
+  )?.language;
+
+  useEffect(() => {
+    if (!rawLyrics) return;
+    let active = true;
+    detectLyricsRomanization(rawLyrics, languageHint)
+      .then((result) => {
+        if (active) {
+          setScriptDetection({
+            lyrics: rawLyrics,
+            trackId: currentTrack?.id ?? '',
+            result,
+          });
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setScriptDetection({
+            lyrics: rawLyrics,
+            trackId: currentTrack?.id ?? '',
+            result: {
+              counts: {
+                latin: 0,
+                cyrillic: 0,
+                hiragana: 0,
+                katakana: 0,
+                han: 0,
+                hangul: 0,
+              },
+              romanizers: [],
+              warnings: ['Script detection is unavailable for these lyrics.'],
+              available: false,
+            },
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [rawLyrics, languageHint, currentTrack?.id]);
 
   const isPlaying = isPlayingProp ?? storeIsPlaying;
   const baseProgress = currentTimeProp ?? storeProgress;
@@ -402,6 +427,99 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     [rawLyrics, duration]
   );
 
+  const activeScriptDetection =
+    scriptDetection?.lyrics === rawLyrics &&
+    scriptDetection.trackId === (currentTrack?.id ?? '')
+      ? scriptDetection.result
+      : null;
+  const romanizationKey = lyricsRomanizationKey(
+    currentTrack?.id ?? '',
+    rawLyrics,
+    activeScriptDetection?.romanizers ?? [],
+  );
+  const activeRomanization =
+    romanizedLyrics?.key === romanizationKey ? romanizedLyrics.result : null;
+  const showRomanized =
+    lyricsDisplayMode === 'romanized' && Boolean(activeRomanization);
+  const visibleRomanizationError =
+    romanizationError?.key === romanizationKey ? romanizationError.message : null;
+  const isPreparingPreferredRomanization =
+    lyricsDisplayMode === 'romanized' &&
+    Boolean(rawLyrics) &&
+    (!activeScriptDetection ||
+      (activeScriptDetection.available &&
+        !activeRomanization &&
+        !visibleRomanizationError));
+  const visibleRomanizationBusy =
+    lyricsDisplayMode === 'romanized' &&
+    Boolean(activeScriptDetection?.available) &&
+    !activeRomanization &&
+    !visibleRomanizationError;
+  const isOriginalDisplayed =
+    !showRomanized && !isPreparingPreferredRomanization;
+
+  const selectOriginalLyrics = () => {
+    romanizationRequestRef.current += 1;
+    setLyricsDisplayMode('original');
+    setRomanizationError(null);
+  };
+
+  const selectRomanizedLyrics = () => {
+    setLyricsDisplayMode('romanized');
+    setRomanizationRetryNonce((nonce) => nonce + 1);
+    setRomanizationError(null);
+  };
+
+  const romanizationRetryDependency =
+    lyricsDisplayMode === 'romanized' ? romanizationRetryNonce : 0;
+
+  useEffect(() => {
+    if (
+      lyricsDisplayMode !== 'romanized' ||
+      !rawLyrics ||
+      !activeScriptDetection?.available ||
+      activeRomanization ||
+      visibleRomanizationError
+    ) {
+      return;
+    }
+
+    let active = true;
+    const requestId = ++romanizationRequestRef.current;
+
+    romanizeLyrics(lines, activeScriptDetection)
+      .then((result) => {
+        if (!active || requestId !== romanizationRequestRef.current) return;
+        setRomanizedLyrics({ key: romanizationKey, result });
+      })
+      .catch((error: unknown) => {
+        if (!active || requestId !== romanizationRequestRef.current) return;
+        setRomanizationError({
+          key: romanizationKey,
+          message:
+            error instanceof Error
+              ? `Romanization failed: ${error.message}`
+              : 'Romanization failed; original lyrics are unchanged.',
+        });
+      });
+
+    return () => {
+      active = false;
+      if (requestId === romanizationRequestRef.current) {
+        romanizationRequestRef.current += 1;
+      }
+    };
+  }, [
+    activeRomanization,
+    activeScriptDetection,
+    lines,
+    lyricsDisplayMode,
+    romanizationRetryDependency,
+    rawLyrics,
+    romanizationKey,
+    visibleRomanizationError,
+  ]);
+
   const activeLineIndex = useMemo(() => {
     if (lines.length === 0) return -1;
     let idx = -1;
@@ -414,6 +532,23 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     }
     return idx;
   }, [lines, smoothTime]);
+
+  const displayLines = useMemo(
+    () =>
+      lines.map((line, lineIdx) => {
+        const displayLine = selectLyricDisplayLine(
+          line,
+          activeRomanization?.lines[lineIdx],
+          showRomanized
+        );
+        return {
+          line,
+          displayText: displayLine.text,
+          words: wordsForLyricDisplay(line, displayLine.text, showRomanized),
+        };
+      }),
+    [activeRomanization, lines, showRomanized]
+  );
 
   const containerRef = useRef<HTMLDivElement>(null);
   const activeLineRef = useRef<HTMLDivElement>(null);
@@ -494,7 +629,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     );
   }
 
-  const allCandidates = fetchedResult?.candidates ?? [];
+  const allCandidates = currentFetchedResult?.candidates ?? [];
   const matchedDur = activeCandidate?.duration || activeCandidate?.lastTimestamp || 0;
   const durDelta =
     activeCandidate?.durationDiff !== null && activeCandidate?.durationDiff !== undefined
@@ -518,7 +653,9 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       {/* Match & Duration Telemetry Bar */}
       <div className="mx-auto max-w-2xl mb-5 flex flex-wrap items-center justify-center gap-2 text-[10px] text-[var(--term-text-dim)]">
         <span className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-2 py-0.5 uppercase">
-          {activeCandidate?.source === 'lyrics.ovh'
+          {showRomanized
+            ? 'ROMANIZED • ESTIMATED SYNC'
+            : activeCandidate?.source === 'lyrics.ovh'
             ? 'FALLBACK API • PLAIN'
             : isEstimated
               ? 'PLAIN • ESTIMATED SYNC'
@@ -542,6 +679,70 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               ? '[ HIDE MATCHES ]'
               : `[ ${allCandidates.length} MATCHES ]`}
           </button>
+        )}
+
+        {activeScriptDetection?.available && (
+          <div
+            role="group"
+            aria-label="Lyrics script"
+            className="inline-flex border border-[var(--term-border)]"
+          >
+            <button
+              type="button"
+              onClick={selectOriginalLyrics}
+              aria-pressed={isOriginalDisplayed}
+              className={cn(
+                'px-2 py-0.5',
+                isOriginalDisplayed
+                  ? 'bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                  : 'bg-[var(--term-bg-panel)] text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]'
+              )}
+            >
+              ORIGINAL
+            </button>
+            <button
+              type="button"
+              onClick={selectRomanizedLyrics}
+              disabled={visibleRomanizationBusy}
+              aria-pressed={showRomanized}
+              aria-busy={visibleRomanizationBusy || undefined}
+              className={cn(
+                'border-l border-[var(--term-border)] px-2 py-0.5',
+                showRomanized
+                  ? 'bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                  : 'bg-[var(--term-bg-panel)] text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]',
+                visibleRomanizationBusy && 'opacity-60'
+              )}
+            >
+              {visibleRomanizationBusy ? 'ROMANIZING…' : 'ROMANIZED'}
+            </button>
+          </div>
+        )}
+
+        {activeScriptDetection?.warnings.map((warning) => (
+          <span
+            key={warning}
+            title={warning}
+            className="max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]"
+          >
+            {warning}
+          </span>
+        ))}
+        {visibleRomanizationError && (
+          <span
+            role="status"
+            className="max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]"
+          >
+            {visibleRomanizationError}
+          </span>
+        )}
+        {showRomanized && activeRomanization?.incompleteJapanese && (
+          <span
+            role="status"
+            className="max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]"
+          >
+            Some Kanji readings were unavailable; those characters remain unchanged.
+          </span>
         )}
       </div>
 
@@ -588,8 +789,15 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         </div>
       )}
 
-      <div className="mx-auto max-w-2xl space-y-3 sm:space-y-4 pb-24">
-        {lines.map((line, lineIdx) => {
+      <div className="relative mx-auto max-w-2xl">
+        <div
+          aria-hidden={isPreparingPreferredRomanization || undefined}
+          className={cn(
+            'space-y-3 sm:space-y-4 pb-24',
+            isPreparingPreferredRomanization && 'invisible'
+          )}
+        >
+          {displayLines.map(({ line, displayText, words }, lineIdx) => {
           const isActive = lineIdx === activeLineIndex;
           const isPast = activeLineIndex !== -1 && lineIdx < activeLineIndex;
 
@@ -630,7 +838,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                 </span>
 
                 <div className="flex-1 flex flex-wrap items-baseline">
-                  {!isActive || line.words.length === 0 ? (
+                  {!isActive || words.length === 0 ? (
                     <span
                       className={cn(
                         'transition-colors duration-200',
@@ -641,10 +849,10 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                             : 'text-[var(--term-text-dim)] opacity-75 group-hover:text-[var(--term-text)] group-hover:opacity-100'
                       )}
                     >
-                      {line.text}
+                      {displayText}
                     </span>
                   ) : (
-                    line.words.map((word, wIdx) => {
+                    words.map((word, wIdx) => {
                       const wordDur = Math.max(0.05, word.end - word.start);
                       const rawWordProgress = (smoothTime - word.start) / wordDur;
                       const isWordSung = rawWordProgress >= 1;
@@ -721,7 +929,16 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               </div>
             </div>
           );
-        })}
+          })}
+        </div>
+        {isPreparingPreferredRomanization && (
+          <p
+            role="status"
+            className="absolute inset-x-0 top-2 text-center text-[var(--term-text-muted)]"
+          >
+            Preparing romanized lyrics…
+          </p>
+        )}
       </div>
     </div>
   );

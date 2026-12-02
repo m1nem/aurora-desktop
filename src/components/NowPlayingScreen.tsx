@@ -6,6 +6,8 @@ import { Slider } from './ui/Slider';
 import { VolumeSlider } from './ui/VolumeSlider';
 import { formatTime } from '@/lib/utils';
 import { isUsableDuration } from '@/lib/audioDuration';
+import { FullModeVisualizer } from './FullModeVisualizer';
+import { useSettingsStore } from '@/store/useSettingsStore';
 
 interface NowPlayingScreenProps {
   open: boolean;
@@ -41,6 +43,10 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
   const prev = usePlayerStore((s) => s.prev);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const setProgress = usePlayerStore((s) => s.setProgress);
+  const visualizationEnabled = useSettingsStore((s) => s.visualizationEnabled);
+  const visualizationAccent = useSettingsStore(
+    (s) => s.playerCustomization.accentColor
+  );
 
   // AURORA_FIX_FULLSCREEN_PLAYER_V1
   useEffect(() => {
@@ -118,8 +124,21 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto landscape:grid landscape:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] landscape:overflow-hidden">
-        <section className="flex shrink-0 flex-col items-center justify-center gap-3 border-b border-[var(--term-border)] p-4 landscape:min-h-0 landscape:gap-4 landscape:overflow-y-auto landscape:border-b-0 landscape:border-r">
-          <div className="aspect-square w-full max-w-[min(28vh,16rem)] shrink-0 border border-[var(--term-border)] bg-[var(--term-bg-input)] landscape:max-w-[min(48vh,28rem)]">
+        <section
+          data-full-mode-visualizer
+          className="relative flex shrink-0 flex-col items-center justify-center gap-3 border-b border-[var(--term-border)] p-4 landscape:min-h-0 landscape:gap-4 landscape:overflow-y-auto landscape:border-b-0 landscape:border-r"
+        >
+          {visualizationEnabled && (
+            <FullModeVisualizer
+              active={isPlaying}
+              trackKey={currentTrack?.id ?? ''}
+              accentColor={visualizationAccent}
+            />
+          )}
+          <div
+            data-visualization-artwork
+            className="relative z-10 aspect-square w-full max-w-[min(28vh,16rem)] shrink-0 border border-[var(--term-border)] bg-[var(--term-bg-input)] landscape:max-w-[min(48vh,28rem)]"
+          >
             {artwork ? (
               <img src={artwork} alt="" className="h-full w-full object-cover" />
             ) : (
@@ -129,7 +148,7 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
             )}
           </div>
 
-          <div className="w-full max-w-xl text-center">
+          <div className="relative z-10 w-full max-w-xl text-center">
             <h1 className="truncate text-xl font-bold text-[var(--term-text-bright)]">
               {currentTrack?.title ?? 'Nothing playing'}
             </h1>
@@ -138,7 +157,10 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
             </p>
           </div>
 
-          <div className="flex w-full max-w-xl flex-col gap-2">
+          <div
+            data-visualization-controls
+            className="relative z-10 flex w-full max-w-xl flex-col gap-2"
+          >
             <div className="flex items-center justify-center gap-3">
               <button
                 type="button"

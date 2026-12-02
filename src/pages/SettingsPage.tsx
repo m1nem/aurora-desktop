@@ -10,6 +10,7 @@ import { syncNow } from '@/lib/librarySync';
 // AURORA_FIX_SETTINGS_PAGE_V1
 import {
   apiAudioIntegrationStatus,
+  apiInstallYtDlp,
   apiRestoreDefaultMusicPlayer,
   apiSetDefaultMusicPlayer,
   apiYtDlpStatus,
@@ -27,6 +28,12 @@ import {
   DEFAULT_DISCORD_APP_ID,
   isValidDiscordAppId,
 } from '@/lib/discordConfig';
+import {
+  listAudioOutputDevices,
+  setAudioOutputDevice,
+  type AudioOutputDevice,
+  type AudioOutputState,
+} from '@/lib/nativeAudio';
 
 export default function SettingsPage() {
   const clearLibrary = usePlayerStore((s) => s.clearLibrary);
@@ -45,6 +52,21 @@ export default function SettingsPage() {
   const setDiscordMode = useSettingsStore((s) => s.setDiscordMode);
   const setDiscordCustomAppId = useSettingsStore((s) => s.setDiscordCustomAppId);
   const reset = useSettingsStore((s) => s.reset);
+  const titleBarMode = useSettingsStore((s) => s.titleBarMode);
+  const setTitleBarMode = useSettingsStore((s) => s.setTitleBarMode);
+  const visualizationEnabled = useSettingsStore((s) => s.visualizationEnabled);
+  const setVisualizationEnabled = useSettingsStore(
+    (s) => s.setVisualizationEnabled
+  );
+  const volumeNormalizationEnabled = useSettingsStore(
+    (s) => s.volumeNormalizationEnabled
+  );
+  const setVolumeNormalizationEnabled = useSettingsStore(
+    (s) => s.setVolumeNormalizationEnabled
+  );
+  const lyricsDisplayMode = useSettingsStore((s) => s.lyricsDisplayMode);
+  const setLyricsDisplayMode = useSettingsStore((s) => s.setLyricsDisplayMode);
+  const setOnboardingOpen = useSettingsStore((s) => s.setOnboardingOpen);
 
   const [appIdDraft, setAppIdDraft] = useState(discordCustomAppId);
   const [appIdError, setAppIdError] = useState<string | null>(null);
@@ -57,8 +79,42 @@ export default function SettingsPage() {
   const [integration, setIntegration] = useState<AudioIntegrationStatus | null>(null);
   const [integrationBusy, setIntegrationBusy] = useState(false);
   const [integrationMessage, setIntegrationMessage] = useState<string | null>(null);
+  const [audioOutput, setAudioOutput] = useState<AudioOutputState | null>(null);
+  const [audioOutputBusy, setAudioOutputBusy] = useState(false);
+  const [audioOutputMessage, setAudioOutputMessage] = useState<string | null>(null);
+  const persistedAudioOutputId = useSettingsStore((s) => s.audioOutputDeviceId);
+  const persistedAudioOutputName = useSettingsStore((s) => s.audioOutputDeviceName);
+  const setPersistedAudioOutput = useSettingsStore((s) => s.setAudioOutputDevice);
 
   const activeTheme = themeById(theme);
+
+  const refreshAudioOutput = async () => {
+    setAudioOutputBusy(true);
+    setAudioOutputMessage(null);
+    try {
+      let state = await listAudioOutputDevices();
+      if (
+        state.selected_device_id == null &&
+        persistedAudioOutputId
+      ) {
+        state = await setAudioOutputDevice(persistedAudioOutputId);
+      }
+      setAudioOutput(state);
+      if (state.selected_device_name) {
+        setPersistedAudioOutput(
+          state.selected_device_id,
+          state.selected_device_name
+        );
+      }
+    } catch (error) {
+      setAudioOutput(null);
+      setAudioOutputMessage(
+        error instanceof Error ? error.message : String(error)
+      );
+    } finally {
+      setAudioOutputBusy(false);
+    }
+  };
 
   const refreshBridgeStatus = async () => {
     setCheckingBridge(true);
@@ -84,6 +140,7 @@ export default function SettingsPage() {
       .catch(() => {
         if (!cancelled) setIntegration(null);
       });
+    refreshAudioOutput();
 
     return () => {
       cancelled = true;
@@ -103,6 +160,28 @@ export default function SettingsPage() {
     setDiscordMode('custom');
     setSavedFlash(true);
     setTimeout(() => setSavedFlash(false), 1400);
+  };
+
+  const handleSelectAudioOutput = async (device: AudioOutputDevice | null) => {
+    setAudioOutputBusy(true);
+    setAudioOutputMessage(null);
+    try {
+      const state = await setAudioOutputDevice(device?.id ?? "__default__");
+      setAudioOutput(state);
+      setPersistedAudioOutput(
+        state.selected_device_id,
+        state.selected_device_name ?? device?.name ?? null
+      );
+    } catch (error) {
+      setAudioOutputMessage(
+        error instanceof Error
+          ? error.message
+          : String(error)
+      );
+      await refreshAudioOutput();
+    } finally {
+      setAudioOutputBusy(false);
+    }
   };
 
   const handleClearLibrary = () => {
@@ -171,6 +250,23 @@ export default function SettingsPage() {
         version: null,
         error:
           error instanceof Error ? error.message : 'yt-dlp check failed.',
+      });
+    } finally {
+      setYtdlpBusy(false);
+    }
+  };
+
+  const handleInstallYtDlp = async () => {
+    setYtdlpBusy(true);
+    try {
+      setYtdlpStatus(await apiInstallYtDlp());
+    } catch (error) {
+      setYtdlpStatus({
+        available: false,
+        source: null,
+        version: null,
+        error:
+          error instanceof Error ? error.message : 'yt-dlp install/update failed.',
       });
     } finally {
       setYtdlpBusy(false);
@@ -252,6 +348,209 @@ export default function SettingsPage() {
             [ Developer Docs ]
           </Link>
         </div>
+      </section>
+
+      <section className="space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
+        <div className="border-b border-[var(--term-border)] pb-2">
+          <h2 className="text-sm font-semibold text-[var(--term-text-bright)]">
+            Lyrics Display
+          </h2>
+        </div>
+        <p className="text-xs leading-relaxed text-[var(--term-text-muted)]">
+          Choose the preferred lyrics script. Romanized lyrics are used only when
+          Aurora can identify the language and produce a reliable local reading;
+          otherwise the original lyrics remain visible.
+        </p>
+        <label className="flex flex-wrap items-center gap-3 text-xs">
+          <span className="text-[var(--term-text-muted)]">Display mode</span>
+          <select
+            value={lyricsDisplayMode}
+            onChange={(event) => {
+              const mode = event.currentTarget.value;
+              if (mode === 'original' || mode === 'romanized') {
+                setLyricsDisplayMode(mode);
+              }
+            }}
+            aria-label="Lyrics display mode"
+            className="h-9 min-w-48 border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)]"
+          >
+            <option value="original">Original lyrics</option>
+            <option value="romanized">Romanized when supported</option>
+          </select>
+        </label>
+      </section>
+
+      <section className="space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
+        <div className="border-b border-[var(--term-border)] pb-2">
+          <h2 className="text-sm font-semibold text-[var(--term-text-bright)]">
+            Full Mode Visualization
+          </h2>
+        </div>
+        <p className="text-xs leading-relaxed text-[var(--term-text-muted)]">
+          Show subtle audio-reactive waves around the artwork and controls in Full
+          Mode. Analysis and animation stop when disabled or when playback is paused.
+        </p>
+        <label className="flex items-center gap-2 text-xs text-[var(--term-text-bright)]">
+          <input
+            type="checkbox"
+            checked={visualizationEnabled}
+            onChange={(event) =>
+              setVisualizationEnabled(event.currentTarget.checked)
+            }
+            className="accent-[var(--term-border-bright)]"
+          />
+          Enable Full Mode audio visualization
+        </label>
+      </section>
+
+      <section className="space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
+        <div className="border-b border-[var(--term-border)] pb-2">
+          <h2 className="text-sm font-semibold text-[var(--term-text-bright)]">
+            Window Title Bar
+          </h2>
+        </div>
+        <p className="text-xs leading-relaxed text-[var(--term-text-muted)]">
+          Choose Aurora’s custom terminal controls or the operating system’s
+          native title bar. The change applies immediately and is saved locally.
+        </p>
+        <label className="flex flex-wrap items-center gap-3 text-xs">
+          <span className="text-[var(--term-text-muted)]">Window controls</span>
+          <select
+            value={titleBarMode}
+            onChange={(event) => {
+              const mode = event.currentTarget.value;
+              if (mode === 'custom' || mode === 'native') {
+                setTitleBarMode(mode);
+              }
+            }}
+            aria-label="Window title bar mode"
+            className="h-9 min-w-48 border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)]"
+          >
+            <option value="custom">Custom Aurora title bar</option>
+            <option value="native">Native system title bar</option>
+          </select>
+        </label>
+      </section>
+
+      {/* Audio output */}
+      <section className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4 space-y-3">
+        <div className="flex items-center justify-between border-b border-[var(--term-border)] pb-2">
+          <span className="font-semibold text-sm text-[var(--term-text-bright)]">
+            Audio Output
+          </span>
+          <span className="text-xs text-[var(--term-text-muted)]">
+            {audioOutputBusy
+              ? 'Checking...'
+              : audioOutput?.active_device_name
+                ? `Active: ${audioOutput.active_device_name}`
+                : 'No active output'}
+          </span>
+        </div>
+
+        <p className="text-xs leading-relaxed text-[var(--term-text-muted)]">
+          Choose the playback device used by the native audio engine. Switching
+          preserves the current position and falls back safely if a device disconnects.
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={
+              audioOutput?.selected_device_id ??
+              persistedAudioOutputId ??
+              "__default__"
+            }
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === "__default__") {
+                void handleSelectAudioOutput(null);
+              } else {
+                const device = audioOutput?.devices.find((item) => item.id === value);
+                if (device) void handleSelectAudioOutput(device);
+              }
+            }}
+            disabled={audioOutputBusy || !audioOutput}
+            className="h-9 min-w-64 max-w-full border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)]"
+            aria-label="Audio output device"
+          >
+            <option value="__default__">System default output</option>
+            {persistedAudioOutputId &&
+              persistedAudioOutputId !== "__default__" &&
+              !audioOutput?.devices.some(
+                (device) => device.id === persistedAudioOutputId
+              ) && (
+                <option value={persistedAudioOutputId} disabled>
+                  {persistedAudioOutputName ?? 'Saved output'} (unavailable; retrying)
+                </option>
+              )}
+            {audioOutput?.devices.map((device) => (
+              <option
+                key={device.id}
+                value={device.id}
+                disabled={!device.is_available}
+              >
+                {device.name}{device.is_default ? " (default)" : ""}
+              </option>
+            ))}
+          </select>
+          <Button
+            variant="glass"
+            size="md"
+            onClick={() => void refreshAudioOutput()}
+            disabled={audioOutputBusy}
+          >
+            {audioOutputBusy ? '[ Checking... ]' : '[ Refresh Devices ]'}
+          </Button>
+        </div>
+
+        {audioOutput?.selected_device_name && (
+          <p className="text-[11px] text-[var(--term-text-dim)]">
+            Selected: {audioOutput.selected_device_name}
+          </p>
+        )}
+        {persistedAudioOutputId &&
+          persistedAudioOutputId !== "__default__" &&
+          audioOutput &&
+          !audioOutput.devices.some(
+            (device) =>
+              device.id === persistedAudioOutputId &&
+              device.is_available
+          ) && (
+            <p className="text-[11px] text-amber-300">
+              Saved output “{persistedAudioOutputName ?? 'device'}” is unavailable.
+              Using a working output and retrying the saved preference.
+            </p>
+          )}
+        {audioOutputMessage && (
+          <p className="border border-amber-900 bg-amber-950/30 px-2 py-1 text-[11px] text-amber-300">
+            {audioOutputMessage}
+          </p>
+        )}
+      </section>
+
+      {/* Track loudness */}
+      <section className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4 space-y-3">
+        <div className="border-b border-[var(--term-border)] pb-2">
+          <span className="font-semibold text-sm text-[var(--term-text-bright)]">
+            Volume Normalization
+          </span>
+        </div>
+        <p className="text-xs leading-relaxed text-[var(--term-text-muted)]">
+          Aurora analyzes decoded audio in the background and gently adjusts
+          track loudness while preserving your master volume. A peak limiter
+          helps prevent digital clipping; analysis is an RMS estimate, not
+          ReplayGain or true-peak measurement.
+        </p>
+        <label className="flex items-center gap-3 text-xs text-[var(--term-text-bright)]">
+          <input
+            type="checkbox"
+            checked={volumeNormalizationEnabled}
+            onChange={(event) =>
+              setVolumeNormalizationEnabled(event.currentTarget.checked)
+            }
+            className="h-4 w-4 accent-[var(--term-border-bright)]"
+          />
+          Normalize track loudness
+        </label>
       </section>
 
       {/* Discord RPC */}
@@ -451,13 +750,23 @@ export default function SettingsPage() {
           YouTube search uses YouTube Music directly. Downloads require the
           external <code className="text-[var(--term-border-bright)]">yt-dlp</code>{' '}
           and <code className="text-[var(--term-border-bright)]">ffmpeg</code>{' '}
-          binaries. Aurora looks for yt-dlp on PATH, in its own data directory,
-          as a Python module, and finally downloads a standalone build.
+          binaries. Aurora checks PATH, its app data directory, and Python
+          modules. Install / Update downloads the official standalone binary
+          into Aurora&apos;s data directory only after you click it; ffmpeg must
+          be installed separately or available on PATH.
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
+            size="md"
+            onClick={handleInstallYtDlp}
+            disabled={ytdlpBusy}
+          >
+            {ytdlpBusy ? '[ Installing... ]' : '[ Install / Update yt-dlp ]'}
+          </Button>
+          <Button
+            variant="subtle"
             size="md"
             onClick={handleCheckYtDlp}
             disabled={ytdlpBusy}
@@ -546,6 +855,25 @@ export default function SettingsPage() {
             {integrationMessage}
           </p>
         )}
+      </section>
+
+      <section className="space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
+        <div className="border-b border-[var(--term-border)] pb-2">
+          <h2 className="text-sm font-semibold text-[var(--term-text-bright)]">
+            First-Launch Setup
+          </h2>
+        </div>
+        <p className="text-xs leading-relaxed text-[var(--term-text-muted)]">
+          Revisit the audio, equalizer, appearance, and library setup steps.
+          Your current preferences will be shown and are changed only when you choose a new option.
+        </p>
+        <Button
+          variant="glass"
+          size="md"
+          onClick={() => setOnboardingOpen(true)}
+        >
+          [ Open Setup ]
+        </Button>
       </section>
 
       {/* Storage & Reset */}

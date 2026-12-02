@@ -283,7 +283,7 @@ pub fn plugin_catalog() -> Value {
             "name": "Equalizer",
             "version": "0.1.0",
             "author": "AuroraMP",
-            "description": "Feature flag reserved for future Web Audio equalizer and tone controls.",
+            "description": "Configure Aurora's native 10-band equalizer, custom bands, and listening presets.",
             "wip": false,
             "defaultEnabled": false,
             "capabilities": ["audio-processing", "presets"]

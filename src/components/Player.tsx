@@ -68,6 +68,7 @@ export function Player() {
   const sourceGenerationRef = useRef(0);
   const isScrubbingRef = useRef(false);
   const prevTrackIdRef = useRef<string>('');
+  const loadedTrackIdRef = useRef<string>('');
   const lastNonZeroVolumeRef = useRef<number>(0.8);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
@@ -102,6 +103,12 @@ export function Player() {
   const lyricsPluginEnabled = useSettingsStore(
     (s) => s.plugins.lyricsOverlay
   );
+  const equalizerEnabled = useSettingsStore((s) => s.equalizerEnabled);
+  const equalizerGains = useSettingsStore((s) => s.equalizerGains);
+  const volumeNormalizationEnabled = useSettingsStore(
+    (s) => s.volumeNormalizationEnabled
+  );
+  const visualizationEnabled = useSettingsStore((s) => s.visualizationEnabled);
 
   const jamSessionId = useJamStore((s) => s.sessionId);
   const isHost = useJamStore((s) => s.isHost);
@@ -110,6 +117,51 @@ export function Player() {
   const createJam = useJamStore((s) => s.createJam);
   const leaveJam = useJamStore((s) => s.leaveJam);
   const setListenersCount = useJamStore((s) => s.setListenersCount);
+
+  useEffect(() => {
+    let active = true;
+    nativeAudio.syncEqualizer(equalizerEnabled, equalizerGains).catch((error) => {
+      if (!active) return;
+      showToast(
+        `Could not apply equalizer settings: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [equalizerEnabled, equalizerGains, showToast]);
+
+  useEffect(() => {
+    let active = true;
+    nativeAudio.syncNormalization(volumeNormalizationEnabled).catch((error) => {
+      if (!active) return;
+      showToast(
+        `Could not apply volume normalization: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [showToast, volumeNormalizationEnabled]);
+
+  useEffect(() => {
+    let active = true;
+    nativeAudio.syncVisualization(visualizationEnabled).catch((error) => {
+      if (!active) return;
+      showToast(
+        `Could not apply visualization setting: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [showToast, visualizationEnabled]);
 
   useEffect(() => {
     const footer = footerRef.current;
@@ -303,6 +355,7 @@ export function Player() {
         title: currentTrack.title || 'Aurora',
         artist: currentTrack.author || '',
         duration: Number(currentTrack.duration) || 0,
+        filePath: currentTrack.filePath,
       });
     }
   }, [currentTrack]);
@@ -450,13 +503,14 @@ export function Player() {
 
     const generation = ++sourceGenerationRef.current;
     lastAudioErrorRef.current = '';
-    prevTrackIdRef.current = currentTrackId;
+    loadedTrackIdRef.current = '';
 
     if (
       !currentTrackId ||
       currentTrackSource === 'imported' ||
       !currentTrackUrl
     ) {
+      prevTrackIdRef.current = currentTrackId;
       a.pause();
       a.src = '';
       if (objectUrlRef.current) {
@@ -467,9 +521,20 @@ export function Player() {
     }
 
     a.pause();
+    a.src = '';
 
     getCachedAudioUrl(currentTrackUrl).then((resolvedUrl) => {
       if (generation !== sourceGenerationRef.current || !a) return;
+
+      const storeState = usePlayerStore.getState();
+      if (storeState.currentTrack) {
+        nativeAudio.setTrackMetadata({
+          title: storeState.currentTrack.title || 'Aurora',
+          artist: storeState.currentTrack.author || '',
+          duration: Number(storeState.currentTrack.duration) || 0,
+          filePath: storeState.currentTrack.filePath,
+        });
+      }
 
       const previousObjectUrl = objectUrlRef.current;
       if (a.src !== resolvedUrl) {
@@ -477,13 +542,13 @@ export function Player() {
       } else {
         a.currentTime = 0;
       }
+      loadedTrackIdRef.current = currentTrackId;
 
       objectUrlRef.current = resolvedUrl.startsWith('blob:') ? resolvedUrl : null;
       if (previousObjectUrl && previousObjectUrl !== resolvedUrl) {
         URL.revokeObjectURL(previousObjectUrl);
       }
 
-      const storeState = usePlayerStore.getState();
       const vol = Math.max(0, Math.min(1, storeState.volume));
       a.muted = vol === 0;
       a.volume = vol;
@@ -507,17 +572,31 @@ export function Player() {
 
   // Re-selecting the already-loaded track restarts playback cleanly from 00:00
   useEffect(() => {
+    const isSameTrack = prevTrackIdRef.current === currentTrackId;
+    prevTrackIdRef.current = currentTrackId;
     const a = audioRef.current;
-    if (!a || !currentTrackId || prevTrackIdRef.current !== currentTrackId) return;
+    if (
+      !a ||
+      !currentTrackId ||
+      !isSameTrack ||
+      loadedTrackIdRef.current !== currentTrackId
+    ) {
+      return;
+    }
     if (playNonce <= 0) return;
 
     setProgress(0);
     if (a.src) {
       a.currentTime = 0;
       if (usePlayerStore.getState().isPlaying && a.paused) {
+        const gen = sourceGenerationRef.current;
         const p = a.play();
         if (p && typeof p.catch === 'function') {
-          p.catch((error: unknown) => reportAudioError(error));
+          p.catch((error: unknown) => {
+            if (gen !== sourceGenerationRef.current) return;
+            reportAudioError(error);
+            usePlayerStore.getState().pause();
+          });
         }
       }
     }
@@ -526,7 +605,14 @@ export function Player() {
   // Sync play/pause state with nativeAudio
   useEffect(() => {
     const a = audioRef.current;
-    if (!a || !currentTrackId || currentTrackSource === 'imported') return;
+    if (
+      !a ||
+      !currentTrackId ||
+      currentTrackSource === 'imported' ||
+      loadedTrackIdRef.current !== currentTrackId
+    ) {
+      return;
+    }
 
     if (!isPlaying) {
       if (!a.paused) a.pause();
@@ -534,9 +620,11 @@ export function Player() {
     }
 
     if (a.src && a.paused) {
+      const gen = sourceGenerationRef.current;
       const p = a.play();
       if (p && typeof p.catch === 'function') {
         p.catch((error: unknown) => {
+          if (gen !== sourceGenerationRef.current) return;
           if (error instanceof DOMException && error.name === 'AbortError') return;
           reportAudioError(error);
           usePlayerStore.getState().pause();
@@ -580,6 +668,9 @@ export function Player() {
     const onError = () => {
       if (!a.src) return;
       reportAudioError();
+      if (a.paused && usePlayerStore.getState().isPlaying) {
+        usePlayerStore.getState().pause();
+      }
     };
 
     const onLoaded = () => {
