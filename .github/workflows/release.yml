@@ -86,7 +86,7 @@ jobs:
       - name: Install Tauri CLI and build binary on Arch Linux
         run: |
           cargo install tauri-cli --locked
-          cargo tauri build --no-bundle
+          cargo tauri build --no-bundle --config '{"build":{"beforeBuildCommand":"pnpm run build"}}'
 
       - name: Package .pkg.tar.zst and upload to Release
         env:
