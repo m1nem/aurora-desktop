@@ -405,17 +405,34 @@ fn merge_tracks_keep_existing(current: &[Track], incoming: &[Track]) -> Vec<Trac
 /// Adds missing playlists and unions track ids into existing playlists without
 /// renaming or re-creating anything the user already has.
 fn merge_playlists_keep_existing(current: &[Playlist], incoming: &[Playlist]) -> Vec<Playlist> {
-    let mut result = current.to_vec();
+    let mut result: Vec<Playlist> = current
+        .iter()
+        .cloned()
+        .map(|mut playlist| {
+            playlist.normalize_entries();
+            playlist
+        })
+        .collect();
     for playlist in incoming {
+        let mut incoming_playlist = playlist.clone();
+        incoming_playlist.normalize_entries();
         match result.iter_mut().find(|item| item.id == playlist.id) {
             Some(existing) => {
-                for track_id in &playlist.track_ids {
-                    if !existing.track_ids.contains(track_id) {
+                existing.normalize_entries();
+                let existing_entry_ids: HashSet<String> =
+                    existing.entry_ids.iter().cloned().collect();
+                for (entry_id, track_id) in incoming_playlist
+                    .entry_ids
+                    .iter()
+                    .zip(incoming_playlist.track_ids.iter())
+                {
+                    if !existing_entry_ids.contains(entry_id) {
+                        existing.entry_ids.push(entry_id.clone());
                         existing.track_ids.push(track_id.clone());
                     }
                 }
             }
-            None => result.push(playlist.clone()),
+            None => result.push(incoming_playlist),
         }
     }
     result

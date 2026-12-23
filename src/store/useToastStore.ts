@@ -16,6 +16,7 @@ interface ToastState {
 }
 
 let toastCounter = 0;
+const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
@@ -33,13 +34,23 @@ export const useToastStore = create<ToastState>((set) => ({
       ],
     }));
 
-    setTimeout(() => {
-      useToastStore.getState().dismissToast(id);
-    }, 4500);
+    toastTimers.set(
+      id,
+      setTimeout(() => {
+        toastTimers.delete(id);
+        useToastStore.getState().dismissToast(id);
+      }, 4500)
+    );
   },
 
-  dismissToast: (id) =>
+  dismissToast: (id) => {
+    const timer = toastTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimers.delete(id);
+    }
     set((state) => ({
       toasts: state.toasts.filter((toast) => toast.id !== id),
-    })),
+    }));
+  },
 }));

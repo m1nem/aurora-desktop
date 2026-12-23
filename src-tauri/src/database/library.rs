@@ -21,7 +21,13 @@ impl Db {
         };
 
         let tracks: Vec<Track> = serde_json::from_str(&tracks_json).unwrap_or_default();
-        let playlists: Vec<Playlist> = serde_json::from_str(&playlists_json).unwrap_or_default();
+        let mut playlists: Vec<Playlist> =
+            serde_json::from_str(&playlists_json).unwrap_or_default();
+        // Older library rows predate stable playlist-entry ids. Repair them in
+        // memory so every caller sees the same ordered entry identities.
+        for playlist in &mut playlists {
+            playlist.normalize_entries();
+        }
 
         Ok(LibraryPayload {
             tracks,

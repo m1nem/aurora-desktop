@@ -5,10 +5,13 @@ import {
   nativeAudio,
   type AudioVisualizationLevels,
 } from '@/lib/nativeAudio';
+import {
+  createReactivityState,
+  updateVisualizerReactivity,
+} from '@/lib/visualizerReactivity';
 import { useToastStore } from '@/store/useToastStore';
 
 interface FullModeVisualizerProps {
-  active: boolean;
   trackKey: string;
   accentColor: string;
 }
@@ -21,7 +24,6 @@ const zeroLevels = (): AudioVisualizationLevels => ({
 });
 
 export function FullModeVisualizer({
-  active,
   trackKey,
   accentColor,
 }: FullModeVisualizerProps) {
@@ -38,13 +40,20 @@ export function FullModeVisualizer({
     let width = 0;
     let height = 0;
     let disposed = false;
+    let lastTime = 0;
+    let visualizationTimer = 0;
     const raw = zeroLevels();
-    const smoothed = zeroLevels();
+    const reactivity = createReactivityState();
     const artwork = root.querySelector<HTMLElement>('[data-visualization-artwork]');
     const controls = root.querySelector<HTMLElement>('[data-visualization-controls]');
-    const capture = active ? nativeAudio.startVisualizationCapture() : null;
+    // Start capture even while paused so resuming playback does not leave the
+    // browser analyser detached. Native playback is analyzed inside Rust.
+    const capture = nativeAudio.startVisualizationCapture();
+    visualizationTimer = window.setInterval(() => {
+      if (!disposed) void nativeAudio.refreshVisualization();
+    }, 50);
 
-    if (active && capture && !capture.supported) {
+    if (capture && !capture.supported) {
       showToast(
         'Audio visualization is unavailable for this browser audio source.'
       );
@@ -52,7 +61,7 @@ export function FullModeVisualizer({
 
     const resize = () => {
       const bounds = root.getBoundingClientRect();
-      const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
       width = bounds.width;
       height = bounds.height;
       canvas.width = Math.max(1, Math.round(width * pixelRatio));
@@ -66,11 +75,29 @@ export function FullModeVisualizer({
       lineWidth: number,
       amplitude: number,
       phase: number,
-      alpha: number
+      alpha: number,
+      glow: number
     ) => {
-      if (alpha <= 0.005 || lineWidth <= 0) return;
-      context.globalAlpha = Math.min(alpha, 0.58);
-      context.lineWidth = 1.5;
+      if (lineWidth <= 0) return;
+      context.lineWidth = Math.max(1, lineWidth);
+      if (glow > 0.01) {
+        context.globalAlpha = Math.min(0.22, alpha * 0.35);
+        context.lineWidth = Math.max(1, lineWidth) * 3.2;
+        context.beginPath();
+        for (let point = 0; point <= 80; point += 1) {
+          const ratio = point / 80;
+          const px = x + ratio * lineWidth;
+          const envelope = Math.sin(Math.PI * ratio);
+          const py =
+            y +
+            Math.sin(ratio * Math.PI * 4 + phase) * amplitude * envelope;
+          if (point === 0) context.moveTo(px, py);
+          else context.lineTo(px, py);
+        }
+        context.stroke();
+      }
+      context.globalAlpha = Math.min(alpha, 0.62);
+      context.lineWidth = Math.max(1, lineWidth);
       context.beginPath();
       for (let point = 0; point <= 80; point += 1) {
         const ratio = point / 80;
@@ -89,8 +116,8 @@ export function FullModeVisualizer({
       bounds: DOMRect,
       rootBounds: DOMRect,
       band: number,
-      energy: number,
-      time: number
+      level: number,
+      pulse: number
     ) => {
       const availablePadding = Math.max(
         3,
@@ -101,24 +128,45 @@ export function FullModeVisualizer({
           rootBounds.bottom - bounds.bottom
         ) - 2
       );
-      const padding = Math.min(availablePadding, 3 + band * 4.5);
+      // Bass hits push the outline outward; quiet sections settle close to the
+      // artwork. The beat wobble makes individual hits non-identical.
+      const padding = Math.min(
+        availablePadding,
+        2 +
+          reactivity.bass * 4 +
+          pulse * 15 +
+          reactivity.beatFlash * 3 +
+          Math.abs(reactivity.wobble) * pulse * 3
+      );
       const left = bounds.left - rootBounds.left - padding;
       const right = bounds.right - rootBounds.left + padding;
       const top = bounds.top - rootBounds.top - padding;
       const bottom = bounds.bottom - rootBounds.top + padding;
-      const amplitude = 2 + energy * 9;
-      const phase = time * 0.001 * (band + 1);
+      const amplitude =
+        1.2 + level * 7 + pulse * 11 + Math.abs(reactivity.wobble) * pulse * 4;
+      const phase =
+        reactivity.phase * (0.7 + band * 0.35) +
+        reactivity.wobble * (band + 1) * 0.9;
+      const lineWidth = 1.1 + level * 1.5 + pulse * 1.4;
+      const alpha = Math.min(0.68, 0.08 + level * 0.34 + pulse * 0.22);
 
-      context.globalAlpha = 0.22 + energy * 0.45;
-      context.lineWidth = 1.5 + energy * 1.25;
+      context.strokeStyle = accentColor;
+      context.globalAlpha = alpha;
+      context.lineWidth = lineWidth;
       context.beginPath();
-
       for (let side = 0; side < 4; side += 1) {
         for (let point = side === 0 ? 0 : 1; point <= 32; point += 1) {
           const ratio = point / 32;
           const envelope = Math.sin(Math.PI * ratio) ** 2;
+          const irregularity =
+            Math.sin(ratio * Math.PI * 2 + phase * 0.5) *
+            envelope *
+            pulse *
+            reactivity.wobble *
+            5;
           const offset =
-            Math.sin(ratio * Math.PI * 4 + phase) * envelope * amplitude;
+            Math.sin(ratio * Math.PI * 4 + phase) * envelope * amplitude +
+            irregularity;
           let x = left;
           let y = top;
 
@@ -140,30 +188,52 @@ export function FullModeVisualizer({
           else context.lineTo(x, y);
         }
       }
-
       context.closePath();
+
+      if (band === 0 && pulse > 0.04) {
+        context.globalAlpha = Math.min(0.2, alpha * 0.28);
+        context.lineWidth = lineWidth * 3.4;
+        context.stroke();
+      }
+      context.globalAlpha = alpha;
+      context.lineWidth = lineWidth;
       context.stroke();
     };
 
     const draw = (time: number) => {
-      if (disposed || !active) return;
+      if (disposed) return;
+      const delta = lastTime > 0 ? time - lastTime : 16;
+      lastTime = time;
       nativeAudio.readVisualization(raw);
-      smoothed.bass += (raw.bass - smoothed.bass) * (raw.bass > smoothed.bass ? 0.2 : 0.09);
-      smoothed.mid += (raw.mid - smoothed.mid) * (raw.mid > smoothed.mid ? 0.2 : 0.09);
-      smoothed.treble += (raw.treble - smoothed.treble) * (raw.treble > smoothed.treble ? 0.2 : 0.09);
-      smoothed.rms += (raw.rms - smoothed.rms) * (raw.rms > smoothed.rms ? 0.2 : 0.09);
+      updateVisualizerReactivity(reactivity, raw, delta);
 
       context.clearRect(0, 0, width, height);
       context.strokeStyle = accentColor;
+      context.lineJoin = 'round';
+      context.lineCap = 'round';
+
+      const pulse = Math.min(1, reactivity.pulse);
+      const beat = reactivity.beatFlash;
 
       if (artwork) {
         const rootBounds = root.getBoundingClientRect();
         const artBounds = artwork.getBoundingClientRect();
-        const bands = [smoothed.bass, smoothed.mid, smoothed.treble];
+        const bands = [
+          reactivity.bass,
+          reactivity.mid,
+          reactivity.treble,
+        ];
         for (let band = 0; band < bands.length; band += 1) {
-          const energy = Math.min(1, Math.sqrt(Math.max(0, bands[band])) * 2.8);
-          if (energy < 0.08) continue;
-          drawArtworkWave(artBounds, rootBounds, band, energy, time);
+          // Keep a faint idle wave even in silence or during quiet passages so
+          // the visualizer never appears frozen.
+          const level = Math.min(1.2, bands[band]);
+          drawArtworkWave(
+            artBounds,
+            rootBounds,
+            band,
+            level,
+            pulse
+          );
         }
       }
 
@@ -174,19 +244,22 @@ export function FullModeVisualizer({
         const lineWidth = Math.max(0, controlBounds.width - 16);
         const centerY =
           controlBounds.top - rootBounds.top + controlBounds.height / 2;
-        const energies = [smoothed.bass, smoothed.mid, smoothed.treble];
+        const energies = [
+          reactivity.bass,
+          reactivity.mid,
+          reactivity.treble,
+        ];
         for (let band = 0; band < energies.length; band += 1) {
-          const energy = Math.min(
-            1,
-            Math.sqrt(Math.max(0, energies[band])) * 2.8
-          );
+          const level = Math.min(1.2, energies[band]);
           drawWave(
             x,
             centerY + (band - 1) * 12,
             lineWidth,
-            3 + energy * 24,
-            time * 0.001 * (band + 1),
-            0.12 + energy * 0.42
+            2 + level * 18 + pulse * 9 + beat * 2,
+            reactivity.phase * (0.8 + band * 0.25) +
+              reactivity.wobble * (band - 1) * 0.7,
+            0.08 + level * 0.34 + pulse * 0.2,
+            band === 0 ? pulse : 0
           );
         }
       }
@@ -203,26 +276,26 @@ export function FullModeVisualizer({
     observer?.observe(root);
     window.addEventListener('resize', resize);
 
-    if (active) frameId = window.requestAnimationFrame(draw);
+    frameId = window.requestAnimationFrame(draw);
     return () => {
       disposed = true;
       window.cancelAnimationFrame(frameId);
+      window.clearInterval(visualizationTimer);
       observer?.disconnect();
       window.removeEventListener('resize', resize);
       capture?.stop();
-      if (trackKey) {
-        context.clearRect(0, 0, width, height);
-      }
+      context.clearRect(0, 0, width, height);
     };
-  }, [active, accentColor, showToast, trackKey]);
+    // `energy` is intentionally consumed through the reactive state object;
+    // changing accent repeats the drawing setup without resetting the audio
+    // analysis or capture lifecycle.
+  }, [accentColor, showToast, trackKey]);
 
   return (
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className={`pointer-events-none absolute inset-0 z-0 h-full w-full transition-opacity duration-300 ${
-        active ? 'opacity-100' : 'opacity-0'
-      }`}
+      className="pointer-events-none absolute inset-0 z-0 h-full w-full transition-opacity duration-300 opacity-100"
     />
   );
 }

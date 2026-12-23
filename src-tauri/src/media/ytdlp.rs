@@ -447,6 +447,7 @@ pub async fn search_fallback(
         results.push(SearchResult {
             id: id.to_string(),
             title: clean_track_title(raw_title, &author),
+            raw_title: Some(raw_title.to_string()),
             author,
             album: None,
             duration,

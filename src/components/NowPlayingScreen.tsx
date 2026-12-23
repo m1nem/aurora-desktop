@@ -8,6 +8,7 @@ import { formatTime } from '@/lib/utils';
 import { isUsableDuration } from '@/lib/audioDuration';
 import { FullModeVisualizer } from './FullModeVisualizer';
 import { useSettingsStore } from '@/store/useSettingsStore';
+import { thumbnailUrl } from '@/lib/media';
 
 interface NowPlayingScreenProps {
   open: boolean;
@@ -130,7 +131,6 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
         >
           {visualizationEnabled && (
             <FullModeVisualizer
-              active={isPlaying}
               trackKey={currentTrack?.id ?? ''}
               accentColor={visualizationAccent}
             />
@@ -140,7 +140,12 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
             className="relative z-10 aspect-square w-full max-w-[min(28vh,16rem)] shrink-0 border border-[var(--term-border)] bg-[var(--term-bg-input)] landscape:max-w-[min(48vh,28rem)]"
           >
             {artwork ? (
-              <img src={artwork} alt="" className="h-full w-full object-cover" />
+              <img
+                src={thumbnailUrl(artwork, 512)}
+                alt=""
+                decoding="async"
+                className="h-full w-full object-cover"
+              />
             ) : (
               <div className="grid h-full w-full place-items-center text-5xl text-[var(--term-text-dim)]">
                 ♪

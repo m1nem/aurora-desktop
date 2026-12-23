@@ -32,6 +32,9 @@ pub struct Track {
 pub struct SearchResult {
     pub id: String,
     pub title: String,
+    /// Original title before display cleanup, when the search source provides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_title: Option<String>,
     pub author: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,

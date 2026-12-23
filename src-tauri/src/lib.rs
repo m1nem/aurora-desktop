@@ -112,7 +112,8 @@ pub fn run() {
             commands::library::get_library,
             commands::library::save_library,
             commands::library::recover_library,
-            commands::library::import_playlist_csv,
+            commands::library::parse_playlist_csv,
+            commands::library::match_playlist_csv_track,
             commands::library::export_playlist_csv,
             commands::media::search_youtube,
             commands::media::search_youtube_external,
@@ -155,6 +156,7 @@ pub fn run() {
             audio_engine::audio_set_normalization_enabled,
             audio_engine::audio_set_visualization_enabled,
             audio_engine::audio_get_state,
+            audio_engine::audio_get_visualization,
             audio_engine::audio_list_output_devices,
             audio_engine::audio_set_output_device,
         ])

@@ -70,7 +70,7 @@ export function AddToPlaylistMenu({ trackId }: Props) {
               </p>
             )}
             {playlists.map((p) => {
-              const already = p.trackIds.includes(trackId);
+              const count = p.trackIds.filter((id) => id === trackId).length;
               return (
                 <button
                   key={p.id}
@@ -79,7 +79,7 @@ export function AddToPlaylistMenu({ trackId }: Props) {
                 >
                   <span className="truncate">{p.name}</span>
                   <span className="text-[10px] text-[var(--term-border-bright)]">
-                    {already ? '[Added]' : '[+]'}
+                    {count > 0 ? `[In playlist ×${count}]` : '[+]'}
                   </span>
                 </button>
               );

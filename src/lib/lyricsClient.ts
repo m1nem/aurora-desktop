@@ -25,7 +25,12 @@ export interface LyricsFetchResult {
 }
 
 const CACHE_PREFIX = 'aurora_lyrics_v2:';
+const CACHE_INDEX_KEY = `${CACHE_PREFIX}__index__`;
+const MAX_MEMORY_CACHE = 12;
+const MAX_PERSISTED_CACHE = 12;
+const MAX_CANDIDATES = 8;
 const memoryCache = new Map<string, LyricsFetchResult>();
+let persistedIndex: string[] | null = null;
 
 const LINE_TS_RE = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
 
@@ -236,9 +241,78 @@ async function fetchFromFallbackApi(
   return null;
 }
 
+function touchMemoryCache(key: string, value: LyricsFetchResult): void {
+  memoryCache.delete(key);
+  memoryCache.set(key, value);
+  while (memoryCache.size > MAX_MEMORY_CACHE) {
+    const oldest = memoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    memoryCache.delete(oldest);
+  }
+}
+
+function loadPersistedIndex(): string[] {
+  if (persistedIndex) return persistedIndex;
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CACHE_INDEX_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        persistedIndex = parsed.filter(
+          (value): value is string => typeof value === 'string'
+        );
+        return persistedIndex;
+      }
+    }
+  } catch {}
+
+  // Migrate older unindexed caches by keeping the most recently inserted keys.
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (key?.startsWith(CACHE_PREFIX) && key !== CACHE_INDEX_KEY) {
+        keys.push(key.slice(CACHE_PREFIX.length));
+      }
+    }
+    const kept = keys.slice(-MAX_PERSISTED_CACHE);
+    for (const key of keys.slice(0, Math.max(0, keys.length - kept.length))) {
+      window.localStorage.removeItem(CACHE_PREFIX + key);
+    }
+    persistedIndex = kept;
+    if (kept.length > 0) {
+      window.localStorage.setItem(CACHE_INDEX_KEY, JSON.stringify(kept));
+    }
+  } catch {
+    persistedIndex = [];
+  }
+  return persistedIndex ?? [];
+}
+
+function rememberPersistedKey(key: string): void {
+  if (typeof window === 'undefined') return;
+  const index = loadPersistedIndex().filter((item) => item !== key);
+  index.push(key);
+  while (index.length > MAX_PERSISTED_CACHE) {
+    const oldest = index.shift();
+    if (oldest !== undefined) {
+      try {
+        window.localStorage.removeItem(CACHE_PREFIX + oldest);
+      } catch {}
+    }
+  }
+  persistedIndex = index;
+  try {
+    window.localStorage.setItem(CACHE_INDEX_KEY, JSON.stringify(index));
+  } catch {}
+}
+
 function readPersistedCache(key: string): LyricsFetchResult | null {
-  if (memoryCache.has(key)) {
-    return memoryCache.get(key)!;
+  const cachedMemory = memoryCache.get(key);
+  if (cachedMemory) {
+    touchMemoryCache(key, cachedMemory);
+    return cachedMemory;
   }
   if (typeof window === 'undefined') return null;
   try {
@@ -246,7 +320,10 @@ function readPersistedCache(key: string): LyricsFetchResult | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LyricsFetchResult;
     if (parsed && typeof parsed.lyrics === 'string' && parsed.lyrics.trim().length > 0) {
-      memoryCache.set(key, parsed);
+      if (Array.isArray(parsed.candidates) && parsed.candidates.length > MAX_CANDIDATES) {
+        parsed.candidates = parsed.candidates.slice(0, MAX_CANDIDATES);
+      }
+      touchMemoryCache(key, parsed);
       return parsed;
     }
   } catch {}
@@ -254,11 +331,22 @@ function readPersistedCache(key: string): LyricsFetchResult | null {
 }
 
 function writePersistedCache(key: string, value: LyricsFetchResult): void {
-  memoryCache.set(key, value);
+  touchMemoryCache(key, value);
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(CACHE_PREFIX + key, JSON.stringify(value));
+    rememberPersistedKey(key);
   } catch {}
+}
+
+export function prunePersistedLyricsCache(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    // Remove the unused legacy candidate-selection store (it persisted full
+    // lyric payloads for up to 120 tracks).
+    window.localStorage.removeItem('aurora-lyrics-v1');
+  } catch {}
+  loadPersistedIndex();
 }
 
 export async function fetchBestLyricsForTrack(
@@ -339,7 +427,9 @@ export async function fetchBestLyricsForTrack(
     }
   }
 
-  const candidates = Array.from(byId.values()).sort((a, b) => b.score - a.score);
+  const candidates = Array.from(byId.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_CANDIDATES);
 
   if (candidates.length > 0) {
     const best = candidates[0];

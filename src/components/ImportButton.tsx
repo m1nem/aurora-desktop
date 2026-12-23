@@ -2,7 +2,7 @@
 'use client';
 
 import { apiFetch } from '@/lib/api';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
 import { readAudioDuration } from '@/lib/audioDuration';
 import { usePlayerStore } from '@/store/usePlayerStore';
@@ -20,8 +20,16 @@ interface UploadResult {
 export function ImportButton({ onImported }: ImportButtonProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const addTracks = usePlayerStore((s) => s.addTracks);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (statusTimer.current) clearTimeout(statusTimer.current);
+    },
+    []
+  );
 
   const uploadFile = async (file: File): Promise<UploadResult | null> => {
     try {
@@ -105,7 +113,11 @@ export function ImportButton({ onImported }: ImportButtonProps) {
     }
 
     setUploadStatus('Uploaded!');
-    setTimeout(() => setUploadStatus(null), 2000);
+    if (statusTimer.current) clearTimeout(statusTimer.current);
+    statusTimer.current = setTimeout(() => {
+      statusTimer.current = null;
+      setUploadStatus(null);
+    }, 2000);
   };
 
   return (

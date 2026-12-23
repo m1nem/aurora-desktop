@@ -43,7 +43,7 @@ export async function readAudioDuration(url: string): Promise<number | null> {
     if (buffer.byteLength === 0) return null;
 
     context = new AudioContextClass();
-    const decoded = await context.decodeAudioData(buffer.slice(0));
+    const decoded = await context.decodeAudioData(buffer);
     return isUsableDuration(decoded.duration) ? decoded.duration : null;
   } catch {
     return null;

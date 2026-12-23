@@ -298,16 +298,6 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         setFetchedTrackId(currentTrack.id);
         setSelectedCandidateId(res?.candidates?.[0]?.id ?? null);
         setLoading(false);
-
-        if (res?.lyrics) {
-          const st = usePlayerStore.getState();
-          if (
-            st.currentTrack?.id === currentTrack.id &&
-            typeof st.updateTrack === 'function'
-          ) {
-            st.updateTrack(currentTrack.id, { lyrics: res.lyrics } as any);
-          }
-        }
       })
       .catch(() => {
         if (!active || controller.signal.aborted) return;

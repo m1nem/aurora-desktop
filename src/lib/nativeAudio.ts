@@ -257,6 +257,7 @@ class NativeAudioController {
   private _visualizationEnabled = true;
   private _visualization: AudioVisualizationLevels = { ...EMPTY_VISUALIZATION };
   private _visualizationSync: Promise<void> = Promise.resolve();
+  private _visualizationRefreshInFlight = false;
   private _browserVisualization: BrowserVisualizationCapture | null = null;
   private _equalizerSync: Promise<void> = Promise.resolve();
   private _outputDeviceSync: Promise<void> = Promise.resolve();
@@ -485,6 +486,34 @@ class NativeAudioController {
     target.mid = this._visualization.mid;
     target.treble = this._visualization.treble;
     target.rms = this._visualization.rms;
+  }
+
+  /**
+   * Pulls a fresh native-analysis frame without touching playback position or
+   * emitting React/store updates. Used by the fullscreen visualizer at a higher
+   * cadence than the 5 Hz playback-status poll.
+   */
+  public async refreshVisualization(): Promise<void> {
+    if (
+      !this._visualizationEnabled ||
+      this._paused ||
+      this._browserVisualization ||
+      this._visualizationRefreshInFlight
+    ) {
+      return;
+    }
+    this._visualizationRefreshInFlight = true;
+    try {
+      const levels = await invoke<AudioVisualizationLevels>(
+        "audio_get_visualization"
+      );
+      if (this._visualizationEnabled && !this._paused) {
+        this._visualization = levels ?? { ...EMPTY_VISUALIZATION };
+      }
+    } catch {
+    } finally {
+      this._visualizationRefreshInFlight = false;
+    }
   }
 
   public startVisualizationCapture(): {
@@ -908,9 +937,6 @@ class NativeAudioController {
     }
     this._paused = true;
     this.resetVisualization();
-    if (this._browserVisualization) {
-      this.stopVisualizationCapture(this._browserVisualization);
-    }
     this.stopPolling();
     this.emit("pause");
   }

@@ -10,8 +10,11 @@ import { useSettingsStore } from '@/store/useSettingsStore';
 import { AddToPlaylistMenu } from './AddToPlaylistMenu';
 // AURORA_FIX_TRACKLIST_DUR_V1
 import { isUsableDuration } from '@/lib/audioDuration';
+import { thumbnailUrl } from '@/lib/media';
 import { formatTime, cn } from '@/lib/utils';
 import type { SearchResult, Track } from '@/types';
+
+const PAGE_SIZE = 100;
 
 interface TrackListProps {
   results: SearchResult[] | null;
@@ -19,6 +22,8 @@ interface TrackListProps {
   mode: 'search' | 'library';
   onClearResults?: () => void;
   allowRemove?: boolean;
+  /** Optional library subset (e.g. Home's recent tracks) instead of all tracks. */
+  sourceTracks?: Track[];
 }
 
 export function TrackList({
@@ -27,8 +32,10 @@ export function TrackList({
   mode,
   onClearResults,
   allowRemove = false,
+  sourceTracks,
 }: TrackListProps) {
-  const tracks = usePlayerStore((s) => s.tracks);
+  const storeTracks = usePlayerStore((s) => s.tracks);
+  const tracks = sourceTracks ?? storeTracks;
   const removeTrack = usePlayerStore((s) => s.removeTrack);
   const setCurrentTrack = usePlayerStore((s) => s.setCurrentTrack);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -43,6 +50,7 @@ export function TrackList({
   const [downloading, setDownloading] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const list = useMemo(() => {
     if (mode === 'search') return results ?? [];
@@ -54,6 +62,11 @@ export function TrackList({
         t.author.toLowerCase().includes(f)
     );
   }, [mode, results, tracks, filter]);
+
+  const visibleList = useMemo(
+    () => list.slice(0, visibleCount),
+    [list, visibleCount]
+  );
 
   const downloadAndPlay = async (r: SearchResult) => {
     if (!ytdlpEnabled) {
@@ -109,7 +122,10 @@ export function TrackList({
               <span className="text-[var(--term-text-muted)]">Filter:</span>
               <input
                 value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+                onChange={(e) => {
+                  setFilter(e.target.value);
+                  setVisibleCount(PAGE_SIZE);
+                }}
                 placeholder="Title or artist..."
                 className="bg-[var(--term-bg-input)] border border-[var(--term-border)] h-7 px-2.5 text-xs text-[var(--term-text-bright)] placeholder:text-[var(--term-text-dim)] focus:outline-none focus:border-[var(--term-border-bright)] rounded-none"
               />
@@ -141,7 +157,7 @@ export function TrackList({
             </button>
           </div>
         )}
-        {list.map((item, i) => {
+        {visibleList.map((item, i) => {
           const isSearch = mode === 'search';
           const track = item as Track;
           const sr = item as SearchResult;
@@ -197,8 +213,10 @@ export function TrackList({
                 {thumbnail ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    src={thumbnail}
+                    src={thumbnailUrl(thumbnail, 128)}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover grayscale"
                   />
                 ) : (
@@ -319,6 +337,19 @@ export function TrackList({
             </div>
           );
         })}
+        {mode === 'library' && list.length > visibleList.length && (
+          <div className="flex items-center justify-between border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-3 py-2 text-[11px] text-[var(--term-text-muted)]">
+            <span>
+              Showing {visibleList.length} of {list.length} tracks
+            </span>
+            <button
+              onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}
+              className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-bright)] hover:border-[var(--term-border-bright)]"
+            >
+              [ Show More ]
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Empty library state */}

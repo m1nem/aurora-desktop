@@ -28,7 +28,10 @@
   * Full-screen **Now Playing** view (`ESC`, `F11`, or `F` to exit; `Space` to play/pause) alongside a slide-out **Lyrics Viewer** panel.
 * **📚 Library, Playlists & CSV**:
   * Local library management with title/artist filtering, directory scanning, and orphaned audio recovery (`Recover MP3s`).
-  * Playlist creation and editing, `Shuffle` and `Repeat` (`off` / `all` / `one`) modes, plus **CSV playlist import and export** (including Exportify exports) and device playlist sync.
+  * Playlist creation, renaming, drag-and-drop track reordering, and a playback queue that follows the active playlist's own entry order (including repeated tracks). `Shuffle` and `Repeat` (`off` / `all` / `one`) modes are independent of playlist order.
+  * **Exportify CSV playlist import** matches each row against YouTube Music by title, artist and duration, downloads the best original/official result through the existing yt-dlp pipeline, reuses matching library tracks, and appends successes in the exact CSV order. CSV export and device playlist sync are also supported.
+* **🎛️ Full Mode Audio Visualization**:
+  * Full Mode waves and artwork pulses are driven by the live audio analyzer's bass, mid, treble and RMS bands. Bass transients trigger fast-attack/slow-release pulses, quiet passages slow and dim the motion, and the animation keeps a gentle idle motion while paused.
 * **🔍 Search & Optional Download (`yt-dlp`)**:
   * Music search as well as an external mode powered by the **YouTube Downloader (`yt-dlp`)** plugin (requires `yt-dlp` and `ffmpeg`, inactive until explicitly triggered).
 * **🎮 Discord Rich Presence over Native IPC**:
@@ -91,6 +94,10 @@ src/
 │   ├── lyrics.ts / lyricsClient.ts # Fetching, candidate scoring, and LRC format parsing
 │   ├── discordClient.ts / discordConfig.ts # Setting and clearing Discord Rich Presence activity
 │   ├── librarySync.ts          # Library and session state synchronization
+│   ├── playlistEntries.js      # Stable playlist-entry identity, order, and merge helpers
+│   ├── playbackQueue.js        # Ordered playlist/library playback queue construction and stepping
+│   ├── csvPlaylistImport.js    # CSV filename, matching and library-reuse helpers
+│   ├── visualizerReactivity.js # Bass-targeted envelopes, beats, and adaptive gain for Full Mode
 │   ├── plugins.ts / pluginSandbox.ts # Built-in plugin catalog and iframe sandbox
 │   ├── preferences.ts / themes.ts # Preference normalization, themes, and WCAG contrast helpers
 │   ├── externalLink.ts         # Opening external links via Tauri / browser

@@ -21,6 +21,10 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 pub struct YtMusicTrack {
     pub video_id: String,
     pub title: String,
+    /// The original result title before display cleanup. Playlist import uses
+    /// this to spot version markers such as "(Live)" or "(Cover)" that the
+    /// display title intentionally strips.
+    pub raw_title: String,
     pub artist: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
@@ -322,6 +326,7 @@ fn parse_search_item(renderer: &Value) -> Option<YtMusicTrack> {
 
     Some(YtMusicTrack {
         video_id: video_id.clone(),
+        raw_title: raw_title.clone(),
         title: clean_track_title(&raw_title, &artist),
         artist,
         album,
@@ -330,24 +335,20 @@ fn parse_search_item(renderer: &Value) -> Option<YtMusicTrack> {
     })
 }
 
-pub async fn search_ytmusic(query: &str, limit: usize) -> Vec<SearchResult> {
+async fn search_ytmusic_tracks_inner(
+    query: &str,
+    limit: usize,
+) -> Result<Vec<YtMusicTrack>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    let data = match post_innertube(
+    let data = post_innertube(
         "search",
         json!({ "query": trimmed, "params": SONGS_FILTER }),
     )
-    .await
-    {
-        Ok(value) => value,
-        Err(error) => {
-            log::warn!("YouTube Music search failed: {error}");
-            return Vec::new();
-        }
-    };
+    .await?;
 
     let mut renderers = Vec::new();
     find_renderers(&data, "musicResponsiveListItemRenderer", &mut renderers);
@@ -361,19 +362,37 @@ pub async fn search_ytmusic(query: &str, limit: usize) -> Vec<SearchResult> {
         if !seen.insert(item.video_id.clone()) {
             continue;
         }
-        results.push(SearchResult {
-            id: item.video_id,
-            title: item.title,
-            author: item.artist,
-            album: item.album,
-            duration: item.duration,
-            thumbnail: item.thumbnail,
-        });
+        results.push(item);
         if results.len() >= limit {
             break;
         }
     }
-    results
+    Ok(results)
+}
+
+pub async fn search_ytmusic(query: &str, limit: usize) -> Vec<SearchResult> {
+    match search_ytmusic_tracks(query, limit).await {
+        Ok(tracks) => tracks
+            .into_iter()
+            .map(|item| SearchResult {
+                id: item.video_id,
+                title: item.title,
+                raw_title: None,
+                author: item.artist,
+                album: item.album,
+                duration: item.duration,
+                thumbnail: item.thumbnail,
+            })
+            .collect(),
+        Err(error) => {
+            log::warn!("YouTube Music search failed: {error}");
+            Vec::new()
+        }
+    }
+}
+
+pub async fn search_ytmusic_tracks(query: &str, limit: usize) -> Result<Vec<YtMusicTrack>, String> {
+    search_ytmusic_tracks_inner(query, limit).await
 }
 
 pub async fn get_ytmusic_track(video_id: &str) -> Option<YtMusicTrack> {
@@ -413,6 +432,7 @@ pub async fn get_ytmusic_track(video_id: &str) -> Option<YtMusicTrack> {
 
     Some(YtMusicTrack {
         video_id: video_id.to_string(),
+        raw_title: raw_title.to_string(),
         title: clean_track_title(raw_title, &artist),
         artist,
         album: None,

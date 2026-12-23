@@ -7,8 +7,9 @@ import { usePlayerStore } from '@/store/usePlayerStore';
 // AURORA_FIX_TRACKPAGE_DUR_V1
 import { isUsableDuration } from '@/lib/audioDuration';
 import { formatTime } from '@/lib/utils';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiInspectAudioQuality, type AudioQualityInfo } from '@/lib/api';
+import { thumbnailUrl } from '@/lib/media';
 
 export default function TrackDetailPage() {
   const params = useParams();
@@ -23,6 +24,14 @@ export default function TrackDetailPage() {
   const [qualityTrackId, setQualityTrackId] = useState<string | null>(null);
   const [qualityBusy, setQualityBusy] = useState(false);
   const [qualityError, setQualityError] = useState<string | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    },
+    []
+  );
 
   // Find track from library or fallback to currently playing track if matching
   const track =
@@ -39,7 +48,11 @@ export default function TrackDetailPage() {
     if (typeof window !== 'undefined') {
       navigator.clipboard.writeText(window.location.href);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => {
+        copiedTimer.current = null;
+        setCopied(false);
+      }, 2000);
     }
   };
 
@@ -84,8 +97,10 @@ export default function TrackDetailPage() {
             {track?.thumbnail ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={track.thumbnail}
+                src={thumbnailUrl(track.thumbnail, 256)}
                 alt=""
+                loading="lazy"
+                decoding="async"
                 className="h-full w-full object-cover grayscale"
               />
             ) : (

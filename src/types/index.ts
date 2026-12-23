@@ -33,8 +33,21 @@ export interface SearchResult {
 export interface Playlist {
   id: string;
   name: string;
+  /** Ordered library track ids. The same track may appear more than once. */
   trackIds: string[];
+  /** Stable per-entry ids, parallel to `trackIds`. */
+  entryIds: string[];
   createdAt: number;
+}
+
+export interface PlaylistEntry {
+  entryId: string;
+  trackId: string;
+}
+
+export interface PlaybackQueueEntry extends PlaylistEntry {
+  /** Set when the entry belongs to an active playlist queue. */
+  playlistId?: string;
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';

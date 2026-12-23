@@ -10,7 +10,9 @@ use crate::error::{AppError, AppResult};
 use crate::media::metadata::read_duration_seconds;
 use crate::media::mime;
 use crate::media::storage::resolve_track_path;
-use crate::models::library::{LibraryPayload, RecoverResult};
+use crate::models::library::{
+    CsvMatchOutcome, CsvMatchRequest, CsvPlaylistPreview, LibraryPayload, RecoverResult,
+};
 use crate::models::track::Track;
 use crate::services::csv_import;
 use crate::services::library::{
@@ -262,16 +264,16 @@ fn scan_audio_files(dir: &PathBuf) -> Vec<(String, String)> {
 }
 
 #[tauri::command]
-pub async fn import_playlist_csv(
+pub async fn parse_playlist_csv(content: String) -> AppResult<CsvPlaylistPreview> {
+    csv_import::parse_playlist_csv(&content)
+}
+
+#[tauri::command]
+pub async fn match_playlist_csv_track(
     state: State<'_, AppState>,
-    content: String,
-    name: Option<String>,
-) -> AppResult<Value> {
-    let user = require_user(&state).await?;
-    let result =
-        csv_import::import_playlist_csv(&state, &user.id, &content, name.as_deref().unwrap_or(""))
-            .await?;
-    Ok(serde_json::to_value(result)?)
+    request: CsvMatchRequest,
+) -> AppResult<CsvMatchOutcome> {
+    csv_import::match_csv_row(&state, &request).await
 }
 
 #[tauri::command]

@@ -97,14 +97,19 @@ function errorResponse(error: unknown): Response {
   );
 }
 
-async function fileToBase64(file: File | Blob): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
+function fileToBase64(file: File | Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () =>
+      reject(reader.error ?? new Error('Could not read the selected file.'));
+    reader.onload = () => {
+      const result =
+        typeof reader.result === 'string' ? reader.result : '';
+      const separator = result.indexOf(',');
+      resolve(separator >= 0 ? result.slice(separator + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -228,22 +233,49 @@ export function apiRecoverLibrary() {
   }>('recover_library');
 }
 
-export interface CsvImportResult {
-  ok: boolean;
-  playlist: Playlist;
-  playlists: Playlist[];
-  tracks: Track[];
-  stats: {
-    totalRows: number;
-    imported: number;
-    duplicates: number;
-    skipped: number;
-  };
-  updatedAt: number;
+export interface CsvPlaylistRow {
+  index: number;
+  title: string;
+  artists: string[];
+  artist: string;
+  album?: string;
+  duration: number;
+  trackUri?: string;
+  isrc?: string;
 }
 
-export function apiImportPlaylistCsv(content: string, name?: string) {
-  return call<CsvImportResult>('import_playlist_csv', { content, name });
+export interface CsvPlaylistPreview {
+  rows: CsvPlaylistRow[];
+  totalRows: number;
+  skipped: number;
+}
+
+export interface CsvMatchRequest {
+  title: string;
+  artists: string[];
+  duration: number;
+  album?: string;
+}
+
+export interface CsvTrackMatch {
+  track: SearchResult;
+  score: number;
+  titleScore: number;
+  artistScore: number;
+  durationScore: number;
+}
+
+export interface CsvMatchOutcome {
+  matched: CsvTrackMatch | null;
+  reason: string | null;
+}
+
+export function apiParsePlaylistCsv(content: string) {
+  return call<CsvPlaylistPreview>('parse_playlist_csv', { content });
+}
+
+export function apiMatchPlaylistCsvTrack(request: CsvMatchRequest) {
+  return call<CsvMatchOutcome>('match_playlist_csv_track', { request });
 }
 
 export function apiExportPlaylistCsv() {
@@ -734,12 +766,10 @@ async function routeApi(url: URL, init?: RequestInit): Promise<Response> {
   if (path === '/api/playlists/import' && method === 'POST') {
     const body = await parseBody(init);
     let csv = typeof body.csv === 'string' ? body.csv : '';
-    let name = typeof body.name === 'string' ? body.name : '';
     if (body.file instanceof File) {
       csv = await body.file.text();
-      if (!name) name = body.file.name.replace(/\.csv$/i, '');
     }
-    return jsonResponse(await apiImportPlaylistCsv(csv, name || undefined));
+    return jsonResponse(await apiParsePlaylistCsv(csv));
   }
 
   if (path === '/api/preferences') {

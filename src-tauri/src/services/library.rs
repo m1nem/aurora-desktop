@@ -125,7 +125,6 @@ pub fn sanitize_playlist(input: &Value) -> Option<Playlist> {
         return None;
     }
 
-    let mut seen = HashSet::new();
     let mut track_ids = Vec::new();
     if let Some(values) = raw.get("trackIds").and_then(Value::as_array) {
         for value in values {
@@ -133,26 +132,43 @@ pub fn sanitize_playlist(input: &Value) -> Option<Playlist> {
                 continue;
             };
             let id: String = value.chars().take(128).collect();
-            if seen.insert(id.clone()) {
-                track_ids.push(id);
-            }
+            // Duplicate library tracks are valid playlist entries. Only the
+            // entry id distinguishes them.
+            track_ids.push(id);
             if track_ids.len() >= 5000 {
                 break;
             }
         }
     }
 
+    let mut entry_ids = Vec::new();
+    if let Some(values) = raw.get("entryIds").and_then(Value::as_array) {
+        for value in values {
+            let Some(value) = value.as_str() else {
+                entry_ids.push(String::new());
+                continue;
+            };
+            entry_ids.push(value.trim().chars().take(128).collect());
+            if entry_ids.len() >= track_ids.len() {
+                break;
+            }
+        }
+    }
+
     let created = number(raw.get("createdAt"));
-    Some(Playlist {
+    let mut playlist = Playlist {
         id,
         name,
         track_ids,
+        entry_ids,
         created_at: if created == 0 {
             crate::database::now_ms()
         } else {
             created as i64
         },
-    })
+    };
+    playlist.normalize_entries();
+    Some(playlist)
 }
 
 pub fn sanitize_library_payload(input: &Value) -> (Vec<Track>, Vec<Playlist>) {
@@ -207,26 +223,45 @@ pub fn merge_playlists(current: &[Playlist], incoming: &[Playlist]) -> Vec<Playl
         if !by_id.contains_key(&playlist.id) {
             order.push(playlist.id.clone());
         }
-        by_id.insert(playlist.id.clone(), playlist.clone());
+        let mut playlist = playlist.clone();
+        playlist.normalize_entries();
+        by_id.insert(playlist.id.clone(), playlist);
     }
 
     for playlist in incoming {
+        let mut incoming_playlist = playlist.clone();
+        incoming_playlist.normalize_entries();
         match by_id.get_mut(&playlist.id) {
             None => {
                 order.push(playlist.id.clone());
-                by_id.insert(playlist.id.clone(), playlist.clone());
+                by_id.insert(playlist.id.clone(), incoming_playlist);
             }
             Some(existing) => {
-                // Preserve the current device's order, then append new ids
-                // from the incoming playlist (matches mergePlaylists in db.ts).
-                let mut track_ids = existing.track_ids.clone();
-                for id in &playlist.track_ids {
-                    if !track_ids.contains(id) {
-                        track_ids.push(id.clone());
+                // Preserve the current device's entry order, then append only
+                // entries this device has not seen yet. Merging by entry id
+                // keeps intentional duplicate tracks (same library track,
+                // different entry ids) instead of collapsing them.
+                existing.normalize_entries();
+                let mut entries: Vec<(String, String)> = existing
+                    .entry_ids
+                    .iter()
+                    .cloned()
+                    .zip(existing.track_ids.iter().cloned())
+                    .collect();
+                let existing_entry_ids: HashSet<String> =
+                    existing.entry_ids.iter().cloned().collect();
+                for (entry_id, track_id) in incoming_playlist
+                    .entry_ids
+                    .iter()
+                    .zip(incoming_playlist.track_ids.iter())
+                {
+                    if !existing_entry_ids.contains(entry_id) {
+                        entries.push((entry_id.clone(), track_id.clone()));
                     }
                 }
-                let mut merged = playlist.clone();
-                merged.track_ids = track_ids;
+                let mut merged = incoming_playlist.clone();
+                merged.track_ids = entries.iter().map(|(_, track)| track.clone()).collect();
+                merged.entry_ids = entries.iter().map(|(entry, _)| entry.clone()).collect();
                 *existing = merged;
             }
         }
@@ -242,16 +277,20 @@ pub fn filter_playlist_tracks(tracks: &[Track], playlists: &[Playlist]) -> Vec<P
     let ids: HashSet<&str> = tracks.iter().map(|track| track.id.as_str()).collect();
     playlists
         .iter()
-        .map(|playlist| Playlist {
-            id: playlist.id.clone(),
-            name: playlist.name.clone(),
-            track_ids: playlist
-                .track_ids
-                .iter()
-                .filter(|id| ids.contains(id.as_str()))
-                .cloned()
-                .collect(),
-            created_at: playlist.created_at,
+        .map(|playlist| {
+            let mut playlist = playlist.clone();
+            playlist.normalize_entries();
+            let mut track_ids = Vec::new();
+            let mut entry_ids = Vec::new();
+            for (entry_id, track_id) in playlist.entry_ids.iter().zip(playlist.track_ids.iter()) {
+                if ids.contains(track_id.as_str()) {
+                    track_ids.push(track_id.clone());
+                    entry_ids.push(entry_id.clone());
+                }
+            }
+            playlist.track_ids = track_ids;
+            playlist.entry_ids = entry_ids;
+            playlist
         })
         .collect()
 }
@@ -333,21 +372,82 @@ mod tests {
             id: "pl".into(),
             name: "Mine".into(),
             track_ids: vec!["a".into()],
+            entry_ids: vec!["e-a".into()],
             created_at: 1,
         }];
         let incoming = vec![Playlist {
             id: "pl".into(),
             name: "Theirs".into(),
             track_ids: vec!["b".into()],
+            entry_ids: vec!["e-b".into()],
             created_at: 2,
         }];
         let merged = merge_playlists(&current, &incoming);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].name, "Theirs");
         assert_eq!(merged[0].track_ids, vec!["a", "b"]);
+        assert_eq!(merged[0].entry_ids, vec!["e-a", "e-b"]);
 
         let tracks = vec![sanitize_track(&track_json("a", "a")).unwrap()];
         let filtered = filter_playlist_tracks(&tracks, &merged);
         assert_eq!(filtered[0].track_ids, vec!["a"]);
+        assert_eq!(filtered[0].entry_ids, vec!["e-a"]);
+    }
+
+    #[test]
+    fn keeps_duplicate_tracks_and_stable_entry_ids() {
+        let mut playlist = sanitize_playlist(&json!({
+            "id": "pl",
+            "name": "Repeats",
+            "trackIds": ["a", "a", "b"],
+            "createdAt": 1
+        }))
+        .expect("playlist");
+        assert_eq!(playlist.track_ids, vec!["a", "a", "b"]);
+        assert_eq!(playlist.entry_ids.len(), 3);
+        assert_ne!(playlist.entry_ids[0], playlist.entry_ids[1]);
+
+        // Re-sanitizing with the generated ids must not churn them.
+        let stable = playlist.entry_ids.clone();
+        let resanitized = sanitize_playlist(&json!({
+            "id": playlist.id,
+            "name": playlist.name,
+            "trackIds": playlist.track_ids,
+            "entryIds": playlist.entry_ids,
+            "createdAt": playlist.created_at
+        }))
+        .expect("playlist");
+        assert_eq!(resanitized.entry_ids, stable);
+
+        // Explicitly supplied entry ids survive even when the same track repeats.
+        playlist.entry_ids = vec!["one".into(), "two".into(), "three".into()];
+        let tracks = vec![
+            sanitize_track(&track_json("a", "a")).unwrap(),
+            sanitize_track(&track_json("b", "b")).unwrap(),
+        ];
+        let filtered = filter_playlist_tracks(&tracks, &[playlist.clone()]);
+        assert_eq!(filtered[0].track_ids, vec!["a", "a", "b"]);
+        assert_eq!(filtered[0].entry_ids, vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn merges_duplicate_entries_by_entry_id_instead_of_collapsing_them() {
+        let current = vec![Playlist {
+            id: "pl".into(),
+            name: "Mine".into(),
+            track_ids: vec!["a".into()],
+            entry_ids: vec!["one".into()],
+            created_at: 1,
+        }];
+        let incoming = vec![Playlist {
+            id: "pl".into(),
+            name: "Theirs".into(),
+            track_ids: vec!["a".into(), "a".into()],
+            entry_ids: vec!["one".into(), "two".into()],
+            created_at: 2,
+        }];
+        let merged = merge_playlists(&current, &incoming);
+        assert_eq!(merged[0].track_ids, vec!["a", "a"]);
+        assert_eq!(merged[0].entry_ids, vec!["one", "two"]);
     }
 }

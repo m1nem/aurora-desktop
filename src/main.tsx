@@ -7,8 +7,10 @@ import '@fontsource/jetbrains-mono/700.css';
 import './styles/globals.css';
 import App from './App';
 import { installExternalLinkInterceptor } from './lib/externalLink';
+import { prunePersistedLyricsCache } from './lib/lyricsClient';
 
 installExternalLinkInterceptor();
+prunePersistedLyricsCache();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

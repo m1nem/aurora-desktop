@@ -30,6 +30,7 @@ const MAX_DECODE_RETRIES: usize = 5;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(6);
 const SEEK_CALLBACK_TIMEOUT: Duration = Duration::from_millis(450);
 const POLL_INTERVAL: Duration = Duration::from_millis(60);
+const MAX_NORMALIZATION_CACHE_ENTRIES: usize = 512;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AudioPlaybackState {
@@ -1582,7 +1583,13 @@ impl EngineWorker {
                     .map(crate::audio_normalization::gain_for_samples);
                 match analysis {
                     Ok(gain) => {
-                        lock_unpoisoned(&cache).insert(analysis_path.clone(), gain);
+                        let mut gains = lock_unpoisoned(&cache);
+                        if gains.len() >= MAX_NORMALIZATION_CACHE_ENTRIES
+                            && !gains.contains_key(&analysis_path)
+                        {
+                            gains.clear();
+                        }
+                        gains.insert(analysis_path.clone(), gain);
                         controls
                             .normalization_gain_bits
                             .store(gain.to_bits(), Ordering::Release);
@@ -2011,6 +2018,16 @@ pub fn audio_get_state(state: State<'_, AudioEngineState>) -> Result<AudioPlayba
             AudioAnalysisData::default()
         },
     })
+}
+
+#[tauri::command]
+pub fn audio_get_visualization(state: State<'_, AudioEngineState>) -> AudioAnalysisData {
+    let st = lock_unpoisoned(&state.shared);
+    if st.is_playing && !st.ended {
+        state.visualization.snapshot()
+    } else {
+        AudioAnalysisData::default()
+    }
 }
 
 #[cfg(test)]

@@ -14,6 +14,38 @@ export function trackMediaUrl(track: Track | null | undefined): string {
   return mediaUrlFromPath(track.filePath, track.url);
 }
 
+/**
+ * Requests a display-sized image for known thumbnail hosts. Lists only need a
+ * 36–40 px image; decoding the original 720p/1080p thumbnail wastes several MB
+ * per long list.
+ */
+export function thumbnailUrl(src: string | null | undefined, size = 128): string {
+  if (!src) return '';
+  if (src.startsWith('data:') || src.startsWith('blob:')) return src;
+
+  const youtube = src.match(
+    /(?:i\.ytimg\.com|img\.youtube\.com)\/vi\/([^/?#]+)\//i
+  );
+  if (youtube) {
+    const variant = size >= 480 ? 'hqdefault' : 'mqdefault';
+    return `https://i.ytimg.com/vi/${youtube[1]}/${variant}.jpg`;
+  }
+
+  if (/(googleusercontent\.com|ggpht\.com|yt3\.)/i.test(src)) {
+    if (/=w\d+-h\d+[^/]*$/.test(src)) {
+      return src.replace(
+        /=w\d+-h\d+[^/]*$/,
+        `=w${size}-h${size}-l90-rj`
+      );
+    }
+    if (/=s\d+[^/]*$/.test(src)) {
+      return src.replace(/=s\d+[^/]*$/, `=s${size}`);
+    }
+  }
+
+  return src;
+}
+
 export function mediaUrlFromPath(
   filePath?: string | null,
   fallbackUrl?: string | null

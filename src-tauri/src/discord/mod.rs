@@ -14,6 +14,7 @@ fn format_mm_ss_bar(elapsed: Option<f64>, duration: Option<f64>, is_playing: boo
     if is_playing { bar } else { format!("Paused • {}", bar) }
 }
 
+#[cfg(unix)]
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
+#[cfg(windows)]
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 
 use crate::storage::paths::AppPaths;
 
@@ -388,7 +393,13 @@ struct Connection {
     stream: std::os::unix::net::UnixStream,
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+struct Connection {
+    runtime: tokio::runtime::Runtime,
+    stream: NamedPipeClient,
+}
+
+#[cfg(not(any(unix, windows)))]
 struct Connection;
 
 #[cfg(unix)]
@@ -480,11 +491,132 @@ impl Connection {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+impl Connection {
+    fn connect(app_id: &str) -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .map_err(|error| format!("Could not start Discord IPC runtime: {error}"))?;
+
+        let mut stream = None;
+        let mut last_error = None;
+        for index in 0..10 {
+            let pipe = format!(r"\\.\pipe\discord-ipc-{index}");
+            match ClientOptions::new().open(&pipe) {
+                Ok(value) => {
+                    stream = Some(value);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let stream = stream.ok_or_else(|| match last_error {
+            Some(error) => format!("Could not connect to Discord IPC pipe: {error}"),
+            None => {
+                "Discord IPC pipe was not found. Is the Discord desktop app running?".to_string()
+            }
+        })?;
+
+        let mut connection = Self { runtime, stream };
+        connection
+            .send_frame(0, &json!({ "v": 1, "client_id": app_id }))
+            .map_err(|error| format!("Discord handshake failed: {error}"))?;
+
+        // Wait for the READY frame (PING is answered transparently).
+        loop {
+            let (opcode, payload) = connection.read_frame()?;
+            match opcode {
+                1 => {
+                    if payload.get("ev").and_then(Value::as_str) == Some("READY")
+                        || payload.get("cmd").and_then(Value::as_str) == Some("DISPATCH")
+                    {
+                        break;
+                    }
+                    if let Some(event) = payload.get("ev").and_then(Value::as_str) {
+                        if event == "ERROR" {
+                            return Err("Discord rejected the Rich Presence handshake.".to_string());
+                        }
+                    }
+                }
+                3 => {
+                    let _ = connection.send_frame(4, &payload);
+                }
+                2 => {
+                    return Err("Discord closed the IPC connection during login.".to_string());
+                }
+                _ => {}
+            }
+        }
+
+        Ok(connection)
+    }
+
+    fn send_activity(&mut self, activity: Value) -> Result<(), String> {
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let payload = json!({
+            "cmd": "SET_ACTIVITY",
+            "args": { "pid": std::process::id(), "activity": activity },
+            "nonce": nonce
+        });
+        self.send_frame(1, &payload)
+            .map_err(|error| format!("Discord IPC send failed: {error}"))
+    }
+
+    fn send_frame(&mut self, opcode: u32, payload: &Value) -> std::io::Result<()> {
+        let body = serde_json::to_vec(payload)?;
+        let mut header = [0u8; 8];
+        header[0..4].copy_from_slice(&opcode.to_le_bytes());
+        header[4..8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+        let runtime = &self.runtime;
+        let stream = &mut self.stream;
+        runtime.block_on(async {
+            let write = async {
+                stream.write_all(&header).await?;
+                stream.write_all(&body).await?;
+                stream.flush().await
+            };
+            match tokio::time::timeout(Duration::from_secs(7), write).await {
+                Ok(result) => result,
+                Err(_) => Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Discord IPC write timed out",
+                )),
+            }
+        })
+    }
+
+    fn read_frame(&mut self) -> Result<(u32, Value), String> {
+        let runtime = &self.runtime;
+        let stream = &mut self.stream;
+        runtime.block_on(async {
+            let mut header = [0u8; 8];
+            tokio::time::timeout(Duration::from_secs(7), stream.read_exact(&mut header))
+                .await
+                .map_err(|_| "Discord IPC read timed out.".to_string())?
+                .map_err(|error| format!("Discord IPC read failed: {error}"))?;
+            let opcode = u32::from_le_bytes(header[0..4].try_into().unwrap_or([0; 4]));
+            let length = u32::from_le_bytes(header[4..8].try_into().unwrap_or([0; 4])) as usize;
+            if length > MAX_FRAME_BYTES {
+                return Err("Discord IPC frame was too large.".to_string());
+            }
+            let mut body = vec![0u8; length];
+            tokio::time::timeout(Duration::from_secs(7), stream.read_exact(&mut body))
+                .await
+                .map_err(|_| "Discord IPC read timed out.".to_string())?
+                .map_err(|error| format!("Discord IPC read failed: {error}"))?;
+            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            Ok((opcode, payload))
+        })
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 impl Connection {
     fn connect(_app_id: &str) -> Result<Self, String> {
         Err(
-            "Discord Rich Presence is currently implemented for Unix sockets (Linux/macOS)."
+            "Discord Rich Presence is currently implemented for Unix sockets and Windows named pipes."
                 .to_string(),
         )
     }

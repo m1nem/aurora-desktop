@@ -88,6 +88,7 @@ export default function HomePage() {
             results={null}
             mode="library"
             title="Recently Added Tracks"
+            sourceTracks={recent}
           />
         </div>
       )}

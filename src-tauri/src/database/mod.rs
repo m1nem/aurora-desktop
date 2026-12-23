@@ -243,6 +243,7 @@ mod tests {
             id: "pl-1".to_string(),
             name: "Mix".to_string(),
             track_ids: vec!["t1".to_string()],
+            entry_ids: vec!["entry-1".to_string()],
             created_at: 2,
         };
         db.save_library("usr-1", &[track("t1", "One")], &[playlist], 42)
@@ -253,6 +254,7 @@ mod tests {
         assert_eq!(library.tracks.len(), 1);
         assert_eq!(library.tracks[0].title, "One");
         assert_eq!(library.playlists[0].track_ids, vec!["t1"]);
+        assert_eq!(library.playlists[0].entry_ids, vec!["entry-1"]);
 
         db.upsert_track("usr-1", &track("t2", "Two")).await.unwrap();
         let library = db.get_library("usr-1").await.unwrap();

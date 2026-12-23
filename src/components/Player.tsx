@@ -1,7 +1,7 @@
 // AURORA_PATCH: Player v6 - Native Rust Audio Engine + Event-driven Discord RPC (Type: 2)
 'use client';
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { nativeAudio } from '@/lib/nativeAudio';
 import { usePlayerStore } from '@/store/usePlayerStore';
@@ -10,8 +10,6 @@ import { useJamStore } from '@/store/useJamStore';
 import { useToastStore } from '@/store/useToastStore';
 import { Slider } from './ui/Slider';
 import { VolumeSlider } from './ui/VolumeSlider';
-import { NowPlayingScreen } from './NowPlayingScreen';
-import { LyricsPanel } from './LyricsPanel';
 import { formatTime, cn } from '@/lib/utils';
 import {
   sendDiscordActivity,
@@ -19,12 +17,22 @@ import {
   clearDiscordActivityBeacon,
   type DiscordPresenceEvent,
 } from '@/lib/discordClient';
-import { shareLink, trackMediaUrl } from '@/lib/media';
+import { thumbnailUrl, trackMediaUrl } from '@/lib/media';
 import { getCachedAudioUrl } from '@/lib/audioCache';
 import { isUsableDuration, readAudioDuration } from '@/lib/audioDuration';
 import type { Track } from '@/types';
 
 const MEDIA_SEEK_STEP_SECONDS = 10;
+const NowPlayingScreen = lazy(() =>
+  import('./NowPlayingScreen').then((module) => ({
+    default: module.NowPlayingScreen,
+  }))
+);
+const LyricsPanel = lazy(() =>
+  import('./LyricsPanel').then((module) => ({
+    default: module.LyricsPanel,
+  }))
+);
 
 function absoluteMediaUrl(value: string): string {
   if (!value) return '';
@@ -36,7 +44,7 @@ function absoluteMediaUrl(value: string): string {
 }
 
 function mediaArtwork(track: Track): MediaImage[] {
-  const src = absoluteMediaUrl(track.thumbnail || '');
+  const src = thumbnailUrl(absoluteMediaUrl(track.thumbnail || ''), 512);
   if (!src) return [];
 
   return [
@@ -544,7 +552,12 @@ export function Player() {
       }
       loadedTrackIdRef.current = currentTrackId;
 
-      objectUrlRef.current = resolvedUrl.startsWith('blob:') ? resolvedUrl : null;
+      // A blob URL that came from the track itself is owned by the track (for
+      // example a failed local upload fallback) and must survive track changes.
+      // Only cache-layer blob URLs created for this load are revoked here.
+      const playerOwnedObjectUrl =
+        resolvedUrl.startsWith('blob:') && resolvedUrl !== currentTrackUrl;
+      objectUrlRef.current = playerOwnedObjectUrl ? resolvedUrl : null;
       if (previousObjectUrl && previousObjectUrl !== resolvedUrl) {
         URL.revokeObjectURL(previousObjectUrl);
       }
@@ -724,7 +737,13 @@ export function Player() {
 
     const onEnd = () => {
       const state = usePlayerStore.getState();
-      const { tracks, currentTrack, repeatMode, shuffle } = state;
+      const {
+        currentTrack,
+        currentEntryId,
+        playOrder,
+        repeatMode,
+        shuffle,
+      } = state;
 
       if (repeatMode === 'one') {
         a.currentTime = 0;
@@ -733,14 +752,16 @@ export function Player() {
         return;
       }
 
-      if (!currentTrack || tracks.length === 0) return;
-      const playable = tracks.filter((track) => track.source !== 'imported');
-      if (playable.length === 0) {
-        state.pause();
-        return;
+      if (!currentTrack || playOrder.length === 0) return;
+      let index = playOrder.findIndex(
+        (entry) => entry.entryId === currentEntryId
+      );
+      if (index < 0) {
+        index = playOrder.findIndex(
+          (entry) => entry.trackId === currentTrack.id
+        );
       }
-      const idx = playable.findIndex((t) => t.id === currentTrack.id);
-      const isLast = idx === playable.length - 1;
+      const isLast = index === playOrder.length - 1;
 
       if (repeatMode === 'off' && !shuffle && isLast) {
         state.pause();
@@ -907,8 +928,9 @@ export function Player() {
               {currentTrack?.thumbnail ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={currentTrack.thumbnail}
+                  src={thumbnailUrl(currentTrack.thumbnail, 128)}
                   alt=""
+                  decoding="async"
                   className="h-full w-full object-cover grayscale"
                 />
               ) : (
@@ -1045,14 +1067,16 @@ export function Player() {
         </div>
       </footer>
 
-      <LyricsPanel
-        open={lyricsPluginEnabled && lyricsOpen}
-        onClose={() => setLyricsOpen(false)}
-      />
-      <NowPlayingScreen
-        open={fullscreenOpen}
-        onClose={() => setFullscreenOpen(false)}
-      />
+      {lyricsPluginEnabled && lyricsOpen && (
+        <Suspense fallback={null}>
+          <LyricsPanel open onClose={() => setLyricsOpen(false)} />
+        </Suspense>
+      )}
+      {fullscreenOpen && (
+        <Suspense fallback={null}>
+          <NowPlayingScreen open onClose={() => setFullscreenOpen(false)} />
+        </Suspense>
+      )}
     </>
   );
 }

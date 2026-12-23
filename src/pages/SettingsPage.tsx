@@ -1,7 +1,7 @@
 // AURORA_PATCH: Settings page v5 - native IPC diagnostics, migration and media tools
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
@@ -71,6 +71,7 @@ export default function SettingsPage() {
   const [appIdDraft, setAppIdDraft] = useState(discordCustomAppId);
   const [appIdError, setAppIdError] = useState<string | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
+  const savedFlashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | null>(null);
   const [checkingBridge, setCheckingBridge] = useState(true);
   const [syncingNow, setSyncingNow] = useState(false);
@@ -87,6 +88,13 @@ export default function SettingsPage() {
   const setPersistedAudioOutput = useSettingsStore((s) => s.setAudioOutputDevice);
 
   const activeTheme = themeById(theme);
+
+  useEffect(
+    () => () => {
+      if (savedFlashTimer.current) clearTimeout(savedFlashTimer.current);
+    },
+    []
+  );
 
   const refreshAudioOutput = async () => {
     setAudioOutputBusy(true);
@@ -159,7 +167,11 @@ export default function SettingsPage() {
     setDiscordCustomAppId(trimmed || DEFAULT_DISCORD_APP_ID);
     setDiscordMode('custom');
     setSavedFlash(true);
-    setTimeout(() => setSavedFlash(false), 1400);
+    if (savedFlashTimer.current) clearTimeout(savedFlashTimer.current);
+    savedFlashTimer.current = setTimeout(() => {
+      savedFlashTimer.current = null;
+      setSavedFlash(false);
+    }, 1400);
   };
 
   const handleSelectAudioOutput = async (device: AudioOutputDevice | null) => {
@@ -387,8 +399,9 @@ export default function SettingsPage() {
           </h2>
         </div>
         <p className="text-xs leading-relaxed text-[var(--term-text-muted)]">
-          Show subtle audio-reactive waves around the artwork and controls in Full
-          Mode. Analysis and animation stop when disabled or when playback is paused.
+          Show audio-reactive waves around the artwork and controls in Full Mode.
+          Bass transients intensify the effects, quiet passages slow and calm
+          them, and the idle animation keeps moving gently while paused.
         </p>
         <label className="flex items-center gap-2 text-xs text-[var(--term-text-bright)]">
           <input

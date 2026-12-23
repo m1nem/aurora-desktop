@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useDownloadQueueStore } from '@/store/useDownloadQueueStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useToastStore } from '@/store/useToastStore';
+import { thumbnailUrl } from '@/lib/media';
 
 export function DownloadQueueBar() {
   const selectedItems = useDownloadQueueStore((state) => state.selectedItems);
@@ -174,8 +175,10 @@ export function DownloadQueueBar() {
                   {item.thumbnail && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={item.thumbnail}
+                      src={thumbnailUrl(item.thumbnail, 128)}
                       alt=""
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                     />
                   )}
