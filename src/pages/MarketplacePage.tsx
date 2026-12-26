@@ -617,6 +617,18 @@ function MarketplaceContent() {
           <section className="space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--term-border)] pb-2">
               <h2 className="text-sm font-semibold text-[var(--term-text-bright)]">
+                Interface Style
+              </h2>
+              <span className="text-[10px] text-[var(--term-text-dim)]">
+                Applies to every theme
+              </span>
+            </div>
+            <UiModeSelector />
+          </section>
+
+          <section className="space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--term-border)] pb-2">
+              <h2 className="text-sm font-semibold text-[var(--term-text-bright)]">
                 Player Customization
               </h2>
               <button

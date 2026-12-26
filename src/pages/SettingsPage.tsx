@@ -18,6 +18,7 @@ import {
   type YtDlpStatus,
 } from '@/lib/api';
 import { themeById } from '@/lib/themes';
+import { UiModeSelector } from '@/components/UiModeSelector';
 import { Button } from '@/components/ui/Button';
 import {
   checkBridgeStatus,
@@ -333,6 +334,13 @@ export default function SettingsPage() {
               aria-hidden
             />
           ))}
+        </div>
+
+        <div className="border-t border-[var(--term-border)] pt-3 space-y-2">
+          <span className="block font-semibold text-xs text-[var(--term-text-bright)]">
+            Interface Style
+          </span>
+          <UiModeSelector />
         </div>
 
         <p className="text-xs leading-relaxed text-[var(--term-text-muted)]">
