@@ -39,6 +39,7 @@ import {
   onboardingStateFromPersistence,
 } from '@/lib/onboardingState';
 import { lyricsDisplayModeFromPersistence } from '@/lib/lyricsDisplayPreference';
+import { APP_VERSION, PREVIOUS_APP_VERSION } from '@/lib/appInfo';
 
 export { DEFAULT_DISCORD_APP_ID };
 export type Theme = ThemeId;
@@ -73,6 +74,8 @@ interface SettingsState {
   lyricsDisplayMode: 'original' | 'romanized';
   onboardingCompleted: boolean;
   onboardingOpen: boolean;
+  /** Last app version whose changelog the user has seen. */
+  lastSeenVersion: string | null;
 
   setDiscordEnabled: (v: boolean) => void;
   setDiscordMode: (mode: DiscordAppIdMode) => void;
@@ -96,6 +99,7 @@ interface SettingsState {
   setLyricsDisplayMode: (mode: 'original' | 'romanized') => void;
   setOnboardingOpen: (open: boolean) => void;
   completeOnboarding: () => void;
+  setLastSeenVersion: (version: string) => void;
   hydrateFromProfile: (
     preferences?: UserPreferences | null,
     userId?: string | null
@@ -135,6 +139,7 @@ export const useSettingsStore = create<SettingsState>()(
       lyricsDisplayMode: 'original',
       onboardingCompleted: false,
       onboardingOpen: true,
+      lastSeenVersion: null,
 
       setDiscordEnabled: (v) => set({ discordEnabled: v }),
       setDiscordMode: (mode) =>
@@ -233,6 +238,7 @@ export const useSettingsStore = create<SettingsState>()(
       setLyricsDisplayMode: (mode) => set({ lyricsDisplayMode: mode }),
       setOnboardingOpen: (open) => set({ onboardingOpen: open }),
       completeOnboarding: () => set(completeOnboardingState()),
+      setLastSeenVersion: (version) => set({ lastSeenVersion: version }),
       setPlayerCustomization: (patch) =>
         set((state) => ({
           playerCustomization: normalizeCustomization(
@@ -288,6 +294,7 @@ export const useSettingsStore = create<SettingsState>()(
           visualizationEnabled: true,
           titleBarMode: 'custom',
           lyricsDisplayMode: 'original',
+          lastSeenVersion: APP_VERSION,
         }),
     }),
     {
@@ -344,6 +351,13 @@ export const useSettingsStore = create<SettingsState>()(
             persisted.lyricsDisplayMode
           ),
           ...onboardingStateFromPersistence(persisted.onboardingCompleted),
+          lastSeenVersion:
+            typeof persisted.lastSeenVersion === 'string' &&
+            persisted.lastSeenVersion.trim()
+              ? persisted.lastSeenVersion.trim()
+              : persisted.onboardingCompleted === true
+                ? PREVIOUS_APP_VERSION
+                : APP_VERSION,
           discordMode,
           discordCustomAppId,
           discordAppId:

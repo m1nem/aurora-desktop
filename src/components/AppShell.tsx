@@ -12,6 +12,7 @@ import { PluginRuntime } from './PluginRuntime';
 import { ToastHost } from './ToastHost';
 import { StartupFiles } from './StartupFiles';
 import { OnboardingModal } from './OnboardingModal';
+import { ChangelogManager } from './ChangelogModal';
 import { DownloadQueueBar } from './DownloadQueueBar';
 import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/store/useSettingsStore';
@@ -125,6 +126,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <ToastHost />
       <StartupFiles />
       {onboardingOpen && <OnboardingModal />}
+      <ChangelogManager />
     </div>
   );
 }

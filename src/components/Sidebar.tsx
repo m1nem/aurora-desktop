@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { themeById } from '@/lib/themes';
+import { APP_VERSION } from '@/lib/appInfo';
+import { useChangelogStore } from '@/store/useChangelogStore';
 import { cn } from '@/lib/utils';
 import {
   House,
@@ -32,6 +34,8 @@ export function Sidebar() {
   const uiMode = useSettingsStore((s) => s.uiMode);
   const accentColor = useSettingsStore((s) => s.playerCustomization.accentColor);
   const activeTheme = themeById(theme);
+  const openChangelog = useChangelogStore((s) => s.openChangelog);
+  const changelogUnread = useChangelogStore((s) => s.unread);
 
   if (uiMode === 'glass') {
     return (
@@ -45,7 +49,7 @@ export function Sidebar() {
               AuroraMP
             </span>
             <span className="glass-pill ml-auto text-[10px] font-medium tabular-nums">
-              v1.6.0
+              v{APP_VERSION}
             </span>
           </div>
 
@@ -72,6 +76,23 @@ export function Sidebar() {
         </div>
 
         <div className="mt-4 space-y-2">
+          <button
+            type="button"
+            onClick={openChangelog}
+            className="glass-changelog-btn relative flex w-full items-center gap-2 rounded-2xl px-3 py-2.5 text-left text-[12px]"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--glass-accent)]" />
+            <span className="font-medium text-[var(--glass-text)]">What&apos;s New</span>
+            <span className="glass-pill ml-auto px-2 py-0.5 text-[10px] tabular-nums">
+              v{APP_VERSION}
+            </span>
+            {changelogUnread && (
+              <span
+                className="glass-accent-dot absolute right-2 top-2 h-2 w-2 rounded-full"
+                aria-label="Unread changelog available"
+              />
+            )}
+          </button>
           <div className="glass-sidebar-card rounded-2xl p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-medium text-[var(--glass-text)]">
@@ -161,6 +182,13 @@ export function Sidebar() {
           >
             [ CUSTOMIZE ]
           </Link>
+          <button
+            type="button"
+            onClick={openChangelog}
+            className="text-[var(--term-text-dim)] hover:text-[var(--term-border-bright)]"
+          >
+            [ CHANGELOG ]
+          </button>
           <Link
             href="/developers"
             className="text-[var(--term-text-dim)] hover:text-[var(--term-border-bright)]"

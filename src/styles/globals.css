@@ -1390,3 +1390,38 @@ body {
   padding: 0.7rem 0.85rem;
   box-shadow: inset 0 1px 0 var(--glass-highlight);
 }
+
+
+/* Changelog modal + sidebar trigger */
+.glass-skeleton {
+  height: 14px;
+  border-radius: 999px;
+  background: var(--glass-row, rgba(128, 128, 128, 0.18));
+  border: 1px solid var(--glass-border, rgba(128, 128, 128, 0.2));
+  animation: glass-skeleton-pulse 1.3s ease-in-out infinite alternate;
+}
+@keyframes glass-skeleton-pulse {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass-skeleton {
+    animation: none;
+  }
+}
+[data-ui-mode='glass'] .glass-changelog-btn {
+  border: 1px solid var(--glass-border);
+  background: var(--glass-row);
+  color: var(--glass-text);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+[data-ui-mode='glass'] .glass-changelog-btn:hover {
+  background: var(--glass-row-hover);
+  border-color: var(--glass-accent);
+  transform: translateY(-1px);
+}
