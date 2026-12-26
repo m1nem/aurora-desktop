@@ -28,17 +28,6 @@ use crate::storage::paths::AppPaths;
 pub fn run() {
     let startup_started = std::time::Instant::now();
 
-    // On Linux Wayland compositors (including COSMIC), WebKitGTK's DMA-BUF
-    // renderer can stall window readiness for ~10-15 seconds on first paint.
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
-        && std::env::var_os("WAYLAND_DISPLAY").is_some()
-    {
-        // Executed on the main thread before Tauri/GTK spawns worker threads.
-        unsafe {
-            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-        }
-    }
     let paths = match AppPaths::new() {
         Ok(paths) => paths,
         Err(error) => {
