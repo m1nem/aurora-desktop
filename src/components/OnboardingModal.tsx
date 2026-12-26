@@ -9,7 +9,8 @@ import {
   setAudioOutputDevice,
   type AudioOutputState,
 } from '@/lib/nativeAudio';
-import { THEMES } from '@/lib/themes';
+import { THEMES, themeById } from '@/lib/themes';
+import { UiModeSelector } from '@/components/UiModeSelector';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { cn } from '@/lib/utils';
 import {
@@ -561,6 +562,17 @@ export function OnboardingModal() {
                   })}
                 </div>
               </fieldset>
+              <div className="space-y-2">
+                <span className={cn(
+                  'block',
+                  glass
+                    ? 'text-[11px] font-medium text-[var(--glass-text-muted)]'
+                    : 'text-[10px] uppercase tracking-wide text-[var(--term-text-dim)]'
+                )}>
+                  Interface style
+                </span>
+                <UiModeSelector />
+              </div>
               {glass ? (
                 <div className="space-y-2">
                   <span className="block text-[11px] font-medium text-[var(--glass-text-muted)]">
@@ -728,14 +740,36 @@ export function OnboardingModal() {
 
           {step === 6 && (
             glass ? (
-              <div className="space-y-3">
-                <p className="text-sm leading-relaxed text-[var(--glass-text)]">
-                  Aurora is ready.
-                </p>
-                <p className="leading-relaxed text-[var(--glass-text-muted)]">
-                  You can change these preferences later in Settings, and configure
-                  detailed equalizer bands from the Equalizer plugin.
-                </p>
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-[var(--glass-text)]">
+                    Aurora is ready.
+                  </p>
+                  <p className="text-[12px] leading-relaxed text-[var(--glass-text-muted)]">
+                    You can change these preferences later in Settings, and configure
+                    detailed equalizer bands from the Equalizer plugin.
+                  </p>
+                </div>
+                <div className="glass-summary-grid">
+                  {[
+                    ['UI Style', uiMode === 'glass' ? 'Liquid Glass' : 'Audio Terminal (Classic)'],
+                    ['Theme', themeById(theme).name],
+                    ['Audio Output', audioOutput ? activeOutputLabel : 'Default system device'],
+                    ['Equalizer', `${selectedPresetName}${equalizerEnabled ? ' · Enabled' : ' · Bypassed'}`],
+                    ['Lyrics Mode', lyricsDisplayMode === 'original' ? 'Original lyrics' : 'Romanized when supported'],
+                    ['Title Bar', titleBarMode === 'custom' ? 'Aurora custom' : 'Native system'],
+                    ['Library', `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`],
+                  ].map(([label, value]) => (
+                    <div key={label} className="glass-summary-item">
+                      <span className="block text-[10px] font-medium uppercase tracking-wide text-[var(--glass-text-muted)]">
+                        {label}
+                      </span>
+                      <span className="mt-0.5 block text-[12px] font-medium text-[var(--glass-text)]">
+                        {value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : (
               <div className="space-y-3">
