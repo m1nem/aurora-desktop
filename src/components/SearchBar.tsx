@@ -96,7 +96,9 @@ export function SearchBar({ onResults, mode = 'music' }: SearchBarProps) {
 
         {external && (
           <p className="text-[11px] leading-relaxed text-[var(--term-text-muted)]">
-            External source mode: queries youtube.com via yt-dlp on demand. Nothing is downloaded until you explicitly click [ Download ].
+            {glass
+              ? 'External source mode queries youtube.com via yt-dlp on demand. Nothing is downloaded until you click Download.'
+              : 'External source mode: queries youtube.com via yt-dlp on demand. Nothing is downloaded until you explicitly click [ Download ].'}
           </p>
         )}
 

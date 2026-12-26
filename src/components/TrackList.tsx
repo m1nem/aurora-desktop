@@ -167,7 +167,7 @@ export function TrackList({
               onClick={() => setNotice(null)}
               className="shrink-0 text-amber-300 hover:text-amber-100"
             >
-              [ Dismiss ]
+              {glass ? 'Dismiss' : '[ Dismiss ]'}
             </button>
           </div>
         )}

@@ -1028,7 +1028,7 @@ export function PlaylistsView() {
                         disabled={i === 0}
                         title="Move up"
                         className={glass
-                          ? 'glass-icon-btn !h-8 !w-8 !text-[13px] disabled:opacity-30'
+                          ? 'glass-icon-btn !h-8 !w-8 !border-[var(--glass-border)] !bg-[var(--glass-row)] !text-[13px] !text-[var(--glass-text)] disabled:opacity-30'
                           : 'px-1.5 py-0.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-[11px] disabled:opacity-30'}
                         aria-label="Move up"
                       >
@@ -1042,7 +1042,7 @@ export function PlaylistsView() {
                         disabled={i === activeEntries.length - 1}
                         title="Move down"
                         className={glass
-                          ? 'glass-icon-btn !h-8 !w-8 !text-[13px] disabled:opacity-30'
+                          ? 'glass-icon-btn !h-8 !w-8 !border-[var(--glass-border)] !bg-[var(--glass-row)] !text-[13px] !text-[var(--glass-text)] disabled:opacity-30'
                           : 'px-1.5 py-0.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-[11px] disabled:opacity-30'}
                         aria-label="Move down"
                       >

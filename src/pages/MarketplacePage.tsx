@@ -224,8 +224,8 @@ function CommunityPluginCard({
             <h3 className="break-words text-sm font-semibold text-[var(--term-text-bright)]">
               {plugin.name}
             </h3>
-            <span className="border border-[var(--term-border-bright)] px-1.5 py-0.5 text-[10px] text-[var(--term-border-bright)]">
-              [ COMMUNITY ]
+            <span className={glass ? 'glass-pill px-2 py-0.5 text-[10px] text-[var(--term-border-bright)]' : 'border border-[var(--term-border-bright)] px-1.5 py-0.5 text-[10px] text-[var(--term-border-bright)]'}>
+              {glass ? 'Community' : '[ COMMUNITY ]'}
             </span>
             <span className={glass ? 'glass-pill px-2 py-0.5 text-[10px]' : 'border border-[var(--term-border)] px-1.5 py-0.5 text-[10px] text-[var(--term-text-dim)]'}>
               v{plugin.version}

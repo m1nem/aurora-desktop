@@ -220,6 +220,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   const setProgress = usePlayerStore((s) => s.setProgress);
   const lyricsDisplayMode = useSettingsStore((s) => s.lyricsDisplayMode);
   const setLyricsDisplayMode = useSettingsStore((s) => s.setLyricsDisplayMode);
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
 
   const [fetchedResult, setFetchedResult] = useState<LyricsFetchResult | null>(null);
   const [fetchedTrackId, setFetchedTrackId] = useState<string | null>(null);
@@ -573,12 +574,13 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       <div
         className={cn(
           'flex flex-col items-center justify-center h-full text-center p-6 font-mono text-xs text-[var(--term-text-muted)] select-none',
+          glass && 'glass-lyrics',
           className
         )}
       >
-        <div className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-4 py-3 space-y-1">
+        <div className={`border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-4 py-3 space-y-1 ${glass ? 'glass-card !rounded-2xl' : ''}`}>
           <p className="text-[var(--term-border-bright)] font-semibold animate-pulse">
-            {'[ SEARCHING LRCLIB... ]'}
+            {glass ? 'Searching lyrics…' : '[ SEARCHING LRCLIB... ]'}
           </p>
           <p className="text-[11px] text-[var(--term-text-dim)]">
             {duration > 0
@@ -595,12 +597,13 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       <div
         className={cn(
           'flex flex-col items-center justify-center h-full text-center p-6 font-mono text-xs text-[var(--term-text-muted)] select-none',
+          glass && 'glass-lyrics',
           className
         )}
       >
-        <div className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-4 py-3 space-y-2">
+        <div className={`border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-4 py-3 space-y-2 ${glass ? 'glass-card !rounded-2xl' : ''}`}>
           <p className="text-[var(--term-text-bright)] font-semibold">
-            {'<! NO_LYRICS_AVAILABLE >'}
+            {glass ? 'No lyrics available' : '<! NO_LYRICS_AVAILABLE >'}
           </p>
           <p className="text-[11px] text-[var(--term-text-dim)]">
             No synced .lrc or plain lyrics found on LRCLIB or fallback API.
@@ -611,7 +614,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               onClick={() => setRetryNonce((n) => n + 1)}
               className="px-2.5 py-1 border border-[var(--term-border)] text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
             >
-              [ RETRY SEARCH ]
+              {glass ? 'Retry search' : '[ RETRY SEARCH ]'}
             </button>
           )}
         </div>
@@ -637,12 +640,13 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       }}
       className={cn(
         'relative h-full overflow-y-auto px-4 sm:px-8 py-6 font-mono select-none scroll-smooth',
+        glass && 'glass-lyrics',
         className
       )}
     >
       {/* Match & Duration Telemetry Bar */}
-      <div className="mx-auto max-w-2xl mb-5 flex flex-wrap items-center justify-center gap-2 text-[10px] text-[var(--term-text-dim)]">
-        <span className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-2 py-0.5 uppercase">
+      <div className={`mx-auto max-w-2xl mb-5 flex flex-wrap items-center justify-center gap-2 text-[10px] text-[var(--term-text-dim)] ${glass ? 'glass-lyrics-meta' : ''}`}>
+        <span className={`border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-2 py-0.5 uppercase ${glass ? 'glass-pill !rounded-full !px-3 !py-1' : ''}`}>
           {showRomanized
             ? 'ROMANIZED • ESTIMATED SYNC'
             : activeCandidate?.source === 'lyrics.ovh'
@@ -653,7 +657,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         </span>
 
         {matchedDur > 0 && (
-          <span className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-2 py-0.5 tabular-nums">
+          <span className={`border border-[var(--term-border)] bg-[var(--term-bg-panel)] px-2 py-0.5 tabular-nums ${glass ? 'glass-pill !rounded-full !px-3 !py-1' : ''}`}>
             LRC {formatTime(matchedDur)}
             {durDelta !== null ? ` (Δ ${durDelta.toFixed(1)}s)` : ''}
           </span>
@@ -663,11 +667,17 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
           <button
             type="button"
             onClick={() => setPickerOpen((o) => !o)}
-            className="border border-[var(--term-border)] bg-[var(--term-bg-input)] px-2 py-0.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+            className={glass
+              ? 'glass-pill px-3 py-1 text-[var(--term-text-muted)]'
+              : 'border border-[var(--term-border)] bg-[var(--term-bg-input)] px-2 py-0.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
           >
-            {pickerOpen
-              ? '[ HIDE MATCHES ]'
-              : `[ ${allCandidates.length} MATCHES ]`}
+            {glass
+              ? pickerOpen
+                ? 'Hide matches'
+                : `${allCandidates.length} matches`
+              : pickerOpen
+                ? '[ HIDE MATCHES ]'
+                : `[ ${allCandidates.length} MATCHES ]`}
           </button>
         )}
 
@@ -675,17 +685,23 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
           <div
             role="group"
             aria-label="Lyrics script"
-            className="inline-flex border border-[var(--term-border)]"
+            className={glass
+              ? 'inline-flex overflow-hidden rounded-full border border-[var(--glass-border)] bg-[var(--glass-row)] p-0.5'
+              : 'inline-flex border border-[var(--term-border)]'}
           >
             <button
               type="button"
               onClick={selectOriginalLyrics}
               aria-pressed={isOriginalDisplayed}
               className={cn(
-                'px-2 py-0.5',
-                isOriginalDisplayed
-                  ? 'bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
-                  : 'bg-[var(--term-bg-panel)] text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]'
+                glass ? 'rounded-full px-3 py-1' : 'px-2 py-0.5',
+                glass
+                  ? isOriginalDisplayed
+                    ? 'bg-[var(--glass-accent)] text-[var(--glass-accent-contrast)]'
+                    : 'text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]'
+                  : isOriginalDisplayed
+                    ? 'bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                    : 'bg-[var(--term-bg-panel)] text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]'
               )}
             >
               ORIGINAL
@@ -697,10 +713,14 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               aria-pressed={showRomanized}
               aria-busy={visibleRomanizationBusy || undefined}
               className={cn(
-                'border-l border-[var(--term-border)] px-2 py-0.5',
-                showRomanized
-                  ? 'bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
-                  : 'bg-[var(--term-bg-panel)] text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]',
+                glass ? 'rounded-full px-3 py-1' : 'border-l border-[var(--term-border)] px-2 py-0.5',
+                glass
+                  ? showRomanized
+                    ? 'bg-[var(--glass-accent)] text-[var(--glass-accent-contrast)]'
+                    : 'text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]'
+                  : showRomanized
+                    ? 'bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                    : 'bg-[var(--term-bg-panel)] text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]',
                 visibleRomanizationBusy && 'opacity-60'
               )}
             >
@@ -713,7 +733,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
           <span
             key={warning}
             title={warning}
-            className="max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]"
+            className={glass ? 'glass-pill max-w-full px-3 py-1 text-[var(--term-text-muted)]' : 'max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]'}
           >
             {warning}
           </span>
@@ -721,7 +741,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         {visibleRomanizationError && (
           <span
             role="status"
-            className="max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]"
+            className={glass ? 'glass-pill max-w-full px-3 py-1 text-[var(--term-text-muted)]' : 'max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]'}
           >
             {visibleRomanizationError}
           </span>
@@ -729,7 +749,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         {showRomanized && activeRomanization?.incompleteJapanese && (
           <span
             role="status"
-            className="max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]"
+            className={glass ? 'glass-pill max-w-full px-3 py-1 text-[var(--term-text-muted)]' : 'max-w-full border border-[var(--term-border)] px-2 py-0.5 text-[var(--term-text-muted)]'}
           >
             Some Kanji readings were unavailable; those characters remain unchanged.
           </span>
@@ -738,7 +758,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
 
       {/* Optional LRC Version Picker (sorted by closest duration to local MP3) */}
       {pickerOpen && allCandidates.length > 1 && (
-        <div className="mx-auto max-w-2xl mb-6 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-2 space-y-1 text-[11px]">
+        <div className={`mx-auto max-w-2xl mb-6 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-2 space-y-1 text-[11px] ${glass ? 'glass-card !rounded-2xl !p-2.5' : ''}`}>
           <div className="px-2 py-1 text-[10px] text-[var(--term-text-dim)] border-b border-[var(--term-border)] flex justify-between">
             <span>LRCLIB CANDIDATES (SORTED BY CLOSEST LENGTH)</span>
             {duration > 0 && <span>TRACK: {formatTime(duration)}</span>}
@@ -767,7 +787,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                   {cand.albumName ? ` (${cand.albumName})` : ''}
                 </span>
                 <span className="shrink-0 tabular-nums text-[10px]">
-                  {cand.syncedLyrics ? '[LRC]' : '[TXT]'}{' '}
+                  {glass ? (cand.syncedLyrics ? 'LRC' : 'TXT') : cand.syncedLyrics ? '[LRC]' : '[TXT]'}{' '}
                   {cDur > 0 ? formatTime(cDur) : '--:--'}
                   {cand.durationDiff !== null
                     ? ` Δ${cand.durationDiff.toFixed(1)}s`
@@ -806,13 +826,21 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               }}
               title={`Seek to ${formatTime(line.time)}`}
               className={cn(
-                'group relative rounded px-3 py-1.5 cursor-pointer transition-all duration-200 border-l-2',
-                isActive
-                  ? 'border-[var(--term-border-bright)] bg-[var(--term-bg-panel)]/70 scale-[1.01] shadow-[0_0_24px_rgba(0,0,0,0.35)]'
-                  : 'border-transparent hover:border-[var(--term-border)] hover:bg-[var(--term-bg-panel)]/35',
+                'group relative cursor-pointer transition-all duration-200',
+                glass
+                  ? isActive
+                    ? 'glass-lyric-line glass-lyric-line-active rounded-2xl px-4 py-2.5'
+                    : 'glass-lyric-line rounded-2xl px-4 py-2.5 hover:bg-[var(--glass-row)]/50'
+                  : 'rounded border-l-2 px-3 py-1.5',
+                !glass &&
+                  (isActive
+                    ? 'border-[var(--term-border-bright)] bg-[var(--term-bg-panel)]/70 scale-[1.01] shadow-[0_0_24px_rgba(0,0,0,0.35)]'
+                    : 'border-transparent hover:border-[var(--term-border)] hover:bg-[var(--term-bg-panel)]/35'),
                 compact
                   ? 'text-sm sm:text-base'
-                  : 'text-base sm:text-xl leading-relaxed'
+                  : glass
+                    ? 'text-base sm:text-lg leading-loose'
+                    : 'text-base sm:text-xl leading-relaxed'
               )}
             >
               <div className="flex items-baseline gap-3">
@@ -820,7 +848,9 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                   className={cn(
                     'text-[10px] tabular-nums shrink-0 transition-colors',
                     isActive
-                      ? 'text-[var(--term-border-bright)] font-bold'
+                      ? glass
+                        ? 'text-[var(--glass-accent)] font-semibold'
+                        : 'text-[var(--term-border-bright)] font-bold'
                       : 'text-[var(--term-text-dim)] opacity-60 group-hover:opacity-100'
                   )}
                 >
@@ -833,10 +863,16 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                       className={cn(
                         'transition-colors duration-200',
                         isActive
-                          ? 'text-[var(--term-border-bright)] font-bold animate-pulse'
+                          ? glass
+                            ? 'text-[var(--term-text-bright)] font-semibold'
+                            : 'text-[var(--term-border-bright)] font-bold animate-pulse'
                           : isPast
-                            ? 'text-[var(--term-text-muted)] opacity-55 group-hover:opacity-90'
-                            : 'text-[var(--term-text-dim)] opacity-75 group-hover:text-[var(--term-text)] group-hover:opacity-100'
+                            ? glass
+                              ? 'text-[var(--term-text-dim)] opacity-70'
+                              : 'text-[var(--term-text-muted)] opacity-55 group-hover:opacity-90'
+                            : glass
+                              ? 'text-[var(--term-text-muted)] opacity-85 group-hover:opacity-100'
+                              : 'text-[var(--term-text-dim)] opacity-75 group-hover:text-[var(--term-text)] group-hover:opacity-100'
                       )}
                     >
                       {displayText}

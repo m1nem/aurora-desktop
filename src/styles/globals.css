@@ -1100,3 +1100,74 @@ body {
 [data-ui-mode='glass'] .glass-card:hover .glass-icon-badge {
   color: var(--glass-accent);
 }
+
+
+/* Fullscreen Now Playing + Lyrics glass polish */
+[data-ui-mode='glass'] .glass-fullstage-glass {
+  border-color: transparent !important;
+  background:
+    radial-gradient(52% 42% at 50% 42%, var(--glass-accent-glow), transparent 68%),
+    radial-gradient(42% 36% at 72% 22%, var(--glass-aurora-2), transparent 70%);
+  font-family: var(--font-sans);
+}
+[data-ui-mode='glass'] .glass-fullstage-glass canvas {
+  opacity: 0.55;
+}
+[data-ui-mode='glass'] .glass-artwork {
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 26px;
+  background: var(--glass-input);
+  box-shadow:
+    0 24px 60px var(--glass-shadow),
+    0 0 44px var(--glass-accent-glow),
+    inset 0 1px 0 var(--glass-highlight);
+}
+[data-ui-mode='glass'] .glass-artwork .track-art-fallback {
+  border-radius: 0;
+  color: var(--glass-accent);
+}
+[data-ui-mode='glass'] .glass-fullstage-glass [role='slider'] {
+  border-radius: 999px;
+  border-color: var(--glass-border);
+  background: var(--glass-input);
+}
+[data-ui-mode='glass'] .glass-fullstage-glass [role='slider'] > div:first-child {
+  border-radius: 999px;
+  background: var(--glass-accent) !important;
+  box-shadow: 0 0 12px var(--glass-accent-glow);
+}
+[data-ui-mode='glass'] .glass-fullstage-glass [role='slider'] > div:last-child {
+  width: 10px;
+  border-radius: 999px;
+  border-color: transparent;
+  background: var(--glass-text);
+  box-shadow: 0 0 10px var(--glass-accent-glow);
+}
+[data-ui-mode='glass'] .glass-lyrics {
+  font-family: var(--font-sans);
+  color: var(--glass-text);
+  background: transparent;
+}
+[data-ui-mode='glass'] .glass-lyrics-meta {
+  color: var(--glass-text-muted);
+}
+[data-ui-mode='glass'] .glass-lyric-line {
+  border: 0 !important;
+  background: transparent;
+}
+[data-ui-mode='glass'] .glass-lyric-line-active {
+  background: linear-gradient(90deg, var(--glass-accent-soft), transparent) !important;
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 0 26px var(--glass-accent-glow);
+}
+[data-ui-mode='glass'] .glass-lyric-line-active span {
+  text-shadow: 0 0 18px var(--glass-accent-glow);
+}
+[data-ui-mode='glass'] .glass-lyrics [role='button'] {
+  border-left: 0 !important;
+}
+[data-ui-mode='glass'] .glass-lyrics::-webkit-scrollbar-track {
+  background: transparent;
+  border: 0;
+}

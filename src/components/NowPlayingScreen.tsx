@@ -9,6 +9,8 @@ import { isUsableDuration } from '@/lib/audioDuration';
 import { FullModeVisualizer } from './FullModeVisualizer';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { thumbnailUrl } from '@/lib/media';
+import { TrackArt } from './TrackArt';
+import { SkipBack, SkipForward, Play, Pause, Volume2, VolumeX, X } from 'lucide-react';
 
 interface NowPlayingScreenProps {
   open: boolean;
@@ -48,6 +50,7 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
   const visualizationAccent = useSettingsStore(
     (s) => s.playerCustomization.accentColor
   );
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
 
   // AURORA_FIX_FULLSCREEN_PLAYER_V1
   useEffect(() => {
@@ -108,26 +111,42 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
     <div className={`glass-overlay fixed inset-x-0 bottom-0 top-9 z-[150] flex flex-col overflow-hidden bg-[var(--term-bg)] font-mono text-[var(--term-text)]`}>
       <header className="flex shrink-0 items-center justify-between border-b border-[var(--term-border)] px-4 py-2">
         <div className="min-w-0">
-          <div className="text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-muted)]">
-            AuroraMP / Now Playing
+          <div className={glass
+            ? 'text-[10px] font-medium tracking-[0.16em] text-[var(--term-text-muted)]'
+            : 'text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-muted)]'}>
+            {glass ? 'Now Playing' : 'AuroraMP / Now Playing'}
           </div>
           <div className="truncate text-sm font-semibold text-[var(--term-text-bright)]">
             {currentTrack?.title ?? 'No track loaded'}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="border border-[var(--term-border)] px-3 py-1 text-xs text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
-        >
-          [ EXIT FULLSCREEN · ESC ]
-        </button>
+        {glass ? (
+          <button
+            type="button"
+            onClick={onClose}
+            className="glass-pill inline-flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium"
+          >
+            <X className="h-3.5 w-3.5" />
+            Exit
+            <kbd className="rounded-md border border-[var(--glass-border)] bg-[var(--glass-input)] px-1.5 py-0.5 text-[9px] text-[var(--term-text-muted)]">
+              Esc
+            </kbd>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onClose}
+            className="border border-[var(--term-border)] px-3 py-1 text-xs text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+          >
+            [ EXIT FULLSCREEN · ESC ]
+          </button>
+        )}
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto landscape:grid landscape:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] landscape:overflow-hidden">
         <section
           data-full-mode-visualizer
-          className="relative flex shrink-0 flex-col items-center justify-center gap-3 border-b border-[var(--term-border)] p-4 landscape:min-h-0 landscape:gap-4 landscape:overflow-y-auto landscape:border-b-0 landscape:border-r"
+          className={`glass-fullstage relative flex shrink-0 flex-col items-center justify-center gap-3 border-b border-[var(--term-border)] p-4 landscape:min-h-0 landscape:gap-4 landscape:overflow-y-auto landscape:border-b-0 landscape:border-r ${glass ? 'glass-fullstage-glass' : ''}`}
         >
           {visualizationEnabled && (
             <FullModeVisualizer
@@ -137,20 +156,14 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
           )}
           <div
             data-visualization-artwork
-            className="relative z-10 aspect-square w-full max-w-[min(28vh,16rem)] shrink-0 border border-[var(--term-border)] bg-[var(--term-bg-input)] landscape:max-w-[min(48vh,28rem)]"
+            className={glass
+              ? 'glass-artwork relative z-10 aspect-square w-full max-w-[min(28vh,16rem)] shrink-0 overflow-hidden landscape:max-w-[min(48vh,28rem)]'
+              : 'relative z-10 aspect-square w-full max-w-[min(28vh,16rem)] shrink-0 border border-[var(--term-border)] bg-[var(--term-bg-input)] landscape:max-w-[min(48vh,28rem)]'}
           >
-            {artwork ? (
-              <img
-                src={thumbnailUrl(artwork, 512)}
-                alt=""
-                decoding="async"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div className="grid h-full w-full place-items-center text-5xl text-[var(--term-text-dim)]">
-                ♪
-              </div>
-            )}
+            <TrackArt
+              src={artwork ? thumbnailUrl(artwork, 512) : ''}
+              className="h-full w-full object-cover"
+            />
           </div>
 
           <div className="relative z-10 w-full max-w-xl text-center">
@@ -170,23 +183,38 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
               <button
                 type="button"
                 onClick={prev}
-                className="border border-[var(--term-border)] px-3 py-1 text-xs text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+                aria-label="Previous track"
+                className={glass
+                  ? 'glass-icon-btn !h-11 !w-11'
+                  : 'border border-[var(--term-border)] px-3 py-1 text-xs text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
               >
-                [ |&lt;&lt; ]
+                {glass ? <SkipBack className="h-5 w-5" /> : <>[ |&lt;&lt; ]</>}
               </button>
               <button
                 type="button"
                 onClick={() => (isPlaying ? pause() : play())}
-                className="border border-[var(--term-border-bright)] bg-[var(--term-bg-input)] px-5 py-1.5 text-sm font-bold text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)]"
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                className={glass
+                  ? 'glass-play-btn !h-14 !w-14 shadow-[0_10px_36px_var(--glass-accent-glow)]'
+                  : 'border border-[var(--term-border-bright)] bg-[var(--term-bg-input)] px-5 py-1.5 text-sm font-bold text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)]'}
               >
-                {isPlaying ? '[ PAUSE ]' : '[ PLAY ]'}
+                {glass ? (
+                  isPlaying ? <Pause className="h-6 w-6 fill-current" /> : <Play className="h-6 w-6 fill-current" />
+                ) : isPlaying ? (
+                  '[ PAUSE ]'
+                ) : (
+                  '[ PLAY ]'
+                )}
               </button>
               <button
                 type="button"
                 onClick={next}
-                className="border border-[var(--term-border)] px-3 py-1 text-xs text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+                aria-label="Next track"
+                className={glass
+                  ? 'glass-icon-btn !h-11 !w-11'
+                  : 'border border-[var(--term-border)] px-3 py-1 text-xs text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
               >
-                [ &gt;&gt;| ]
+                {glass ? <SkipForward className="h-5 w-5" /> : <>[ &gt;&gt;| ]</>}
               </button>
             </div>
 
@@ -206,8 +234,21 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
               </span>
             </div>
 
-            <div className="flex items-center justify-center gap-2 pt-1 text-[11px] text-[var(--term-text-muted)]">
-              <span>VOL</span>
+            <div className={glass
+              ? 'glass-volume mx-auto mt-1 flex w-fit items-center gap-2 px-3 py-2 text-[11px] text-[var(--term-text-muted)]'
+              : 'flex items-center justify-center gap-2 pt-1 text-[11px] text-[var(--term-text-muted)]'}>
+              {glass ? (
+                <button
+                  type="button"
+                  onClick={() => setVolume(volume > 0 ? 0 : 0.8)}
+                  aria-label={volume > 0 ? 'Mute' : 'Unmute'}
+                  className="text-[var(--glass-text-muted)] hover:text-[var(--glass-text)]"
+                >
+                  {volume > 0 ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                </button>
+              ) : (
+                <span>VOL</span>
+              )}
               <VolumeSlider value={volume} onChange={setVolume} className="w-28" />
               <span className="w-9 text-right tabular-nums">
                 {Math.round(volume * 100)}%
