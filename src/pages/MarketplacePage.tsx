@@ -4,8 +4,8 @@ const DISCORD_INVITE_URL = 'https://discord.gg/GTDb58kMGK';
 // AURORA_PATCH: Marketplace v1 - plugins, themes, custom CSS and player palette
 'use client';
 
-import { Suspense, useState } from 'react';
-import { apiFetch } from '@/lib/api';
+import { Suspense, useEffect, useState } from 'react';
+import { apiFetch, apiYtDlpStatus, type YtDlpStatus } from '@/lib/api';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -25,6 +25,7 @@ import { UiModeSelector } from '@/components/UiModeSelector';
 import { WipBadge, WipBanner } from '@/components/WipBadge';
 import { UploadPluginModal } from '@/components/UploadPluginModal';
 import { EqualizerSettingsModal } from '@/components/EqualizerSettingsModal';
+import { useDependencyInstallerStore } from '@/store/useDependencyInstallerStore';
 import type { CommunityPlugin } from '@/types';
 import { cn } from '@/lib/utils';
 
@@ -93,6 +94,24 @@ function PluginCard({
 }) {
   const isWip = plugin.wip;
   const glass = useSettingsStore((s) => s.uiMode) === 'glass';
+  const openInstaller = useDependencyInstallerStore((s) => s.openInstaller);
+  const installerRevision = useDependencyInstallerStore((s) => s.revision);
+  const [depStatus, setDepStatus] = useState<YtDlpStatus | null>(null);
+
+  useEffect(() => {
+    if (plugin.id !== 'ytdlp') return;
+    let active = true;
+    apiYtDlpStatus()
+      .then((next) => {
+        if (active) setDepStatus(next);
+      })
+      .catch(() => {
+        if (active) setDepStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [plugin.id, installerRevision]);
 
   return (
     <article
@@ -186,6 +205,32 @@ function PluginCard({
           </span>
         ))}
       </div>
+
+      {plugin.id === 'ytdlp' && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--term-border)] pt-2">
+          <span
+            className={glass
+              ? `glass-pill px-2.5 py-0.5 text-[10px] ${depStatus?.available ? 'text-emerald-300' : 'text-red-300'}`
+              : `border px-1.5 py-0.5 text-[10px] ${depStatus?.available ? 'border-emerald-700 text-emerald-300' : 'border-red-800 text-red-300'}`}
+          >
+            yt-dlp: {depStatus ? (depStatus.available ? (depStatus.source ?? 'ready') + (depStatus.version ? ` · ${depStatus.version}` : '') : 'Missing') : 'Checking…'}
+          </span>
+          <span
+            className={glass
+              ? `glass-pill px-2.5 py-0.5 text-[10px] ${depStatus?.ffmpegAvailable ? 'text-emerald-300' : 'text-red-300'}`
+              : `border px-1.5 py-0.5 text-[10px] ${depStatus?.ffmpegAvailable ? 'border-emerald-700 text-emerald-300' : 'border-red-800 text-red-300'}`}
+          >
+            ffmpeg: {depStatus ? (depStatus.ffmpegAvailable ? (depStatus.ffmpegSource ?? 'ready') + (depStatus.ffmpegVersion ? ` · ${depStatus.ffmpegVersion}` : '') : 'Missing') : 'Checking…'}
+          </span>
+          <button
+            type="button"
+            onClick={openInstaller}
+            className={glass ? 'glass-pill-btn ml-auto !py-1.5 text-[11px]' : 'ml-auto border border-[var(--term-border-bright)] px-2.5 py-1 text-[10px] font-semibold text-[var(--term-border-bright)]'}
+          >
+            {glass ? 'Install Dependencies' : '[ INSTALL DEPENDENCIES ]'}
+          </button>
+        </div>
+      )}
 
       {isWip && (
         <p className="border-t border-red-900/60 pt-2 text-[11px] leading-relaxed text-red-300">

@@ -7,6 +7,7 @@ import { SearchBar } from '@/components/SearchBar';
 import { TrackList } from '@/components/TrackList';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import type { SearchResult } from '@/types';
+import { useDependencyInstallerStore } from '@/store/useDependencyInstallerStore';
 
 type SearchMode = 'music' | 'external';
 
@@ -16,6 +17,7 @@ export default function SearchPage() {
   const ytdlpEnabled = useSettingsStore((s) => s.plugins.ytdlp);
   const setPlugin = useSettingsStore((s) => s.setPlugin);
   const glass = useSettingsStore((s) => s.uiMode) === 'glass';
+  const openInstaller = useDependencyInstallerStore((s) => s.openInstaller);
 
   const switchMode = (next: SearchMode) => {
     setMode(next);
@@ -91,13 +93,22 @@ export default function SearchPage() {
             external searches and downloads; AuroraMP never downloads content
             without an explicit user action.
           </p>
-          <button
-            type="button"
-            onClick={() => setPlugin('ytdlp', true)}
-            className="mt-3 rounded-full border border-amber-700 px-3 py-1.5 font-semibold text-amber-200 hover:border-amber-400"
-          >
-            {glass ? 'Enable YouTube Downloader' : '[ Enable YouTube Downloader Plugin ]'}
-          </button>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPlugin('ytdlp', true)}
+              className="rounded-full border border-amber-700 px-3 py-1.5 font-semibold text-amber-200 hover:border-amber-400"
+            >
+              {glass ? 'Enable YouTube Downloader' : '[ Enable YouTube Downloader Plugin ]'}
+            </button>
+            <button
+              type="button"
+              onClick={openInstaller}
+              className={glass ? 'glass-pill-btn !py-1.5' : 'rounded-full border border-amber-700 px-3 py-1.5 font-semibold text-amber-200 hover:border-amber-400'}
+            >
+              {glass ? 'Install Dependencies' : '[ INSTALL DEPENDENCIES ]'}
+            </button>
+          </div>
         </div>
       ) : (
         <SearchBar key={mode} mode={mode} onResults={setResults} />

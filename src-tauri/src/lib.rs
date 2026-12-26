@@ -151,6 +151,8 @@ pub fn run() {
             commands::misc::discord_status,
             commands::misc::ytdlp_status,
             media_controls::media_controls_update,
+            media::installer::dependency_install_plan,
+            media::installer::install_dependencies,
             commands::misc::install_ytdlp,
             commands::misc::audio_integration_status,
             commands::misc::set_default_music_player,

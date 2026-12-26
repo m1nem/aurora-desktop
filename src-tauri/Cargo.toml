@@ -45,6 +45,7 @@ hmac = "0.12"
 sha1 = "0.10"
 hex = "0.4.3"
 keyring = { version = "3.6.3", features = ["sync-secret-service"] }
+# souvlaki with the pure-Rust zbus MPRIS backend: no libdbus-dev and no systemd dependency.
 souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
 
 [profile.release]

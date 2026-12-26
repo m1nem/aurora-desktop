@@ -9,6 +9,7 @@ import { usePlayerStore } from '@/store/usePlayerStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { AddToPlaylistMenu } from './AddToPlaylistMenu';
 import { TrackArt } from './TrackArt';
+import { useDependencyInstallerStore } from '@/store/useDependencyInstallerStore';
 // AURORA_FIX_TRACKLIST_DUR_V1
 import { isUsableDuration } from '@/lib/audioDuration';
 import { thumbnailUrl } from '@/lib/media';
@@ -44,6 +45,7 @@ export function TrackList({
 
   const ytdlpEnabled = useSettingsStore((s) => s.plugins.ytdlp);
   const glass = useSettingsStore((s) => s.uiMode) === 'glass';
+  const openInstaller = useDependencyInstallerStore((s) => s.openInstaller);
   const selectedItems = useDownloadQueueStore((s) => s.selectedItems);
   const addSelection = useDownloadQueueStore((s) => s.addSelection);
   const removeSelection = useDownloadQueueStore((s) => s.removeSelection);
@@ -163,13 +165,24 @@ export function TrackList({
         {notice && (
           <div className="border border-amber-900 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200 flex items-start justify-between gap-3">
             <span>{notice}</span>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              className="shrink-0 text-amber-300 hover:text-amber-100"
-            >
-              {glass ? 'Dismiss' : '[ Dismiss ]'}
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {/yt-dlp|ffmpeg/i.test(notice) && (
+                <button
+                  type="button"
+                  onClick={openInstaller}
+                  className={glass ? 'glass-pill-btn !py-1.5 !text-amber-100' : 'border border-amber-600 px-2 py-0.5 font-semibold text-amber-100'}
+                >
+                  {glass ? 'Install Dependencies' : '[ INSTALL DEPENDENCIES ]'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="shrink-0 text-amber-300 hover:text-amber-100"
+              >
+                {glass ? 'Dismiss' : '[ Dismiss ]'}
+              </button>
+            </div>
           </div>
         )}
         {visibleList.map((item, i) => {

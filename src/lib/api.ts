@@ -551,6 +551,30 @@ export interface YtDlpStatus {
   source: string | null;
   version: string | null;
   error: string | null;
+  path: string | null;
+  ffmpegAvailable: boolean;
+  ffmpegSource: string | null;
+  ffmpegVersion: string | null;
+  ffmpegPath: string | null;
+}
+
+export interface DependencyInstallMethod {
+  id: 'system' | 'managed' | 'pip';
+  label: string;
+  available: boolean;
+  recommended: boolean;
+  installs: string[];
+  description: string;
+  commands: string[];
+}
+
+export interface DependencyInstallPlan {
+  os: string;
+  arch: string;
+  recommended: string;
+  binDir: string;
+  ffmpegAsset: string;
+  methods: DependencyInstallMethod[];
 }
 
 export interface AudioQualityInfo {
@@ -576,6 +600,19 @@ export function apiYtDlpStatus() {
 
 export function apiInstallYtDlp() {
   return call<YtDlpStatus>('install_ytdlp');
+}
+
+export function apiDependencyInstallPlan() {
+  return call<{ plan: DependencyInstallPlan; status: YtDlpStatus }>(
+    'dependency_install_plan'
+  );
+}
+
+export function apiInstallDependencies(method: string) {
+  return call<{ ok: boolean; status: YtDlpStatus; plan: DependencyInstallPlan }>(
+    'install_dependencies',
+    { method }
+  );
 }
 
 export function apiSendEmail(to: string, subject: string, body: string) {

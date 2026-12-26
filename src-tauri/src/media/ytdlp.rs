@@ -32,6 +32,165 @@ fn bundled_binary(paths: &AppPaths) -> PathBuf {
     }
 }
 
+#[allow(unused_mut)]
+fn common_binary_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let local = PathBuf::from(local);
+            dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
+            let packages = local.join("Microsoft").join("WinGet").join("Packages");
+            if let Ok(entries) = std::fs::read_dir(&packages) {
+                for entry in entries.flatten() {
+                    let root = entry.path();
+                    for sub in ["", "bin", "ffmpeg/bin", "yt-dlp"] {
+                        let candidate = if sub.is_empty() { root.clone() } else { root.join(sub) };
+                        if candidate.is_dir() {
+                            dirs.push(candidate);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+pub(crate) fn executable_name(base: &str) -> String {
+    if cfg!(windows) {
+        format!("{base}.exe")
+    } else {
+        base.to_string()
+    }
+}
+
+fn candidate_files(paths: &AppPaths, base: &str) -> Vec<(PathBuf, &'static str)> {
+    let mut out = Vec::new();
+    let name = executable_name(base);
+    let env_specific = if base == "yt-dlp" {
+        ["AURORA_YTDLP_PATH", "YT_DLP_PATH"].as_slice()
+    } else {
+        ["AURORA_FFMPEG_PATH"].as_slice()
+    };
+    // 1. User-configured path.
+    for variable in env_specific {
+        if let Some(value) = std::env::var_os(variable) {
+            if !value.is_empty() {
+                let path = PathBuf::from(&value);
+                let path = if path.is_dir() { path.join(&name) } else { path };
+                out.push((path, "env"));
+            }
+        }
+    }
+    // 2. Aurora's managed local bin directory.
+    out.push((paths.bin_dir.join(&name), "managed"));
+    // 3. Common OS GUI-missing install paths.
+    #[cfg(target_os = "windows")]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        let links = local.join("Microsoft").join("WinGet").join("Links").join(&name);
+        if links.is_file() {
+            out.push((links, "winget"));
+        }
+        let packages = local.join("Microsoft").join("WinGet").join("Packages");
+        let mut stack = vec![(packages, 0u8)];
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 4 {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push((path, depth + 1));
+                } else if path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(|value| value.eq_ignore_ascii_case(&name))
+                {
+                    out.push((path, "winget"));
+                }
+            }
+        }
+    }
+    for dir in common_binary_dirs() {
+        let candidate = dir.join(&name);
+        if candidate.is_file() {
+            let source = if cfg!(target_os = "macos") { "homebrew" } else { "system" };
+            out.push((candidate, source));
+        }
+    }
+    out
+}
+
+pub(crate) fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_ffmpeg_path(paths: &AppPaths) -> Option<(PathBuf, &'static str)> {
+    let name = executable_name("ffmpeg");
+    for (candidate, source) in candidate_files(paths, "ffmpeg") {
+        if candidate.is_file() {
+            return Some((candidate, source));
+        }
+    }
+    find_in_path(&name).map(|path| (path, "path"))
+}
+
+fn refresh_windows_path() {
+    #[cfg(target_os = "windows")]
+    {
+        for (key, hive) in [
+            ("HKCU\\Environment", "HKCU"),
+            ("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", "HKLM"),
+        ] {
+            let _ = (key, hive);
+            let output = std::process::Command::new("reg")
+                .args(["query", key, "/v", "Path"])
+                .output();
+            if let Ok(output) = output {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(value) = text.lines().find_map(|line| {
+                    let trimmed = line.trim();
+                    if !trimmed.starts_with("Path") {
+                        return None;
+                    }
+                    let pos = trimmed.find("REG_")?;
+                    let tail = &trimmed[pos..];
+                    let (_, value) = tail.split_once(|ch: char| ch.is_whitespace())?;
+                    let value = value.trim();
+                    (!value.is_empty()).then(|| value.to_string())
+                }) {
+                    let current = std::env::var_os("PATH").unwrap_or_default();
+                    let mut joined = value;
+                    if !current.is_empty() {
+                        joined.push(';');
+                        joined.push_str(&current.to_string_lossy());
+                    }
+                    unsafe {
+                        std::env::set_var("PATH", joined);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn release_asset_name() -> &'static str {
     if cfg!(windows) {
         "yt-dlp.exe"
@@ -209,26 +368,31 @@ async fn download_binary(paths: &AppPaths, update_existing: bool) -> AppResult<Y
 }
 
 async fn resolve_inner(paths: &AppPaths) -> Result<YtDlpCommand, AppError> {
-    for variable in ["AURORA_YTDLP_PATH", "YT_DLP_PATH"] {
-        if let Some(value) = std::env::var_os(variable) {
-            if !value.is_empty() {
-                if let Some(command) = test_command(&value, &[], "env").await {
-                    return Ok(command);
-                }
-                log::warn!(
-                    "{variable} is set but is not a working yt-dlp binary: {}",
-                    value.to_string_lossy()
-                );
-            }
+    refresh_windows_path();
+
+    // 1. User-configured env path, 2. managed local bin, 3. common OS GUI paths.
+    for (candidate, source) in candidate_files(paths, "yt-dlp") {
+        if !candidate.exists() {
+            continue;
+        }
+        if let Some(command) = test_command(candidate.as_os_str(), &[], source).await {
+            return Ok(command);
+        }
+        if source == "env" {
+            log::warn!(
+                "Configured yt-dlp path is not a working binary: {}",
+                candidate.display()
+            );
         }
     }
 
-    if let Some(command) = test_command(OsStr::new("yt-dlp"), &[], "path").await {
-        return Ok(command);
+    // 4. System PATH.
+    if let Some(path) = find_in_path(&executable_name("yt-dlp")) {
+        if let Some(command) = test_command(path.as_os_str(), &[], "path").await {
+            return Ok(command);
+        }
     }
-
-    let bundled = bundled_binary(paths);
-    if let Some(command) = test_command(bundled.as_os_str(), &[], "bundled").await {
+    if let Some(command) = test_command(OsStr::new("yt-dlp"), &[], "path").await {
         return Ok(command);
     }
 
@@ -240,7 +404,7 @@ async fn resolve_inner(paths: &AppPaths) -> Result<YtDlpCommand, AppError> {
     }
 
     Err(AppError::unavailable(
-        "yt-dlp was not found on this system. Install it with your package manager, set AURORA_YTDLP_PATH, or use Install / Update in Settings, then retry.",
+        "yt-dlp was not found on this system. Use Install Dependencies in the YouTube Downloader plugin, set AURORA_YTDLP_PATH, or install it with your package manager.",
     ))
 }
 
@@ -330,7 +494,7 @@ pub async fn download_audio(paths: &AppPaths, video_id: &str) -> AppResult<PathB
     .into_iter()
     .map(OsString::from)
     .collect();
-    args.extend(ffmpeg_args());
+    args.extend(ffmpeg_args(paths));
     args.extend(cookie_args());
     args.push("-o".into());
     args.push(template.into_os_string());
@@ -358,13 +522,18 @@ pub async fn download_audio(paths: &AppPaths, video_id: &str) -> AppResult<PathB
     Ok(absolute)
 }
 
-pub fn ffmpeg_args() -> Vec<OsString> {
-    match std::env::var_os("AURORA_FFMPEG_PATH") {
-        Some(value) if !value.is_empty() => {
-            vec!["--ffmpeg-location".into(), value]
+pub fn ffmpeg_args(paths: &AppPaths) -> Vec<OsString> {
+    if let Some(value) = std::env::var_os("AURORA_FFMPEG_PATH") {
+        if !value.is_empty() {
+            return vec!["--ffmpeg-location".into(), value];
         }
-        _ => Vec::new(),
     }
+    if let Some((path, _source)) = resolve_ffmpeg_path(paths) {
+        if let Some(dir) = path.parent() {
+            return vec!["--ffmpeg-location".into(), dir.as_os_str().to_os_string()];
+        }
+    }
+    Vec::new()
 }
 
 pub fn cookie_args() -> Vec<OsString> {
@@ -465,33 +634,56 @@ pub struct YtDlpStatus {
     pub source: Option<String>,
     pub version: Option<String>,
     pub error: Option<String>,
+    pub path: Option<String>,
+    pub ffmpeg_available: bool,
+    pub ffmpeg_source: Option<String>,
+    pub ffmpeg_version: Option<String>,
+    pub ffmpeg_path: Option<String>,
+}
+
+async fn ffmpeg_status_parts(paths: &AppPaths) -> (bool, Option<String>, Option<String>, Option<String>) {
+    if let Some((path, source)) = resolve_ffmpeg_path(paths) {
+        let version = run_collect(path.as_os_str(), &["-version".into()], Duration::from_secs(5))
+            .await
+            .ok()
+            .filter(|(code, _, _)| *code == 0)
+            .and_then(|(_, stdout, _)| stdout.lines().next().map(str::to_string))
+            .map(|line| {
+                // "ffmpeg version 6.1.1 ..." -> "6.1.1"
+                line.split_whitespace().nth(2).unwrap_or(&line).to_string()
+            });
+        return (true, Some(source.to_string()), version, Some(path.to_string_lossy().to_string()));
+    }
+    (false, None, None, None)
 }
 
 pub async fn status(paths: &AppPaths) -> YtDlpStatus {
     // Unlike `resolve_ytdlp`, diagnostics must never trigger a network
-    // download just because the user opened Settings.
-    for variable in ["AURORA_YTDLP_PATH", "YT_DLP_PATH"] {
-        if let Some(value) = std::env::var_os(variable) {
-            if !value.is_empty() {
-                if let Some(command) = test_command(&value, &[], "env").await {
-                    return available_status(&command).await;
-                }
-            }
+    // download just because the user opened Settings or Marketplace.
+    refresh_windows_path();
+    let (ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path) =
+        ffmpeg_status_parts(paths).await;
+
+    for (candidate, source) in candidate_files(paths, "yt-dlp") {
+        if !candidate.exists() {
+            continue;
+        }
+        if let Some(command) = test_command(candidate.as_os_str(), &[], source).await {
+            return available_status(&command, ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path).await;
+        }
+    }
+    if let Some(path) = find_in_path(&executable_name("yt-dlp")) {
+        if let Some(command) = test_command(path.as_os_str(), &[], "path").await {
+            return available_status(&command, ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path).await;
         }
     }
     if let Some(command) = test_command(OsStr::new("yt-dlp"), &[], "path").await {
-        return available_status(&command).await;
-    }
-    let bundled = bundled_binary(paths);
-    if bundled.exists() {
-        if let Some(command) = test_command(bundled.as_os_str(), &[], "bundled").await {
-            return available_status(&command).await;
-        }
+        return available_status(&command, ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path).await;
     }
     for python in ["python3", "python"] {
         let prefix = vec!["-m".into(), "yt_dlp".into()];
         if let Some(command) = test_command(OsStr::new(python), &prefix, "python-module").await {
-            return available_status(&command).await;
+            return available_status(&command, ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path).await;
         }
     }
 
@@ -500,19 +692,32 @@ pub async fn status(paths: &AppPaths) -> YtDlpStatus {
         source: None,
         version: None,
         error: Some(
-            "yt-dlp was not found. Install it with `pipx install yt-dlp`, set AURORA_YTDLP_PATH, or use Install / Update in Settings."
+            "yt-dlp was not found. Use Install Dependencies in the YouTube Downloader plugin or set AURORA_YTDLP_PATH."
                 .to_string(),
         ),
+        path: None,
+        ffmpeg_available,
+        ffmpeg_source,
+        ffmpeg_version,
+        ffmpeg_path,
     }
 }
 
 pub async fn install_or_update(paths: &AppPaths) -> AppResult<YtDlpStatus> {
     let command = download_binary(paths, true).await?;
     *RESOLVED.write().await = Some(command.clone());
-    Ok(available_status(&command).await)
+    let (ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path) =
+        ffmpeg_status_parts(paths).await;
+    Ok(available_status(&command, ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path).await)
 }
 
-async fn available_status(command: &YtDlpCommand) -> YtDlpStatus {
+async fn available_status(
+    command: &YtDlpCommand,
+    ffmpeg_available: bool,
+    ffmpeg_source: Option<String>,
+    ffmpeg_version: Option<String>,
+    ffmpeg_path: Option<String>,
+) -> YtDlpStatus {
     let mut args = command.prefix_args.clone();
     args.push("--version".into());
     let version = run_collect(command.program.as_os_str(), &args, VERSION_TIMEOUT)
@@ -525,7 +730,21 @@ async fn available_status(command: &YtDlpCommand) -> YtDlpStatus {
         source: Some(command.source.clone()),
         version,
         error: None,
+        path: if command.prefix_args.is_empty() {
+            Some(command.program.to_string_lossy().to_string())
+        } else {
+            None
+        },
+        ffmpeg_available,
+        ffmpeg_source,
+        ffmpeg_version,
+        ffmpeg_path,
     }
+}
+
+pub(crate) async fn reset_resolution_cache() {
+    // Called from async installer after replacing binaries.
+    *RESOLVED.write().await = None;
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ import {
 } from '@/lib/api';
 import { themeById } from '@/lib/themes';
 import { UiModeSelector } from '@/components/UiModeSelector';
+import { useDependencyInstallerStore } from '@/store/useDependencyInstallerStore';
 import { Button } from '@/components/ui/Button';
 import {
   checkBridgeStatus,
@@ -69,6 +70,7 @@ export default function SettingsPage() {
   const lyricsDisplayMode = useSettingsStore((s) => s.lyricsDisplayMode);
   const setLyricsDisplayMode = useSettingsStore((s) => s.setLyricsDisplayMode);
   const setOnboardingOpen = useSettingsStore((s) => s.setOnboardingOpen);
+  const openDependencyInstaller = useDependencyInstallerStore((s) => s.openInstaller);
 
   const [appIdDraft, setAppIdDraft] = useState(discordCustomAppId);
   const [appIdError, setAppIdError] = useState<string | null>(null);
@@ -264,6 +266,11 @@ export default function SettingsPage() {
         version: null,
         error:
           error instanceof Error ? error.message : 'yt-dlp check failed.',
+        path: null,
+        ffmpegAvailable: false,
+        ffmpegSource: null,
+        ffmpegVersion: null,
+        ffmpegPath: null,
       });
     } finally {
       setYtdlpBusy(false);
@@ -281,6 +288,11 @@ export default function SettingsPage() {
         version: null,
         error:
           error instanceof Error ? error.message : 'yt-dlp install/update failed.',
+        path: null,
+        ffmpegAvailable: false,
+        ffmpegSource: null,
+        ffmpegVersion: null,
+        ffmpegPath: null,
       });
     } finally {
       setYtdlpBusy(false);
@@ -818,15 +830,20 @@ export default function SettingsPage() {
           YouTube search uses YouTube Music directly. Downloads require the
           external <code className="text-[var(--term-border-bright)]">yt-dlp</code>{' '}
           and <code className="text-[var(--term-border-bright)]">ffmpeg</code>{' '}
-          binaries. Aurora checks PATH, its app data directory, and Python
-          modules. Install / Update downloads the official standalone binary
-          into Aurora&apos;s data directory only after you click it; ffmpeg must
-          be installed separately or available on PATH.
+          binaries. Use Install Dependencies for a guided one-click setup across
+          Linux, Windows and macOS, or update the managed yt-dlp binary here.
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
+            size="md"
+            onClick={openDependencyInstaller}
+          >
+            {glass ? 'Install Dependencies' : '[ INSTALL DEPENDENCIES ]'}
+          </Button>
+          <Button
+            variant="subtle"
             size="md"
             onClick={handleInstallYtDlp}
             disabled={ytdlpBusy}
@@ -844,7 +861,7 @@ export default function SettingsPage() {
           {ytdlpStatus && (
             <span className="text-[11px] text-[var(--term-text-dim)]">
               {ytdlpStatus.available
-                ? `${ytdlpStatus.source ?? 'found'}${ytdlpStatus.version ? ` · ${ytdlpStatus.version}` : ''}`
+                ? `yt-dlp: ${ytdlpStatus.source ?? 'found'}${ytdlpStatus.version ? ` · ${ytdlpStatus.version}` : ''} · ffmpeg: ${ytdlpStatus.ffmpegAvailable ? (ytdlpStatus.ffmpegSource ?? 'ready') : 'missing'}`
                 : ytdlpStatus.error}
             </span>
           )}

@@ -5,6 +5,7 @@ import { apiFetch } from '@/lib/api';
 import { useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useDependencyInstallerStore } from '@/store/useDependencyInstallerStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { Button } from './ui/Button';
 import { ImportButton } from './ImportButton';
@@ -20,6 +21,7 @@ export function SearchBar({ onResults, mode = 'music' }: SearchBarProps) {
   const ytdlpEnabled = useSettingsStore((s) => s.plugins.ytdlp);
   const uiMode = useSettingsStore((s) => s.uiMode);
   const glass = uiMode === 'glass';
+  const openInstaller = useDependencyInstallerStore((s) => s.openInstaller);
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -141,8 +143,19 @@ export function SearchBar({ onResults, mode = 'music' }: SearchBarProps) {
       </div>
 
       {error && (
-        <div className="mt-2 p-2.5 border border-red-800 bg-red-950/40 text-red-300 text-xs">
-          <span className="font-bold text-red-400">Error:</span> {error}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 p-2.5 border border-red-800 bg-red-950/40 text-red-300 text-xs">
+          <span className="min-w-0 break-words">
+            <span className="font-bold text-red-400">Error:</span> {error}
+          </span>
+          {/yt-dlp|ffmpeg/i.test(error) && (
+            <button
+              type="button"
+              onClick={openInstaller}
+              className={glass ? 'glass-pill-btn !border-red-400/50 !py-1.5 !text-red-100' : 'shrink-0 border border-red-500 px-2 py-1 font-semibold text-red-100'}
+            >
+              {glass ? 'Install Dependencies' : '[ INSTALL DEPENDENCIES ]'}
+            </button>
+          )}
         </div>
       )}
     </div>
