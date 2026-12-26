@@ -94,11 +94,12 @@ export function TrackList({
   // Empty state for search mode
   if (mode === 'search' && (!results || results.length === 0)) {
     return (
-      <div className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-5 font-mono text-xs">
+      <div className={`border border-[var(--term-border)] bg-[var(--term-bg-panel)] font-mono text-xs ${glass ? 'flex flex-col items-center gap-2 rounded-2xl px-5 py-12 text-center' : 'p-5'}`}>
+        {glass && <Search className="h-6 w-6 text-[var(--term-border-bright)]" />}
         <p className="text-[var(--term-text-bright)] font-semibold text-sm">
-          No tracks found. Type to search or import.
+          {glass ? 'No tracks found yet' : 'No tracks found. Type to search or import.'}
         </p>
-        <p className="mt-2 text-[var(--term-text-muted)] text-xs">
+        <p className={`text-[var(--term-text-muted)] text-xs ${glass ? 'max-w-sm' : 'mt-2'}`}>
           Search YouTube online or import local MP3 files to start playback.
         </p>
       </div>

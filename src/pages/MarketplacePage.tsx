@@ -691,7 +691,7 @@ function MarketplaceContent() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <label className="space-y-1.5">
+              <label className={glass ? 'glass-card space-y-1.5 !rounded-2xl p-3' : 'space-y-1.5'}>
                 <span className="block text-[10px] uppercase tracking-wide text-[var(--term-text-dim)]">
                   Background
                 </span>
@@ -704,7 +704,7 @@ function MarketplaceContent() {
                         background: event.target.value,
                       })
                     }
-                    className="h-8 w-12 cursor-pointer border border-[var(--term-border)] bg-transparent p-0.5"
+                    className={`h-9 w-14 cursor-pointer border border-[var(--term-border)] bg-transparent p-0.5 ${glass ? '!rounded-xl' : ''}`}
                   />
                   <code className="text-[11px] text-[var(--term-text-muted)]">
                     {playerCustomization.background}
@@ -712,7 +712,7 @@ function MarketplaceContent() {
                 </span>
               </label>
 
-              <label className="space-y-1.5">
+              <label className={glass ? 'glass-card space-y-1.5 !rounded-2xl p-3' : 'space-y-1.5'}>
                 <span className="block text-[10px] uppercase tracking-wide text-[var(--term-text-dim)]">
                   Accent
                 </span>
@@ -725,7 +725,7 @@ function MarketplaceContent() {
                         accentColor: event.target.value,
                       })
                     }
-                    className="h-8 w-12 cursor-pointer border border-[var(--term-border)] bg-transparent p-0.5"
+                    className={`h-9 w-14 cursor-pointer border border-[var(--term-border)] bg-transparent p-0.5 ${glass ? '!rounded-xl' : ''}`}
                   />
                   <code className="text-[11px] text-[var(--term-text-muted)]">
                     {playerCustomization.accentColor}
@@ -733,7 +733,7 @@ function MarketplaceContent() {
                 </span>
               </label>
 
-              <label className="space-y-1.5">
+              <label className={glass ? 'glass-card space-y-1.5 !rounded-2xl p-3' : 'space-y-1.5'}>
                 <span className="flex items-center justify-between text-[10px] uppercase tracking-wide text-[var(--term-text-dim)]">
                   <span>Base font size</span>
                   <span className="text-[var(--term-border-bright)]">
