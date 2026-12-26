@@ -6,23 +6,105 @@ import { usePathname } from 'next/navigation';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { themeById } from '@/lib/themes';
 import { cn } from '@/lib/utils';
+import {
+  House,
+  Search,
+  Library,
+  ListMusic,
+  Store,
+  Settings,
+  AudioLines,
+  Sparkles,
+} from 'lucide-react';
 
 const navItems = [
-  { href: '/', num: '01', label: 'HOME' },
-  { href: '/search', num: '02', label: 'SEARCH' },
-  { href: '/library', num: '03', label: 'LIBRARY' },
-  { href: '/playlists', num: '04', label: 'PLAYLISTS' },
-  { href: '/marketplace', num: '05', label: 'MARKETPLACE' },
-  { href: '/settings', num: '06', label: 'SETTINGS' },
+  { href: '/', num: '01', label: 'HOME', title: 'Home', icon: House },
+  { href: '/search', num: '02', label: 'SEARCH', title: 'Search', icon: Search },
+  { href: '/library', num: '03', label: 'LIBRARY', title: 'Library', icon: Library },
+  { href: '/playlists', num: '04', label: 'PLAYLISTS', title: 'Playlists', icon: ListMusic },
+  { href: '/marketplace', num: '05', label: 'MARKETPLACE', title: 'Marketplace', icon: Store },
+  { href: '/settings', num: '06', label: 'SETTINGS', title: 'Settings', icon: Settings },
 ];
 
 export function Sidebar() {
   const pathname = usePathname();
   const theme = useSettingsStore((s) => s.theme);
+  const uiMode = useSettingsStore((s) => s.uiMode);
+  const accentColor = useSettingsStore((s) => s.playerCustomization.accentColor);
   const activeTheme = themeById(theme);
 
+  if (uiMode === 'glass') {
+    return (
+      <aside className="app-sidebar glass-sidebar hidden md:flex flex-col w-56 shrink-0 select-none sticky top-0 h-[calc(100dvh-1.5rem)] my-3 ml-3 overflow-y-auto p-3 text-xs justify-between">
+        <div>
+          <div className="flex items-center gap-2 px-2 pb-4 pt-1">
+            <span className="glass-brand-mark grid h-9 w-9 place-items-center rounded-2xl">
+              <AudioLines className="h-4.5 w-4.5" />
+            </span>
+            <span className="text-sm font-semibold tracking-tight text-[var(--glass-text)]">
+              AuroraMP
+            </span>
+            <span className="glass-pill ml-auto text-[10px] font-medium tabular-nums">
+              v1.6.0
+            </span>
+          </div>
+
+          <nav className="flex flex-col gap-1">
+            {navItems.map(({ href, label, title, icon: Icon }) => {
+              const isActive =
+                href === '/' ? pathname === '/' : pathname.startsWith(href);
+              return (
+                <Link
+                  key={href}
+                  href={href}
+                  className={cn(
+                    'glass-nav-item flex items-center gap-3 rounded-2xl px-3 py-2.5 text-[13px]',
+                    isActive ? 'glass-nav-active' : ''
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+                  <span>{title}</span>
+                  {isActive && <span className="glass-nav-dot ml-auto" />}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="mt-4 space-y-2">
+          <div className="glass-sidebar-card rounded-2xl p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-medium text-[var(--glass-text)]">
+                {activeTheme.name}
+              </span>
+              <span
+                className="glass-accent-dot h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: accentColor }}
+              />
+            </div>
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <Link
+                href="/marketplace?tab=themes"
+                className="glass-pill inline-flex items-center gap-1 text-[11px] font-medium"
+              >
+                <Sparkles className="h-3 w-3" />
+                Customize
+              </Link>
+              <Link
+                href="/developers"
+                className="text-[10px] text-[var(--glass-text-muted)] hover:text-[var(--glass-text)]"
+              >
+                Dev Docs
+              </Link>
+            </div>
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
   return (
-    <aside className="hidden md:flex flex-col w-56 shrink-0 border-r border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4 select-none sticky top-9 h-[calc(100dvh-2.25rem)] overflow-y-auto pb-[calc(var(--player-height)+1rem)] font-mono text-xs justify-between">
+    <aside className="app-sidebar hidden md:flex flex-col w-56 shrink-0 border-r border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4 select-none sticky top-9 h-[calc(100dvh-2.25rem)] overflow-y-auto pb-[calc(var(--player-height)+1rem)] font-mono text-xs justify-between">
       <div>
         {/* Brand Header */}
         <div className="pb-3 mb-4 border-b border-[var(--term-border)] flex items-center justify-between">

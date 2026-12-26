@@ -8,6 +8,18 @@ import { usePlayerStore } from '@/store/usePlayerStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useJamStore } from '@/store/useJamStore';
 import { useToastStore } from '@/store/useToastStore';
+import {
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Play,
+  Pause,
+  Repeat,
+  Mic,
+  Maximize2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { Slider } from './ui/Slider';
 import { VolumeSlider } from './ui/VolumeSlider';
 import { formatTime, cn } from '@/lib/utils';
@@ -117,6 +129,7 @@ export function Player() {
     (s) => s.volumeNormalizationEnabled
   );
   const visualizationEnabled = useSettingsStore((s) => s.visualizationEnabled);
+  const uiMode = useSettingsStore((s) => s.uiMode);
 
   const jamSessionId = useJamStore((s) => s.sessionId);
   const isHost = useJamStore((s) => s.isHost);
@@ -916,6 +929,156 @@ export function Player() {
 
   return (
     <>
+      {uiMode === 'glass' ? (
+        <footer
+          ref={footerRef}
+          className="player-shell player-dock fixed bottom-0 left-0 right-0 z-50 select-none"
+          style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        >
+          <div className="player-dock-inner mx-auto grid w-full max-w-[1700px] grid-cols-1 items-center gap-3 px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)]">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="glass-cover h-11 w-11 shrink-0 overflow-hidden">
+                {currentTrack?.thumbnail ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={thumbnailUrl(currentTrack.thumbnail, 128)}
+                    alt=""
+                    decoding="async"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="grid h-full w-full place-items-center text-[var(--glass-text-muted)] text-sm">
+                    ♪
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-medium text-[var(--glass-text)]">
+                  {currentTrack ? currentTrack.title : 'No track loaded'}
+                </p>
+                <p className="truncate text-[11px] text-[var(--glass-text-muted)]">
+                  {currentTrack ? currentTrack.author : 'Ready to play'}
+                </p>
+              </div>
+            </div>
+
+            <div className="order-3 mx-auto flex w-full min-w-0 max-w-xl flex-col items-center gap-1.5 md:col-span-2 lg:order-none lg:col-span-1">
+              <div className="flex items-center gap-2 justify-center">
+                <button
+                  onClick={toggleShuffle}
+                  title={`Shuffle: ${shuffle ? 'ON' : 'OFF'}`}
+                  aria-label="Shuffle"
+                  className={cn('glass-icon-btn', shuffle ? 'glass-icon-btn-active' : '')}
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={prev}
+                  title="Previous track"
+                  aria-label="Previous track"
+                  className="glass-icon-btn"
+                >
+                  <SkipBack className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={() => (isPlaying ? pause() : play())}
+                  title={isPlaying ? 'Pause' : 'Play'}
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                  className="glass-play-btn"
+                >
+                  {isPlaying ? (
+                    <Pause className="h-4 w-4 fill-current" />
+                  ) : (
+                    <Play className="h-4 w-4 fill-current" />
+                  )}
+                </button>
+                <button
+                  onClick={next}
+                  title="Next track"
+                  aria-label="Next track"
+                  className="glass-icon-btn"
+                >
+                  <SkipForward className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={cycleRepeatMode}
+                  title={`Repeat: ${repeatMode}`}
+                  aria-label={`Repeat ${repeatMode}`}
+                  className={cn(
+                    'glass-icon-btn',
+                    repeatMode !== 'off' ? 'glass-icon-btn-active' : ''
+                  )}
+                >
+                  <Repeat className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="flex w-full items-center gap-2.5">
+                <span className="shrink-0 text-[10px] tabular-nums text-[var(--glass-text-muted)]">
+                  {formatTime(progress)}
+                </span>
+                <div className="flex-1">
+                  <Slider
+                    value={progress}
+                    max={safeDuration > 0 ? safeDuration : 1}
+                    step={0.1}
+                    onChange={handleSeek}
+                    onDragStateChange={(dragging) => {
+                      isScrubbingRef.current = dragging;
+                    }}
+                    ariaLabel="Seek"
+                  />
+                </div>
+                <span className="shrink-0 text-[10px] tabular-nums text-[var(--glass-text-muted)]">
+                  {totalLabel}
+                </span>
+              </div>
+            </div>
+
+            <div className="order-2 flex w-full min-w-0 flex-wrap items-center justify-end gap-1.5 sm:flex-nowrap md:w-auto lg:order-none">
+              {lyricsPluginEnabled && (
+                <button
+                  onClick={() => setLyricsOpen(true)}
+                  disabled={!currentTrack}
+                  className="glass-pill inline-flex items-center gap-1 text-[11px] font-medium disabled:opacity-30 disabled:pointer-events-none"
+                >
+                  <Mic className="h-3.5 w-3.5" />
+                  Lyrics
+                </button>
+              )}
+              <button
+                onClick={() => setFullscreenOpen(true)}
+                disabled={!currentTrack}
+                className="glass-pill inline-flex items-center gap-1 text-[11px] font-medium disabled:opacity-30"
+                title="Open fullscreen Now Playing"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                Full
+              </button>
+              <div className="glass-volume flex shrink-0 items-center gap-1.5 px-2 py-1.5">
+                <button
+                  onClick={() =>
+                    setVolume(volume > 0 ? 0 : lastNonZeroVolumeRef.current || 0.8)
+                  }
+                  title={volume > 0 ? 'Mute' : 'Unmute'}
+                  aria-label={volume > 0 ? 'Mute' : 'Unmute'}
+                  className="text-[var(--glass-text-muted)] hover:text-[var(--glass-text)]"
+                >
+                  {volume > 0 ? (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <VolumeSlider value={volume} onChange={setVolume} />
+                <span className="w-8 text-right text-[10px] tabular-nums text-[var(--glass-text-muted)]">
+                  {Math.round(volume * 100)}%
+                </span>
+              </div>
+            </div>
+          </div>
+        </footer>
+      ) : (
       <footer
         ref={footerRef}
         className="player-shell fixed bottom-0 left-0 right-0 z-50 border-t border-[var(--term-border)] bg-[var(--term-bg-panel)] font-mono text-xs select-none"
@@ -1066,6 +1229,7 @@ export function Player() {
           </div>
         </div>
       </footer>
+      )}
 
       {lyricsPluginEnabled && lyricsOpen && (
         <Suspense fallback={null}>

@@ -87,7 +87,7 @@ export const TitleBar: React.FC = () => {
   return (
     <header
       onDoubleClick={handleDoubleClick}
-      className="h-9 min-h-[36px] max-h-[36px] shrink-0 w-full sticky top-0 z-50 flex items-center justify-between border-b border-[var(--term-border)] bg-[var(--term-bg-panel)] font-mono text-xs select-none"
+      className="app-titlebar h-9 min-h-[36px] max-h-[36px] shrink-0 w-full sticky top-0 z-50 flex items-center justify-between border-b border-[var(--term-border)] bg-[var(--term-bg-panel)] font-mono text-xs select-none"
     >
       <div
         data-tauri-drag-region
@@ -126,7 +126,7 @@ export const TitleBar: React.FC = () => {
           }
           title="Support on Ko-fi (ko-fi.com/m1nem)"
           aria-label="Support on Ko-fi"
-          className="h-6 px-2 rounded-full inline-flex items-center gap-1 bg-transparent text-[var(--term-text-muted)] hover:bg-[var(--term-bg-hover)] hover:text-[var(--term-border-bright)] transition-colors duration-150 text-[10px] font-semibold"
+          className="app-kofi h-6 px-2 rounded-full inline-flex items-center gap-1 bg-transparent text-[var(--term-text-muted)] hover:bg-[var(--term-bg-hover)] hover:text-[var(--term-border-bright)] transition-colors duration-150 text-[10px] font-semibold"
         >
           <Coffee className="w-3 h-3" strokeWidth={2} />
           <span>Ko-fi</span>

@@ -62,7 +62,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [setTitleBarMode, showToast, titleBarMode]);
 
   return (
-    <div className="flex flex-col min-h-dvh bg-[var(--term-bg)] text-[var(--term-text)] font-mono selection:bg-[var(--term-selection-bg)] selection:text-[var(--term-selection-text)]">
+    <div className="app-root flex flex-col min-h-dvh bg-[var(--term-bg)] text-[var(--term-text)] font-mono selection:bg-[var(--term-selection-bg)] selection:text-[var(--term-selection-text)]">
       {titleBarMode === 'custom' && appliedTitleBarMode === 'custom' && (
         <TitleBar />
       )}
