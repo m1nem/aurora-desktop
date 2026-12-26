@@ -1,7 +1,7 @@
 'use client';
 
 // AURORA_PATCH: TrackList v3 - Clean CLI aesthetics
-import { Play, Pause } from 'lucide-react';
+import { Play, Pause, Search, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { isQueueSelectionMode } from '@/lib/downloadQueue';
 import { useDownloadQueueStore } from '@/store/useDownloadQueueStore';
@@ -43,6 +43,7 @@ export function TrackList({
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
   const ytdlpEnabled = useSettingsStore((s) => s.plugins.ytdlp);
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
   const selectedItems = useDownloadQueueStore((s) => s.selectedItems);
   const addSelection = useDownloadQueueStore((s) => s.addSelection);
   const removeSelection = useDownloadQueueStore((s) => s.removeSelection);
@@ -113,22 +114,34 @@ export function TrackList({
             {title ?? (mode === 'search' ? 'Search Results' : 'Music Library')}
           </span>
           <span className="text-[11px] text-[var(--term-text-muted)]">
-            ({list.length} {list.length === 1 ? 'track' : 'tracks'})
+            {glass ? (
+              <span className="glass-pill text-[10px]">
+                {list.length} {list.length === 1 ? 'track' : 'tracks'}
+              </span>
+            ) : (
+              <>({list.length} {list.length === 1 ? 'track' : 'tracks'})</>
+            )}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
           {mode === 'library' && tracks.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              <span className="text-[var(--term-text-muted)]">Filter:</span>
+            <div className={glass ? 'glass-filter flex items-center gap-2 px-3 py-1.5' : 'flex items-center gap-1.5'}>
+              {glass ? (
+                <Search className="h-3.5 w-3.5 text-[var(--term-text-muted)]" />
+              ) : (
+                <span className="text-[var(--term-text-muted)]">Filter:</span>
+              )}
               <input
                 value={filter}
                 onChange={(e) => {
                   setFilter(e.target.value);
                   setVisibleCount(PAGE_SIZE);
                 }}
-                placeholder="Title or artist..."
-                className="bg-[var(--term-bg-input)] border border-[var(--term-border)] h-7 px-2.5 text-xs text-[var(--term-text-bright)] placeholder:text-[var(--term-text-dim)] focus:outline-none focus:border-[var(--term-border-bright)] rounded-none"
+                placeholder="Filter title or artist..."
+                className={glass
+                  ? 'w-44 bg-transparent text-[12px] text-[var(--term-text-bright)] outline-none placeholder:text-[var(--term-text-muted)]'
+                  : 'bg-[var(--term-bg-input)] border border-[var(--term-border)] h-7 px-2.5 text-xs text-[var(--term-text-bright)] placeholder:text-[var(--term-text-dim)] focus:outline-none focus:border-[var(--term-border-bright)] rounded-none'}
               />
             </div>
           )}
@@ -138,7 +151,7 @@ export function TrackList({
               onClick={onClearResults}
               className="px-2.5 py-1 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-xs"
             >
-              [ Clear ]
+              {glass ? 'Clear' : '[ Clear ]'}
             </button>
           )}
         </div>
@@ -244,7 +257,7 @@ export function TrackList({
                 className="group/download flex items-center gap-1.5 shrink-0"
                 onClick={(e) => e.stopPropagation()}
               >
-                {!isSearch && <AddToPlaylistMenu trackId={id} />}
+                {!isSearch && <AddToPlaylistMenu trackId={id} compact={glass} />}
 
                 {isSearch ? (
                   <>
@@ -258,11 +271,17 @@ export function TrackList({
                       }
                       className="px-2.5 py-1 border border-[var(--term-border-bright)] text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] transition-none text-xs disabled:opacity-40"
                     >
-                      {isLoading
-                        ? '[ Downloading... ]'
-                        : ytdlpEnabled
-                          ? '[ Download ]'
-                          : '[ Downloader Off ]'}
+                      {glass
+                        ? isLoading
+                          ? 'Downloading...'
+                          : ytdlpEnabled
+                            ? 'Download'
+                            : 'Downloader Off'
+                        : isLoading
+                          ? '[ Downloading... ]'
+                          : ytdlpEnabled
+                            ? '[ Download ]'
+                            : '[ Downloader Off ]'}
                     </button>
                     <label
                       className={cn(
@@ -304,13 +323,24 @@ export function TrackList({
                       setCurrentTrack(track);
                     }}
                     disabled={isImported}
-                    className="px-2.5 py-1 border border-[var(--term-border)] text-[var(--term-text)] hover:border-[var(--term-border-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] transition-none text-xs disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--term-text)]"
+                    className={glass
+                      ? `glass-row-play disabled:opacity-40 ${isCurrent ? 'glass-row-play-active' : ''}`
+                      : 'px-2.5 py-1 border border-[var(--term-border)] text-[var(--term-text)] hover:border-[var(--term-border-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] transition-none text-xs disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--term-text)]'}
+                    aria-label={isImported ? 'No audio' : isCurrent && isPlaying ? 'Pause' : 'Play'}
                   >
-                    {isImported
-                      ? '[ No Audio ]'
-                      : isCurrent && isPlaying
-                        ? '[ Pause ]'
-                        : '[ Play ]'}
+                    {glass ? (
+                      isCurrent && isPlaying ? (
+                        <Pause className="h-3.5 w-3.5 fill-current" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                      )
+                    ) : isImported ? (
+                      '[ No Audio ]'
+                    ) : isCurrent && isPlaying ? (
+                      '[ Pause ]'
+                    ) : (
+                      '[ Play ]'
+                    )}
                   </button>
                 )}
 
@@ -319,9 +349,11 @@ export function TrackList({
                     onClick={() => removeTrack(id)}
                     aria-label="Remove track"
                     title="Remove from library"
-                    className="px-2 py-1 border border-red-900 text-red-400 hover:bg-red-600 hover:text-black transition-none text-xs"
+                    className={glass
+                      ? 'glass-row-play text-red-300 hover:!border-red-400 hover:!bg-red-500/20 hover:!text-red-200'
+                      : 'px-2 py-1 border border-red-900 text-red-400 hover:bg-red-600 hover:text-black transition-none text-xs'}
                   >
-                    [ Del ]
+                    {glass ? <Trash2 className="h-3.5 w-3.5" /> : '[ Del ]'}
                   </button>
                 )}
               </div>
@@ -337,7 +369,7 @@ export function TrackList({
               onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}
               className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-bright)] hover:border-[var(--term-border-bright)]"
             >
-              [ Show More ]
+              {glass ? 'Show More' : '[ Show More ]'}
             </button>
           </div>
         )}

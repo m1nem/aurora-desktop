@@ -1,15 +1,18 @@
 // AURORA_PATCH: reusable WIP markers v1
 import { cn } from '@/lib/utils';
+import { useSettingsStore } from '@/store/useSettingsStore';
 
 export function WipBadge({ className }: { className?: string }) {
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
   return (
     <span
       className={cn(
         'inline-flex items-center border border-red-800 bg-red-950/60 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-300',
+        glass && 'rounded-full px-2.5 py-0.5 normal-case tracking-normal',
         className
       )}
     >
-      [ WIP - Work In Progress ]
+      {glass ? 'Work in progress' : '[ WIP - Work In Progress ]'}
     </span>
   );
 }

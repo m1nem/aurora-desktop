@@ -3,6 +3,8 @@
 // AURORA_FIX_SEARCHBAR_YTDLP_V1
 import { apiFetch } from '@/lib/api';
 import { useState } from 'react';
+import { Search, X } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { Button } from './ui/Button';
 import { ImportButton } from './ImportButton';
@@ -16,6 +18,8 @@ interface SearchBarProps {
 export function SearchBar({ onResults, mode = 'music' }: SearchBarProps) {
   const external = mode === 'external';
   const ytdlpEnabled = useSettingsStore((s) => s.plugins.ytdlp);
+  const uiMode = useSettingsStore((s) => s.uiMode);
+  const glass = uiMode === 'glass';
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,12 +52,16 @@ export function SearchBar({ onResults, mode = 'music' }: SearchBarProps) {
   return (
     <div className="w-full font-mono text-xs">
       <div className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-3 space-y-3">
-        {/* Terminal Input */}
-        <div className="flex items-center gap-2.5">
-          <span className="text-[var(--term-border-bright)] font-bold select-none text-sm">
-            &gt;
-          </span>
-          <div className="flex-1 relative">
+        {/* Search Input */}
+        <div className={cn('flex items-center gap-2.5', glass && 'relative')}>
+          {glass ? (
+            <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--term-text-muted)]" />
+          ) : (
+            <span className="text-[var(--term-border-bright)] font-bold select-none text-sm">
+              &gt;
+            </span>
+          )}
+          <div className={cn('flex-1', glass && 'flex items-center gap-2')}>
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
@@ -65,8 +73,24 @@ export function SearchBar({ onResults, mode = 'music' }: SearchBarProps) {
                   ? 'Search yt-dlp sources (external downloads)...'
                   : 'Search tracks and artists on YouTube Music...'
               }
-              className="w-full h-9 px-3 bg-[var(--term-bg-input)] border border-[var(--term-border)] text-sm text-[var(--term-text-bright)] placeholder:text-[var(--term-text-muted)] focus:outline-none focus:border-[var(--term-border-bright)] rounded-none"
+              className={cn(
+                'w-full bg-[var(--term-bg-input)] border border-[var(--term-border)] text-sm text-[var(--term-text-bright)] placeholder:text-[var(--term-text-muted)] focus:outline-none focus:border-[var(--term-border-bright)]',
+                glass
+                  ? 'h-11 rounded-full pl-10 pr-4 text-[13px]'
+                  : 'h-9 px-3 rounded-none'
+              )}
             />
+            {glass && (
+              <button
+                type="button"
+                onClick={searchYouTube}
+                disabled={loading || !q.trim()}
+                className="glass-pill-btn glass-pill-btn-primary shrink-0 disabled:opacity-40"
+              >
+                <Search className="h-3.5 w-3.5" />
+                {loading ? 'Searching...' : 'Search'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -79,26 +103,34 @@ export function SearchBar({ onResults, mode = 'music' }: SearchBarProps) {
         {/* Action Button Row */}
         <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-[var(--term-border)]">
           <div className="flex items-center gap-2 flex-wrap">
-            <Button
-              onClick={searchYouTube}
-              disabled={loading || !q.trim()}
-              size="md"
-              variant="primary"
-            >
-              {loading
-                ? '[ Searching... ]'
-                : external
-                  ? '[ Search yt-dlp ]'
-                  : '[ Search YouTube Music ]'}
-            </Button>
-            {q && (
+            {!glass && (
               <Button
-                onClick={() => setQ('')}
+                onClick={searchYouTube}
+                disabled={loading || !q.trim()}
                 size="md"
-                variant="ghost"
+                variant="primary"
               >
-                [ Clear ]
+                {loading
+                  ? '[ Searching... ]'
+                  : external
+                    ? '[ Search yt-dlp ]'
+                    : '[ Search YouTube Music ]'}
               </Button>
+            )}
+            {q && (
+              glass ? (
+                <button
+                  type="button"
+                  onClick={() => setQ('')}
+                  className="glass-pill inline-flex items-center gap-1 text-[11px]"
+                >
+                  <X className="h-3 w-3" /> Clear
+                </button>
+              ) : (
+                <Button onClick={() => setQ('')} size="md" variant="ghost">
+                  [ Clear ]
+                </Button>
+              )
             )}
           </div>
 

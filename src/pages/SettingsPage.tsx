@@ -49,6 +49,7 @@ export default function SettingsPage() {
   const discordCustomAppId = useSettingsStore((s) => s.discordCustomAppId);
   const discordAppId = useSettingsStore((s) => s.discordAppId);
   const theme = useSettingsStore((s) => s.theme);
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
   const setDiscordEnabled = useSettingsStore((s) => s.setDiscordEnabled);
   const setDiscordMode = useSettingsStore((s) => s.setDiscordMode);
   const setDiscordCustomAppId = useSettingsStore((s) => s.setDiscordCustomAppId);
@@ -351,21 +352,21 @@ export default function SettingsPage() {
         <div className="flex flex-wrap gap-2 pt-1">
           <Link
             href="/marketplace?tab=themes"
-            className="border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-3 py-1.5 font-semibold text-[var(--term-invert-text)]"
+            className={glass ? 'glass-pill-btn glass-pill-btn-primary px-3 py-1.5 font-semibold' : 'border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-3 py-1.5 font-semibold text-[var(--term-invert-text)]'}
           >
-            [ Open Themes ]
+            {glass ? 'Open Themes' : '[ Open Themes ]'}
           </Link>
           <Link
             href="/marketplace"
-            className="border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+            className={glass ? 'glass-pill-btn px-3 py-1.5' : 'border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
           >
-            [ Manage Plugins ]
+            {glass ? 'Manage Plugins' : '[ Manage Plugins ]'}
           </Link>
           <Link
             href="/developers"
-            className="border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+            className={glass ? 'glass-pill-btn px-3 py-1.5' : 'border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
           >
-            [ Developer Docs ]
+            {glass ? 'Developer Docs' : '[ Developer Docs ]'}
           </Link>
         </div>
       </section>
@@ -392,7 +393,7 @@ export default function SettingsPage() {
               }
             }}
             aria-label="Lyrics display mode"
-            className="h-9 min-w-48 border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)]"
+            className={`h-9 min-w-48 border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)] ${glass ? 'glass-select rounded-full px-4' : ''}`}
           >
             <option value="original">Original lyrics</option>
             <option value="romanized">Romanized when supported</option>
@@ -411,17 +412,33 @@ export default function SettingsPage() {
           Bass transients intensify the effects, quiet passages slow and calm
           them, and the idle animation keeps moving gently while paused.
         </p>
-        <label className="flex items-center gap-2 text-xs text-[var(--term-text-bright)]">
-          <input
-            type="checkbox"
-            checked={visualizationEnabled}
-            onChange={(event) =>
-              setVisualizationEnabled(event.currentTarget.checked)
-            }
-            className="accent-[var(--term-border-bright)]"
-          />
-          Enable Full Mode audio visualization
-        </label>
+        {glass ? (
+          <div className="flex items-center justify-between gap-3 text-xs text-[var(--term-text-bright)]">
+            <span>Enable Full Mode audio visualization</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={visualizationEnabled}
+              aria-label="Enable Full Mode audio visualization"
+              onClick={() => setVisualizationEnabled(!visualizationEnabled)}
+              className={`ui-toggle ${visualizationEnabled ? 'ui-toggle-on' : ''}`}
+            >
+              <span className="ui-toggle-thumb" />
+            </button>
+          </div>
+        ) : (
+          <label className="flex items-center gap-2 text-xs text-[var(--term-text-bright)]">
+            <input
+              type="checkbox"
+              checked={visualizationEnabled}
+              onChange={(event) =>
+                setVisualizationEnabled(event.currentTarget.checked)
+              }
+              className="accent-[var(--term-border-bright)]"
+            />
+            Enable Full Mode audio visualization
+          </label>
+        )}
       </section>
 
       <section className="space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
@@ -445,7 +462,7 @@ export default function SettingsPage() {
               }
             }}
             aria-label="Window title bar mode"
-            className="h-9 min-w-48 border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)]"
+            className={`h-9 min-w-48 border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)] ${glass ? 'glass-select rounded-full px-4' : ''}`}
           >
             <option value="custom">Custom Aurora title bar</option>
             <option value="native">Native system title bar</option>
@@ -490,7 +507,7 @@ export default function SettingsPage() {
               }
             }}
             disabled={audioOutputBusy || !audioOutput}
-            className="h-9 min-w-64 max-w-full border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)]"
+            className={`h-9 min-w-64 max-w-full border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)] ${glass ? 'glass-select rounded-full px-4' : ''}`}
             aria-label="Audio output device"
           >
             <option value="__default__">System default output</option>
@@ -519,7 +536,7 @@ export default function SettingsPage() {
             onClick={() => void refreshAudioOutput()}
             disabled={audioOutputBusy}
           >
-            {audioOutputBusy ? '[ Checking... ]' : '[ Refresh Devices ]'}
+            {glass ? (audioOutputBusy ? 'Checking...' : 'Refresh Devices') : audioOutputBusy ? '[ Checking... ]' : '[ Refresh Devices ]'}
           </Button>
         </div>
 
@@ -561,17 +578,35 @@ export default function SettingsPage() {
           helps prevent digital clipping; analysis is an RMS estimate, not
           ReplayGain or true-peak measurement.
         </p>
-        <label className="flex items-center gap-3 text-xs text-[var(--term-text-bright)]">
-          <input
-            type="checkbox"
-            checked={volumeNormalizationEnabled}
-            onChange={(event) =>
-              setVolumeNormalizationEnabled(event.currentTarget.checked)
-            }
-            className="h-4 w-4 accent-[var(--term-border-bright)]"
-          />
-          Normalize track loudness
-        </label>
+        {glass ? (
+          <div className="flex items-center justify-between gap-3 text-xs text-[var(--term-text-bright)]">
+            <span>Normalize track loudness</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={volumeNormalizationEnabled}
+              aria-label="Normalize track loudness"
+              onClick={() =>
+                setVolumeNormalizationEnabled(!volumeNormalizationEnabled)
+              }
+              className={`ui-toggle ${volumeNormalizationEnabled ? 'ui-toggle-on' : ''}`}
+            >
+              <span className="ui-toggle-thumb" />
+            </button>
+          </div>
+        ) : (
+          <label className="flex items-center gap-3 text-xs text-[var(--term-text-bright)]">
+            <input
+              type="checkbox"
+              checked={volumeNormalizationEnabled}
+              onChange={(event) =>
+                setVolumeNormalizationEnabled(event.currentTarget.checked)
+              }
+              className="h-4 w-4 accent-[var(--term-border-bright)]"
+            />
+            Normalize track loudness
+          </label>
+        )}
       </section>
 
       {/* Discord RPC */}
@@ -598,11 +633,15 @@ export default function SettingsPage() {
             onClick={() => setDiscordEnabled(!discordEnabled)}
             className={`px-3 py-1 border text-xs font-semibold transition-none ${
               discordEnabled
-                ? 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
-                : 'border-[var(--term-border)] text-[var(--term-text-muted)] hover:text-white'
+                ? glass
+                  ? 'bg-[var(--glass-accent)] text-[var(--glass-accent-contrast)]'
+                  : 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                : glass
+                  ? 'border border-[var(--glass-border)] bg-[var(--glass-row)] text-[var(--glass-text-muted)]'
+                  : 'border-[var(--term-border)] text-[var(--term-text-muted)] hover:text-white'
             }`}
           >
-            {discordEnabled ? '[ Enabled ]' : '[ Disabled ]'}
+            {glass ? (discordEnabled ? 'Enabled' : 'Disabled') : discordEnabled ? '[ Enabled ]' : '[ Disabled ]'}
           </button>
         </div>
 
@@ -617,13 +656,17 @@ export default function SettingsPage() {
                 setDiscordMode('default');
                 setAppIdError(null);
               }}
-              className={`border px-2.5 py-1 text-[11px] font-semibold ${
+              className={`${glass ? 'rounded-full px-3 py-1.5 text-[11px]' : 'border px-2.5 py-1 text-[11px]'} font-semibold ${
                 discordMode === 'default'
-                  ? 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
-                  : 'border-[var(--term-border)] text-[var(--term-text-muted)]'
+                  ? glass
+                    ? 'bg-[var(--glass-accent)] text-[var(--glass-accent-contrast)]'
+                    : 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                  : glass
+                    ? 'border border-[var(--glass-border)] bg-[var(--glass-row)] text-[var(--glass-text-muted)]'
+                    : 'border-[var(--term-border)] text-[var(--term-text-muted)]'
               }`}
             >
-              [ DEFAULT AURORA CLIENT ]
+              {glass ? 'Default Aurora Client' : '[ DEFAULT AURORA CLIENT ]'}
             </button>
             <button
               type="button"
@@ -631,13 +674,17 @@ export default function SettingsPage() {
                 setDiscordMode('custom');
                 setAppIdDraft(discordCustomAppId);
               }}
-              className={`border px-2.5 py-1 text-[11px] font-semibold ${
+              className={`${glass ? 'rounded-full px-3 py-1.5 text-[11px]' : 'border px-2.5 py-1 text-[11px]'} font-semibold ${
                 discordMode === 'custom'
-                  ? 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
-                  : 'border-[var(--term-border)] text-[var(--term-text-muted)]'
+                  ? glass
+                    ? 'bg-[var(--glass-accent)] text-[var(--glass-accent-contrast)]'
+                    : 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                  : glass
+                    ? 'border border-[var(--glass-border)] bg-[var(--glass-row)] text-[var(--glass-text-muted)]'
+                    : 'border-[var(--term-border)] text-[var(--term-text-muted)]'
               }`}
             >
-              [ CUSTOM CLIENT ]
+              {glass ? 'Custom Client' : '[ CUSTOM CLIENT ]'}
             </button>
           </div>
 
@@ -659,7 +706,7 @@ export default function SettingsPage() {
             />
             {discordMode === 'custom' && (
               <Button variant="primary" size="md" onClick={handleSaveAppId}>
-                {savedFlash ? '[ Saved! ]' : '[ Save ID ]'}
+                {glass ? (savedFlash ? 'Saved' : 'Save ID') : savedFlash ? '[ Saved! ]' : '[ Save ID ]'}
               </Button>
             )}
           </div>
@@ -724,7 +771,7 @@ export default function SettingsPage() {
             onClick={refreshBridgeStatus}
             disabled={checkingBridge}
           >
-            {checkingBridge ? '[ Checking... ]' : '[ Test Connection ]'}
+            {glass ? (checkingBridge ? 'Checking...' : 'Test Connection') : checkingBridge ? '[ Checking... ]' : '[ Test Connection ]'}
           </Button>
           <span className="text-[11px] text-[var(--term-text-dim)]">
             Discord desktop must be running.
@@ -784,7 +831,7 @@ export default function SettingsPage() {
             onClick={handleInstallYtDlp}
             disabled={ytdlpBusy}
           >
-            {ytdlpBusy ? '[ Installing... ]' : '[ Install / Update yt-dlp ]'}
+            {glass ? (ytdlpBusy ? 'Installing...' : 'Install / Update yt-dlp') : ytdlpBusy ? '[ Installing... ]' : '[ Install / Update yt-dlp ]'}
           </Button>
           <Button
             variant="subtle"
@@ -792,7 +839,7 @@ export default function SettingsPage() {
             onClick={handleCheckYtDlp}
             disabled={ytdlpBusy}
           >
-            {ytdlpBusy ? '[ Checking... ]' : '[ Check yt-dlp ]'}
+            {glass ? (ytdlpBusy ? 'Checking...' : 'Check yt-dlp') : ytdlpBusy ? '[ Checking... ]' : '[ Check yt-dlp ]'}
           </Button>
           {ytdlpStatus && (
             <span className="text-[11px] text-[var(--term-text-dim)]">
@@ -854,7 +901,7 @@ export default function SettingsPage() {
             onClick={handleSetDefaultPlayer}
             disabled={integrationBusy}
           >
-            {integrationBusy ? '[ Updating... ]' : '[ Set as Default Music Player ]'}
+            {glass ? (integrationBusy ? 'Updating...' : 'Set as Default Music Player') : integrationBusy ? '[ Updating... ]' : '[ Set as Default Music Player ]'}
           </Button>
           {integration?.canRestoreDefaults && (
             <Button
@@ -863,7 +910,7 @@ export default function SettingsPage() {
               onClick={handleRestoreDefaultPlayer}
               disabled={integrationBusy}
             >
-              [ Restore Previous Associations ]
+              {glass ? 'Restore Previous Associations' : '[ Restore Previous Associations ]'}
             </Button>
           )}
           <span className="text-[11px] text-[var(--term-text-dim)]">
@@ -893,7 +940,7 @@ export default function SettingsPage() {
           size="md"
           onClick={() => setOnboardingOpen(true)}
         >
-          [ Open Setup ]
+          {glass ? 'Open Setup' : '[ Open Setup ]'}
         </Button>
       </section>
 
@@ -907,10 +954,10 @@ export default function SettingsPage() {
 
         <div className="flex flex-wrap gap-2 pt-1">
           <Button variant="danger" size="md" onClick={handleClearLibrary}>
-            [ Wipe Library &amp; Playlists ]
+            {glass ? 'Wipe Library & Playlists' : '[ Wipe Library & Playlists ]'}
           </Button>
           <Button variant="glass" size="md" onClick={handleReset}>
-            [ Reset All Settings ]
+            {glass ? 'Reset All Settings' : '[ Reset All Settings ]'}
           </Button>
         </div>
       </section>

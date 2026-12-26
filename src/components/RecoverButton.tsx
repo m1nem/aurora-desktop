@@ -5,6 +5,7 @@ import { apiFetch } from '@/lib/api';
 import { useState } from 'react';
 import { useAuthStore } from '@/store/useAuthStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
 import type { Playlist, Track } from '@/types';
 
 export function RecoverButton() {
@@ -12,6 +13,7 @@ export function RecoverButton() {
   const mergeLibrary = usePlayerStore((s) => s.mergeLibrary);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
 
   const recover = async () => {
     if (!user || busy) return;
@@ -57,9 +59,15 @@ export function RecoverButton() {
             ? 'Scan local media folders for MP3s that are not in your library yet'
             : 'Sign in to recover files into an account'
         }
-        className="px-3 py-1.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-xs disabled:opacity-40"
+        className="glass-pill-btn disabled:opacity-40"
       >
-        {busy ? '[ Scanning... ]' : '[ Recover MP3s ]'}
+        {glass
+          ? busy
+            ? 'Scanning...'
+            : 'Recover MP3s'
+          : busy
+            ? '[ Scanning... ]'
+            : '[ Recover MP3s ]'}
       </button>
       {status && (
         <span className="text-[10px] text-[var(--term-text-dim)] max-w-[260px] text-right leading-relaxed">

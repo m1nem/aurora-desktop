@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
 import { readAudioDuration } from '@/lib/audioDuration';
 import { usePlayerStore } from '@/store/usePlayerStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
 import type { Track } from '@/types';
 
 interface ImportButtonProps {
@@ -23,6 +24,8 @@ export function ImportButton({ onImported }: ImportButtonProps) {
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const addTracks = usePlayerStore((s) => s.addTracks);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const uiMode = useSettingsStore((s) => s.uiMode);
+  const glass = uiMode === 'glass';
 
   useEffect(
     () => () => {
@@ -123,12 +126,17 @@ export function ImportButton({ onImported }: ImportButtonProps) {
   return (
     <div className="inline-flex items-center gap-2">
       <Button
-        variant="primary"
+        variant={glass ? 'subtle' : 'primary'}
         size="md"
         onClick={() => fileInput.current?.click()}
         disabled={!!uploadStatus && uploadStatus.startsWith('Uploading')}
+        className={glass ? 'glass-pill-btn !border-[var(--glass-border-strong)] !bg-[var(--glass-row)] !text-[var(--glass-text)]' : undefined}
       >
-        {uploadStatus ? `[ ${uploadStatus} ]` : '[ + Import MP3 ]'}
+        {glass
+          ? (uploadStatus ?? 'Import MP3')
+          : uploadStatus
+            ? `[ ${uploadStatus} ]`
+            : '[ + Import MP3 ]'}
       </Button>
 
       <Button
@@ -137,8 +145,9 @@ export function ImportButton({ onImported }: ImportButtonProps) {
         onClick={() => folderInput.current?.click()}
         title="Import directory of audio files"
         disabled={!!uploadStatus && uploadStatus.startsWith('Uploading')}
+        className={glass ? 'glass-pill-btn !border-[var(--glass-border)] !bg-[var(--glass-row)] !text-[var(--glass-text)]' : undefined}
       >
-        [ + Folder ]
+        {glass ? 'Import Folder' : '[ + Folder ]'}
       </Button>
 
       <input

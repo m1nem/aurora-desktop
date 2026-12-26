@@ -92,11 +92,13 @@ function PluginCard({
   onConfigure?: () => void;
 }) {
   const isWip = plugin.wip;
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
 
   return (
     <article
       className={cn(
         'space-y-3 border p-4',
+        glass && 'glass-card flex flex-col',
         isWip
           ? 'border-red-900 bg-red-950/20'
           : 'border-[var(--term-border)] bg-[var(--term-bg-panel)]'
@@ -114,7 +116,7 @@ function PluginCard({
               {plugin.name}
             </h2>
             {isWip && <WipBadge />}
-            <span className="border border-[var(--term-border)] px-1.5 py-0.5 text-[10px] text-[var(--term-text-dim)]">
+            <span className={glass ? 'glass-pill px-2 py-0.5 text-[10px]' : 'border border-[var(--term-border)] px-1.5 py-0.5 text-[10px] text-[var(--term-text-dim)]'}>
               v{plugin.version}
             </span>
           </div>
@@ -128,14 +130,18 @@ function PluginCard({
             <button
               type="button"
               onClick={onConfigure}
-              className="border border-[var(--term-border-bright)] px-2.5 py-1 text-[10px] font-semibold text-[var(--term-border-bright)] hover:bg-[var(--term-bg-hover)]"
+              className={glass
+                ? 'glass-pill px-2.5 py-1 text-[10px] font-semibold text-[var(--term-border-bright)]'
+                : 'border border-[var(--term-border-bright)] px-2.5 py-1 text-[10px] font-semibold text-[var(--term-border-bright)] hover:bg-[var(--term-bg-hover)]'}
             >
-              [ SETTINGS ]
+              {glass ? 'Settings' : '[ SETTINGS ]'}
             </button>
           )}
           <span
             className={cn(
-              'whitespace-nowrap text-[10px] font-semibold leading-none',
+              glass
+                ? 'glass-pill whitespace-nowrap px-2 py-0.5 text-[10px] font-semibold leading-none'
+                : 'whitespace-nowrap text-[10px] font-semibold leading-none',
               enabled
                 ? isWip
                   ? 'text-red-300'
@@ -143,7 +149,13 @@ function PluginCard({
                 : 'text-[var(--term-text-dim)]'
             )}
           >
-            {enabled ? '[ ENABLED ]' : '[ DISABLED ]'}
+            {glass
+              ? enabled
+                ? 'Enabled'
+                : 'Disabled'
+              : enabled
+                ? '[ ENABLED ]'
+                : '[ DISABLED ]'}
           </span>
           <ToggleSwitch
             checked={enabled}
@@ -154,17 +166,21 @@ function PluginCard({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--term-border)] pt-2 text-[10px] text-[var(--term-text-dim)]">
-        <span>author: {plugin.author}</span>
-        <span>id: {plugin.id}</span>
-        <span>default: {plugin.defaultEnabled ? 'on' : 'off'}</span>
+      <div className={glass
+        ? 'mt-auto flex flex-wrap items-center gap-1.5 border-t border-[var(--term-border)] pt-2 text-[10px] text-[var(--term-text-dim)]'
+        : 'flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--term-border)] pt-2 text-[10px] text-[var(--term-text-dim)]'}>
+        <span className={glass ? 'glass-pill px-2 py-0.5' : ''}>author: {plugin.author}</span>
+        <span className={glass ? 'glass-pill px-2 py-0.5' : ''}>id: {plugin.id}</span>
+        <span className={glass ? 'glass-pill px-2 py-0.5' : ''}>default: {plugin.defaultEnabled ? 'on' : 'off'}</span>
       </div>
 
       <div className="flex flex-wrap gap-1.5">
         {plugin.capabilities.map((capability) => (
           <span
             key={capability}
-            className="border border-[var(--term-border)] bg-[var(--term-bg-input)] px-1.5 py-0.5 text-[10px] text-[var(--term-text-muted)]"
+            className={glass
+              ? 'glass-pill px-2 py-0.5 text-[10px] text-[var(--term-text-muted)]'
+              : 'border border-[var(--term-border)] bg-[var(--term-bg-input)] px-1.5 py-0.5 text-[10px] text-[var(--term-text-muted)]'}
           >
             {capability}
           </span>
@@ -197,8 +213,11 @@ function CommunityPluginCard({
   onToggle: (enabled: boolean) => void;
   onDelete: () => void;
 }) {
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
   return (
-    <article className="space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
+    <article className={glass
+      ? 'glass-card flex flex-col gap-3 p-4'
+      : 'space-y-3 border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4'}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -208,7 +227,7 @@ function CommunityPluginCard({
             <span className="border border-[var(--term-border-bright)] px-1.5 py-0.5 text-[10px] text-[var(--term-border-bright)]">
               [ COMMUNITY ]
             </span>
-            <span className="border border-[var(--term-border)] px-1.5 py-0.5 text-[10px] text-[var(--term-text-dim)]">
+            <span className={glass ? 'glass-pill px-2 py-0.5 text-[10px]' : 'border border-[var(--term-border)] px-1.5 py-0.5 text-[10px] text-[var(--term-text-dim)]'}>
               v{plugin.version}
             </span>
           </div>
@@ -220,17 +239,25 @@ function CommunityPluginCard({
         <div className="flex items-center gap-3">
           <span
             className={cn(
-              'whitespace-nowrap text-[10px] font-semibold leading-none',
+              glass
+                ? 'glass-pill whitespace-nowrap px-2 py-0.5 text-[10px] font-semibold leading-none'
+                : 'whitespace-nowrap text-[10px] font-semibold leading-none',
               enabled
                 ? 'text-[var(--term-border-bright)]'
                 : 'text-[var(--term-text-dim)]'
             )}
           >
-            {!canToggle
-              ? '[ SIGN IN TO ENABLE ]'
-              : enabled
-                ? '[ ENABLED ]'
-                : '[ DISABLED ]'}
+            {glass
+              ? !canToggle
+                ? 'Sign in to enable'
+                : enabled
+                  ? 'Enabled'
+                  : 'Disabled'
+              : !canToggle
+                ? '[ SIGN IN TO ENABLE ]'
+                : enabled
+                  ? '[ ENABLED ]'
+                  : '[ DISABLED ]'}
           </span>
           <ToggleSwitch
             checked={enabled}
@@ -241,10 +268,12 @@ function CommunityPluginCard({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--term-border)] pt-2 text-[10px] text-[var(--term-text-dim)]">
-        <span>author: {plugin.author}</span>
-        <span>owner: @{plugin.ownerName}</span>
-        <span className="break-all">id: {plugin.id}</span>
+      <div className={glass
+        ? 'mt-auto flex flex-wrap items-center gap-1.5 border-t border-[var(--term-border)] pt-2 text-[10px] text-[var(--term-text-dim)]'
+        : 'flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--term-border)] pt-2 text-[10px] text-[var(--term-text-dim)]'}>
+        <span className={glass ? 'glass-pill px-2 py-0.5' : ''}>author: {plugin.author}</span>
+        <span className={glass ? 'glass-pill px-2 py-0.5' : ''}>owner: @{plugin.ownerName}</span>
+        <span className={glass ? 'glass-pill break-all px-2 py-0.5' : 'break-all'}>id: {plugin.id}</span>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--term-border)] pt-2">
@@ -258,11 +287,17 @@ function CommunityPluginCard({
             disabled={deleting}
             className="border border-red-900 px-2.5 py-1 text-[10px] text-red-300 hover:border-red-500 hover:bg-red-950/30 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {deleting ? '[ DELETING... ]' : '[ DELETE ]'}
+            {glass
+              ? deleting
+                ? 'Deleting...'
+                : 'Delete'
+              : deleting
+                ? '[ DELETING... ]'
+                : '[ DELETE ]'}
           </button>
         ) : (
-          <span className="text-[10px] text-[var(--term-text-dim)]">
-            [ READ ONLY ]
+          <span className={glass ? 'glass-pill px-2 py-0.5 text-[10px] text-[var(--term-text-dim)]' : 'text-[10px] text-[var(--term-text-dim)]'}>
+            {glass ? 'Read only' : '[ READ ONLY ]'}
           </span>
         )}
       </div>
@@ -300,6 +335,7 @@ function MarketplaceContent() {
   const fetchPlugins = usePluginStore((state) => state.fetchPlugins);
   const removePlugin = usePluginStore((state) => state.removePlugin);
   const showToast = useToastStore((state) => state.showToast);
+  const glass = useSettingsStore((state) => state.uiMode) === 'glass';
 
   const [tab, setTab] = useState<MarketplaceTab>(() =>
     searchParams.get('tab') === 'themes' ? 'themes' : 'plugins'
@@ -379,9 +415,9 @@ function MarketplaceContent() {
           </div>
           <Link
             href="/developers"
-            className="border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+            className={glass ? 'glass-pill-btn' : 'border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
           >
-            [ DEVELOPER DOCS ]
+            {glass ? 'Developer Docs' : '[ DEVELOPER DOCS ]'}
           </Link>
         </div>
 
@@ -397,7 +433,7 @@ function MarketplaceContent() {
         </div>
       </header>
 
-      <div className="flex border-b border-[var(--term-border)]">
+      <div className={glass ? 'flex w-fit items-center gap-1 rounded-full border border-[var(--glass-border)] bg-[var(--glass-row)] p-1' : 'flex border-b border-[var(--term-border)]'}>
         {([
           ['plugins', 'PLUGINS'],
           ['themes', 'THEMES'],
@@ -407,13 +443,19 @@ function MarketplaceContent() {
             type="button"
             onClick={() => selectTab(id)}
             className={cn(
-              'border border-b-0 px-4 py-2 font-semibold',
-              tab === id
-                ? 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
-                : 'border-[var(--term-border)] bg-[var(--term-bg-panel)] text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]'
+              glass
+                ? 'rounded-full border px-4 py-1.5 text-[11px] font-semibold transition-colors'
+                : 'border border-b-0 px-4 py-2 font-semibold',
+              glass
+                ? tab === id
+                  ? 'border-[var(--glass-accent)] bg-[var(--glass-accent)] text-[var(--glass-accent-contrast)]'
+                  : 'border-transparent bg-transparent text-[var(--glass-text-muted)] hover:text-[var(--glass-text)]'
+                : tab === id
+                  ? 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                  : 'border-[var(--term-border)] bg-[var(--term-bg-panel)] text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]'
             )}
           >
-            [ {label} ]
+            {glass ? (id === 'plugins' ? 'Plugins' : 'Themes') : `[ ${label} ]`}
           </button>
         ))}
       </div>
@@ -473,9 +515,9 @@ function MarketplaceContent() {
                 <button
                   type="button"
                   onClick={() => void openExternalUrl(DISCORD_INVITE_URL)}
-                  className="border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-3 py-1.5 text-[10px] font-semibold text-[var(--term-invert-text)]"
+                  className={glass ? 'glass-pill-btn glass-pill-btn-primary px-3 py-1.5 text-[10px] font-semibold' : 'border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-3 py-1.5 text-[10px] font-semibold text-[var(--term-invert-text)]'}
                 >
-                  [ SUBMIT ON DISCORD ]
+                  {glass ? 'Submit on Discord' : '[ SUBMIT ON DISCORD ]'}
                 </button>
               </div>
             </div>
@@ -488,7 +530,7 @@ function MarketplaceContent() {
                   onClick={() => void fetchPlugins()}
                   className="border border-red-700 px-2 py-1 text-[10px] text-red-200 hover:border-red-400"
                 >
-                  [ RETRY ]
+                  {glass ? 'Retry' : '[ RETRY ]'}
                 </button>
               </div>
             )}
@@ -572,9 +614,14 @@ function MarketplaceContent() {
                     onClick={() => setTheme(preset.id)}
                     className={cn(
                       'space-y-2 border p-3 text-left transition-none',
+                      glass && 'theme-card',
                       selected
-                        ? 'border-[var(--term-border-bright)] bg-[var(--term-bg-hover)]'
-                        : 'border-[var(--term-border)] bg-[var(--term-bg-input)] hover:border-[var(--term-border-bright)]'
+                        ? glass
+                          ? 'theme-card-active'
+                          : 'border-[var(--term-border-bright)] bg-[var(--term-bg-hover)]'
+                        : glass
+                          ? 'border-[var(--glass-border)] bg-[var(--glass-row)]'
+                          : 'border-[var(--term-border)] bg-[var(--term-bg-input)] hover:border-[var(--term-border-bright)]'
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -589,7 +636,7 @@ function MarketplaceContent() {
                             : 'text-[var(--term-text-dim)]'
                         )}
                       >
-                        {selected ? '[ ACTIVE ]' : '[ APPLY ]'}
+                        {glass ? (selected ? 'Active' : 'Apply') : selected ? '[ ACTIVE ]' : '[ APPLY ]'}
                       </span>
                     </div>
                     <div className="flex gap-1">
@@ -637,9 +684,9 @@ function MarketplaceContent() {
                 onClick={() =>
                   setPlayerCustomization(customizationForTheme(theme))
                 }
-                className="border border-[var(--term-border)] px-2 py-1 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+                className={glass ? 'glass-pill px-2.5 py-1 text-[10px] text-[var(--term-text-muted)]' : 'border border-[var(--term-border)] px-2 py-1 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
               >
-                [ RESET TO THEME ]
+                {glass ? 'Reset to Theme' : '[ RESET TO THEME ]'}
               </button>
             </div>
 
@@ -751,10 +798,10 @@ function MarketplaceContent() {
                 onClick={() => setCustomCss('')}
                 className="border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-red-800 hover:text-red-300"
               >
-                [ CLEAR ]
+                {glass ? 'Clear' : '[ CLEAR ]'}
               </button>
               <span className="border border-[var(--term-border)] px-2 py-1 text-[10px] text-[var(--term-border-bright)]">
-                [ SAVES LOCALLY + PROFILE ]
+                {glass ? 'Saves locally + profile' : '[ SAVES LOCALLY + PROFILE ]'}
               </span>
               <Link
                 href="/developers#css"

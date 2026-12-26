@@ -1,4 +1,4 @@
-import { Play, Pause } from 'lucide-react';
+import { Play, Pause, ArrowLeft, ArrowRight, Trash2, ListMusic } from 'lucide-react';
 // AURORA_PATCH: PlaylistsView v5 - stable entries, ordered CSV import, drag reorder
 'use client';
 
@@ -80,6 +80,7 @@ export function PlaylistsView() {
   const queuePlaylistId = usePlayerStore((s) => s.queuePlaylistId);
   const user = useAuthStore((s) => s.user);
   const ytdlpEnabled = useSettingsStore((s) => s.plugins.ytdlp);
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
 
   const fileInput = useRef<HTMLInputElement>(null);
   const importCancelledRef = useRef(false);
@@ -462,9 +463,15 @@ export function PlaylistsView() {
                   ? 'Import an Exportify CSV into a new playlist'
                   : 'Enable the YouTube Downloader (yt-dlp) plugin to import'
               }
-              className="h-9 px-4 border border-[var(--term-border-bright)] text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] font-semibold disabled:opacity-40 transition-none"
+              className="glass-pill-btn glass-pill-btn-primary h-9 px-4 font-semibold disabled:opacity-40"
             >
-              {importBusy ? '[ Importing... ]' : '[ Import Playlist (CSV) ]'}
+              {glass
+                ? importBusy
+                  ? 'Importing...'
+                  : 'Import Playlist (CSV)'
+                : importBusy
+                  ? '[ Importing... ]'
+                  : '[ Import Playlist (CSV) ]'}
             </button>
             <input
               ref={fileInput}
@@ -506,7 +513,7 @@ export function PlaylistsView() {
                 }}
                 className="shrink-0 border border-[var(--term-border)] px-2 py-0.5 text-[10px] text-[var(--term-text-muted)] hover:border-red-800 hover:text-red-300"
               >
-                [ Cancel ]
+                {glass ? 'Cancel' : '[ Cancel ]'}
               </button>
             </div>
           </div>
@@ -554,7 +561,7 @@ export function PlaylistsView() {
                 onClick={() => setImportSummary(null)}
                 className="border border-[var(--term-border)] px-2 py-0.5 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
               >
-                [ Dismiss ]
+                {glass ? 'Dismiss' : '[ Dismiss ]'}
               </button>
             </div>
             {importSummary.successes.length > 0 && (
@@ -633,20 +640,22 @@ export function PlaylistsView() {
         <div className="space-y-4">
           {/* Create new playlist box */}
           <div className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-3 flex flex-wrap items-center gap-2">
-            <span className="text-[var(--term-border-bright)] font-bold">&gt;</span>
+            {!glass && <span className="text-[var(--term-border-bright)] font-bold">&gt;</span>}
             <input
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
               placeholder="New playlist name..."
-              className="flex-1 min-w-[200px] h-9 px-3 bg-[var(--term-bg-input)] border border-[var(--term-border)] text-xs text-[var(--term-text-bright)] placeholder:text-[var(--term-text-muted)] focus:outline-none focus:border-[var(--term-border-bright)] rounded-none"
+              className="flex-1 min-w-[200px] h-10 px-4 bg-[var(--term-bg-input)] border border-[var(--term-border)] text-xs text-[var(--term-text-bright)] placeholder:text-[var(--term-text-muted)] focus:outline-none focus:border-[var(--term-border-bright)] rounded-full"
             />
             <button
               onClick={handleCreate}
               disabled={!newName.trim()}
-              className="h-9 px-4 border border-[var(--term-border-bright)] text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] font-semibold disabled:opacity-40 transition-none"
+              className={glass
+                ? 'glass-pill-btn glass-pill-btn-primary h-10 px-4 font-semibold disabled:opacity-40'
+                : 'h-9 px-4 border border-[var(--term-border-bright)] text-[var(--term-text-bright)] hover:bg-[var(--term-invert-bg)] hover:text-[var(--term-invert-text)] font-semibold disabled:opacity-40 transition-none'}
             >
-              [ + Create Playlist ]
+              {glass ? 'Create Playlist' : '[ + Create Playlist ]'}
             </button>
             <button
               type="button"
@@ -657,9 +666,17 @@ export function PlaylistsView() {
                   ? 'Write all playlists to a CSV file in the Aurora data directory'
                   : 'Sign in to export playlists'
               }
-              className="h-9 px-4 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] font-semibold disabled:opacity-40 transition-none"
+              className={glass
+                ? 'glass-pill-btn h-10 px-4 font-semibold disabled:opacity-40'
+                : 'h-9 px-4 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] font-semibold disabled:opacity-40 transition-none'}
             >
-              {exportBusy ? '[ Exporting... ]' : '[ Export CSV ]'}
+              {glass
+                ? exportBusy
+                  ? 'Exporting...'
+                  : 'Export CSV'
+                : exportBusy
+                  ? '[ Exporting... ]'
+                  : '[ Export CSV ]'}
             </button>
           </div>
 
@@ -690,28 +707,46 @@ export function PlaylistsView() {
                     setDragEntryId(null);
                   }}
                   className={cn(
-                    'border bg-[var(--term-bg-panel)] p-3.5 cursor-pointer hover:bg-[var(--term-bg-hover)] transition-none select-none flex flex-col justify-between',
-                    queuePlaylistId === p.id
-                      ? 'border-[var(--term-border-bright)]'
-                      : 'border-[var(--term-border)] hover:border-[var(--term-border-bright)]'
+                    glass
+                      ? 'glass-card p-4 cursor-pointer select-none flex flex-col justify-between gap-3'
+                      : 'border bg-[var(--term-bg-panel)] p-3.5 cursor-pointer hover:bg-[var(--term-bg-hover)] transition-none select-none flex flex-col justify-between',
+                    !glass &&
+                      (queuePlaylistId === p.id
+                        ? 'border-[var(--term-border-bright)]'
+                        : 'border-[var(--term-border)] hover:border-[var(--term-border-bright)]')
                   )}
                 >
-                  <div>
-                    <div className="flex items-center justify-between text-[11px] text-[var(--term-text-dim)] border-b border-[var(--term-border)] pb-1.5 mb-2">
-                      <span>
-                        Playlist {String(idx + 1).padStart(2, '0')}
-                        {queuePlaylistId === p.id ? ' · ACTIVE' : ''}
+                  <div className="flex items-start gap-3">
+                    {glass && (
+                      <span className="glass-icon-badge grid h-11 w-11 shrink-0 place-items-center rounded-2xl">
+                        <ListMusic className="h-5 w-5" strokeWidth={1.7} />
                       </span>
-                      <span>{p.trackIds.length} {p.trackIds.length === 1 ? 'track' : 'tracks'}</span>
-                    </div>
-                    <div className="text-sm font-semibold text-[var(--term-text-bright)] truncate">
-                      {p.name}
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--term-text-dim)] border-b border-[var(--term-border)] pb-1.5 mb-2">
+                        <span>
+                          {glass ? `Playlist ${idx + 1}` : `Playlist ${String(idx + 1).padStart(2, '0')}`}
+                          {!glass && queuePlaylistId === p.id ? ' · ACTIVE' : ''}
+                        </span>
+                        <span className={glass ? 'glass-pill px-2 py-0.5 text-[10px]' : ''}>
+                          {p.trackIds.length} {p.trackIds.length === 1 ? 'track' : 'tracks'}
+                        </span>
+                      </div>
+                      <div className="text-sm font-semibold text-[var(--term-text-bright)] truncate">
+                        {p.name}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between mt-4 pt-2 border-t border-[var(--term-border)]">
-                    <span className="text-[11px] text-[var(--term-border-bright)]">
-                      Open &gt;&gt;
+                  <div className="flex items-center justify-between mt-1 pt-2 border-t border-[var(--term-border)]">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--term-border-bright)]">
+                      {glass ? (
+                        <>
+                          Open <ArrowRight className="h-3.5 w-3.5" />
+                        </>
+                      ) : (
+                        <>Open &gt;&gt;</>
+                      )}
                     </span>
                     <button
                       onClick={(e) => {
@@ -720,9 +755,12 @@ export function PlaylistsView() {
                           deletePlaylist(p.id);
                         }
                       }}
-                      className="text-[11px] text-red-400 hover:text-red-300 border border-transparent hover:border-red-800 px-1"
+                      aria-label={`Delete playlist ${p.name}`}
+                      className={glass
+                        ? 'glass-row-play text-red-300 hover:!border-red-400 hover:!bg-red-500/20 hover:!text-red-200'
+                        : 'text-[11px] text-red-400 hover:text-red-300 border border-transparent hover:border-red-800 px-1'}
                     >
-                      Delete
+                      {glass ? <Trash2 className="h-3.5 w-3.5" /> : 'Delete'}
                     </button>
                   </div>
                 </div>
@@ -742,7 +780,13 @@ export function PlaylistsView() {
               }}
               className="px-2.5 py-1 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
             >
-              &lt;&lt; Back to playlists
+              {glass ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <ArrowLeft className="h-3.5 w-3.5" /> Back to playlists
+                </span>
+              ) : (
+                <>&lt;&lt; Back to playlists</>
+              )}
             </button>
           </div>
 
@@ -802,9 +846,9 @@ export function PlaylistsView() {
                       setRenameValue(active.name);
                       setRenaming(true);
                     }}
-                    className="border border-[var(--term-border)] px-1.5 py-0.5 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+                    className="glass-pill px-3 py-1 text-[11px] text-[var(--term-text-muted)]"
                   >
-                    [ Rename ]
+                    {glass ? 'Rename' : '[ Rename ]'}
                   </button>
                   {isActiveQueue && (
                     <span className="border border-[var(--term-border-bright)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--term-border-bright)]">
@@ -823,18 +867,24 @@ export function PlaylistsView() {
                 {playableTracks.length > 0 && (
                   <button
                     onClick={() => playPlaylist(active.id)}
-                    className="px-3.5 py-1.5 border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)] font-semibold text-xs"
+                    className={glass ? 'glass-pill-btn glass-pill-btn-primary px-4 py-1.5 font-semibold' : 'px-3.5 py-1.5 border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)] font-semibold text-xs'}
                   >
-                    [ Play All ]
+                    {glass ? 'Play All' : '[ Play All ]'}
                   </button>
                 )}
                 <button
                   onClick={syncPlaylistToDevice}
                   disabled={offlineBusy}
                   title="Re-fetch missing audio and cache this playlist for offline playback on this device"
-                  className="px-3.5 py-1.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] font-semibold text-xs disabled:opacity-40"
+                  className={glass ? 'glass-pill-btn px-4 py-1.5 font-semibold disabled:opacity-40' : 'px-3.5 py-1.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] font-semibold text-xs disabled:opacity-40'}
                 >
-                  {offlineBusy ? '[ Syncing... ]' : '[ Sync to Device ]'}
+                  {glass
+                    ? offlineBusy
+                      ? 'Syncing...'
+                      : 'Sync to Device'
+                    : offlineBusy
+                      ? '[ Syncing... ]'
+                      : '[ Sync to Device ]'}
                 </button>
               </div>
             )}
@@ -859,7 +909,7 @@ export function PlaylistsView() {
                 Playlist is empty.
               </p>
               <p className="text-[var(--term-text-muted)]">
-                Add tracks using the [+PL] button in the library.
+                Add tracks using the {glass ? 'plus' : '[+PL]'} button in the library.
               </p>
             </div>
           ) : (
@@ -923,7 +973,7 @@ export function PlaylistsView() {
                   >
                     {draggable && (
                       <span
-                        className="text-[var(--term-text-dim)] cursor-grab active:cursor-grabbing shrink-0"
+                        className="text-[var(--term-text-muted)] cursor-grab active:cursor-grabbing shrink-0 px-0.5"
                         title="Drag to reorder"
                         aria-hidden="true"
                         onClick={(e) => e.stopPropagation()}
@@ -977,7 +1027,10 @@ export function PlaylistsView() {
                         }
                         disabled={i === 0}
                         title="Move up"
-                        className="px-1.5 py-0.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-[11px] disabled:opacity-30"
+                        className={glass
+                          ? 'glass-icon-btn !h-8 !w-8 !text-[13px] disabled:opacity-30'
+                          : 'px-1.5 py-0.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-[11px] disabled:opacity-30'}
+                        aria-label="Move up"
                       >
                         ↑
                       </button>
@@ -988,7 +1041,10 @@ export function PlaylistsView() {
                         }
                         disabled={i === activeEntries.length - 1}
                         title="Move down"
-                        className="px-1.5 py-0.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-[11px] disabled:opacity-30"
+                        className={glass
+                          ? 'glass-icon-btn !h-8 !w-8 !text-[13px] disabled:opacity-30'
+                          : 'px-1.5 py-0.5 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-[11px] disabled:opacity-30'}
+                        aria-label="Move down"
                       >
                         ↓
                       </button>
@@ -996,10 +1052,13 @@ export function PlaylistsView() {
                         onClick={() =>
                           removePlaylistEntry(active.id, entry.entryId)
                         }
-                        className="px-2 py-0.5 border border-red-900 text-red-400 hover:bg-red-600 hover:text-black text-xs"
+                        className={glass
+                          ? 'glass-icon-btn !h-8 !w-8 text-red-300 hover:!bg-red-500/20 hover:!text-red-200'
+                          : 'px-2 py-0.5 border border-red-900 text-red-400 hover:bg-red-600 hover:text-black text-xs'}
                         title="Remove from playlist"
+                        aria-label="Remove from playlist"
                       >
-                        Remove
+                        {glass ? <Trash2 className="h-3.5 w-3.5" /> : 'Remove'}
                       </button>
                     </div>
                   </div>
@@ -1020,7 +1079,7 @@ export function PlaylistsView() {
                     }
                     className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-bright)] hover:border-[var(--term-border-bright)]"
                   >
-                    [ Show More ]
+                    {glass ? 'Show More' : '[ Show More ]'}
                   </button>
                 </div>
               )}

@@ -2,6 +2,7 @@
 'use client';
 
 import { useState } from 'react';
+import { Search, Globe } from 'lucide-react';
 import { SearchBar } from '@/components/SearchBar';
 import { TrackList } from '@/components/TrackList';
 import { useSettingsStore } from '@/store/useSettingsStore';
@@ -14,6 +15,7 @@ export default function SearchPage() {
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const ytdlpEnabled = useSettingsStore((s) => s.plugins.ytdlp);
   const setPlugin = useSettingsStore((s) => s.setPlugin);
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
 
   const switchMode = (next: SearchMode) => {
     setMode(next);
@@ -35,24 +37,45 @@ export default function SearchPage() {
           <button
             type="button"
             onClick={() => switchMode('music')}
-            className={`border px-3 py-1 font-semibold ${
+            className={`${glass ? 'rounded-full px-3.5 py-1.5 text-[11px]' : 'border px-3 py-1'} font-semibold transition-colors ${
               mode === 'music'
-                ? 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
-                : 'border-[var(--term-border)] text-[var(--term-text-muted)]'
+                ? glass
+                  ? 'bg-[var(--glass-accent)] text-[var(--glass-accent-contrast)]'
+                  : 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                : glass
+                  ? 'border border-[var(--glass-border)] bg-[var(--glass-row)] text-[var(--glass-text-muted)]'
+                  : 'border-[var(--term-border)] text-[var(--term-text-muted)]'
             }`}
           >
-            [ MUSIC SEARCH ]
+            {glass ? (
+              <span className="inline-flex items-center gap-1.5">
+                <Search className="h-3.5 w-3.5" /> Music Search
+              </span>
+            ) : (
+              '[ MUSIC SEARCH ]'
+            )}
           </button>
           <button
             type="button"
             onClick={() => switchMode('external')}
-            className={`border px-3 py-1 font-semibold ${
+            className={`${glass ? 'rounded-full px-3.5 py-1.5 text-[11px]' : 'border px-3 py-1'} font-semibold transition-colors ${
               mode === 'external'
-                ? 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
-                : 'border-[var(--term-border)] text-[var(--term-text-muted)]'
+                ? glass
+                  ? 'bg-[var(--glass-accent)] text-[var(--glass-accent-contrast)]'
+                  : 'border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] text-[var(--term-invert-text)]'
+                : glass
+                  ? 'border border-[var(--glass-border)] bg-[var(--glass-row)] text-[var(--glass-text-muted)]'
+                  : 'border-[var(--term-border)] text-[var(--term-text-muted)]'
             }`}
           >
-            [ EXTERNAL · yt-dlp ]{ytdlpEnabled ? '' : ' (OFF)'}
+            {glass ? (
+              <span className="inline-flex items-center gap-1.5">
+                <Globe className="h-3.5 w-3.5" /> External · yt-dlp
+                {ytdlpEnabled ? '' : ' (Off)'}
+              </span>
+            ) : (
+              <>[ EXTERNAL · yt-dlp ]{ytdlpEnabled ? '' : ' (OFF)'}</>
+            )}
           </button>
         </div>
       </div>
@@ -71,9 +94,9 @@ export default function SearchPage() {
           <button
             type="button"
             onClick={() => setPlugin('ytdlp', true)}
-            className="mt-3 border border-amber-700 px-3 py-1 font-semibold text-amber-200 hover:border-amber-400"
+            className="mt-3 rounded-full border border-amber-700 px-3 py-1.5 font-semibold text-amber-200 hover:border-amber-400"
           >
-            [ Enable YouTube Downloader Plugin ]
+            {glass ? 'Enable YouTube Downloader' : '[ Enable YouTube Downloader Plugin ]'}
           </button>
         </div>
       ) : (
