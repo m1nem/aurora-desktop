@@ -30,6 +30,7 @@ const mobileNav = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const titleBarMode = useSettingsStore((state) => state.titleBarMode);
+  const uiMode = useSettingsStore((state) => state.uiMode);
   const onboardingOpen = useSettingsStore((state) => state.onboardingOpen);
   const setTitleBarMode = useSettingsStore((state) => state.setTitleBarMode);
   const showToast = useToastStore((state) => state.showToast);
@@ -62,15 +63,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [setTitleBarMode, showToast, titleBarMode]);
 
   return (
-    <div className="app-root flex flex-col min-h-dvh bg-[var(--term-bg)] text-[var(--term-text)] font-mono selection:bg-[var(--term-selection-bg)] selection:text-[var(--term-selection-text)]">
+    <div
+      className={cn(
+        'app-root flex flex-col bg-[var(--term-bg)] text-[var(--term-text)] font-mono selection:bg-[var(--term-selection-bg)] selection:text-[var(--term-selection-text)]',
+        uiMode === 'glass' ? 'h-dvh overflow-hidden' : 'min-h-dvh'
+      )}
+    >
       {titleBarMode === 'custom' && appliedTitleBarMode === 'custom' && (
         <TitleBar />
       )}
 
-      <div className="flex flex-1 min-w-0">
+      <div className={cn('flex flex-1 min-w-0', uiMode === 'glass' && 'min-h-0')}>
         <Sidebar />
 
-        <div className="flex-1 flex flex-col min-w-0">
+        <div
+          className={cn(
+            'flex-1 flex flex-col min-w-0',
+            uiMode === 'glass' && 'min-h-0'
+          )}
+        >
           {/* Mobile Nav Bar */}
           <nav className="md:hidden border-b border-[var(--term-border)] bg-[var(--term-bg-input)] px-2 py-1.5 flex items-center gap-1 overflow-x-auto text-xs">
             {mobileNav.map(({ href, label }) => {
@@ -94,13 +105,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </nav>
 
           {/* Main Workspace */}
-          <main className="app-main flex-1 min-w-0 max-w-full overflow-x-hidden">
+          <main
+            className={cn(
+              'app-main flex-1 min-w-0 max-w-full overflow-x-hidden',
+              uiMode === 'glass' && 'min-h-0 overflow-y-auto'
+            )}
+          >
             {children}
           </main>
+
+          {uiMode === 'glass' && <Player />}
         </div>
       </div>
 
-      <Player />
+      {uiMode !== 'glass' && <Player />}
       <DownloadQueueBar />
       <ThemeInjector />
       <PluginRuntime />

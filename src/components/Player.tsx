@@ -21,6 +21,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { Slider } from './ui/Slider';
+import { TrackArt } from './TrackArt';
 import { VolumeSlider } from './ui/VolumeSlider';
 import { formatTime, cn } from '@/lib/utils';
 import {
@@ -938,19 +939,14 @@ export function Player() {
           <div className="player-dock-inner mx-auto grid w-full max-w-[1700px] grid-cols-1 items-center gap-3 px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)]">
             <div className="flex min-w-0 items-center gap-3">
               <div className="glass-cover h-11 w-11 shrink-0 overflow-hidden">
-                {currentTrack?.thumbnail ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={thumbnailUrl(currentTrack.thumbnail, 128)}
-                    alt=""
-                    decoding="async"
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="grid h-full w-full place-items-center text-[var(--glass-text-muted)] text-sm">
-                    ♪
-                  </div>
-                )}
+                <TrackArt
+                  src={
+                    currentTrack?.thumbnail
+                      ? thumbnailUrl(currentTrack.thumbnail, 128)
+                      : ''
+                  }
+                  className="h-full w-full object-cover"
+                />
               </div>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] font-medium text-[var(--glass-text)]">
@@ -1088,19 +1084,14 @@ export function Player() {
           {/* Now Playing Info */}
           <div className="flex min-w-0 items-center gap-3">
             <div className="h-9 w-9 shrink-0 border border-[var(--term-border)] bg-[var(--term-bg-input)] overflow-hidden">
-              {currentTrack?.thumbnail ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={thumbnailUrl(currentTrack.thumbnail, 128)}
-                  alt=""
-                  decoding="async"
-                  className="h-full w-full object-cover grayscale"
-                />
-              ) : (
-                <div className="h-full w-full grid place-items-center text-[var(--term-text-muted)] font-bold text-xs">
-                  ♪
-                </div>
-              )}
+              <TrackArt
+                src={
+                  currentTrack?.thumbnail
+                    ? thumbnailUrl(currentTrack.thumbnail, 128)
+                    : ''
+                }
+                className="h-full w-full object-cover grayscale"
+              />
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-[var(--term-text-bright)] truncate">

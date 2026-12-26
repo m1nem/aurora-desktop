@@ -8,6 +8,7 @@ import { useDownloadQueueStore } from '@/store/useDownloadQueueStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { AddToPlaylistMenu } from './AddToPlaylistMenu';
+import { TrackArt } from './TrackArt';
 // AURORA_FIX_TRACKLIST_DUR_V1
 import { isUsableDuration } from '@/lib/audioDuration';
 import { thumbnailUrl } from '@/lib/media';
@@ -210,20 +211,10 @@ export function TrackList({
 
               {/* Thumbnail */}
               <div className="relative h-9 w-9 shrink-0 border border-[var(--term-border)] bg-[var(--term-bg-input)] overflow-hidden">
-                {thumbnail ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={thumbnailUrl(thumbnail, 128)}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    className="h-full w-full object-cover grayscale"
-                  />
-                ) : (
-                  <div className="h-full w-full grid place-items-center text-[var(--term-text-dim)] font-bold text-xs">
-                    ♪
-                  </div>
-                )}
+                <TrackArt
+                  src={thumbnail ? thumbnailUrl(thumbnail, 128) : ''}
+                  className="h-full w-full object-cover grayscale"
+                />
               </div>
 
               {/* Title & Artist */}

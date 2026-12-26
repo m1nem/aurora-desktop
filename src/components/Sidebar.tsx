@@ -35,7 +35,7 @@ export function Sidebar() {
 
   if (uiMode === 'glass') {
     return (
-      <aside className="app-sidebar glass-sidebar hidden md:flex flex-col w-56 shrink-0 select-none sticky top-0 h-[calc(100dvh-1.5rem)] my-3 ml-3 overflow-y-auto p-3 text-xs justify-between">
+      <aside className="app-sidebar glass-sidebar hidden md:flex flex-col w-56 shrink-0 select-none self-stretch my-3 ml-3 overflow-y-auto p-3 text-xs justify-between">
         <div>
           <div className="flex items-center gap-2 px-2 pb-4 pt-1">
             <span className="glass-brand-mark grid h-9 w-9 place-items-center rounded-2xl">
@@ -82,7 +82,7 @@ export function Sidebar() {
                 style={{ backgroundColor: accentColor }}
               />
             </div>
-            <div className="mt-2.5 flex items-center justify-between gap-2">
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
               <Link
                 href="/marketplace?tab=themes"
                 className="glass-pill inline-flex items-center gap-1 text-[11px] font-medium"
@@ -92,7 +92,7 @@ export function Sidebar() {
               </Link>
               <Link
                 href="/developers"
-                className="text-[10px] text-[var(--glass-text-muted)] hover:text-[var(--glass-text)]"
+                className="shrink-0 text-[10px] text-[var(--glass-text-muted)] hover:text-[var(--glass-text)]"
               >
                 Dev Docs
               </Link>

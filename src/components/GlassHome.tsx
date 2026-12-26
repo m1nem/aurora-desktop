@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { AddToPlaylistMenu } from './AddToPlaylistMenu';
+import { TrackArt } from './TrackArt';
 import { isUsableDuration } from '@/lib/audioDuration';
 import { thumbnailUrl } from '@/lib/media';
 import { formatTime, cn } from '@/lib/utils';
@@ -186,20 +187,10 @@ export function GlassHome() {
                 </div>
 
                 <div className="glass-cover h-10 w-10 shrink-0 overflow-hidden">
-                  {track.thumbnail ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={thumbnailUrl(track.thumbnail, 128)}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="grid h-full w-full place-items-center text-xs text-[var(--glass-text-muted)]">
-                      ♪
-                    </div>
-                  )}
+                  <TrackArt
+                    src={track.thumbnail ? thumbnailUrl(track.thumbnail, 128) : ''}
+                    className="h-full w-full object-cover"
+                  />
                 </div>
 
                 <div className="min-w-0 flex-1">
