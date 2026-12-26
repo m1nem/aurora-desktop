@@ -5,6 +5,7 @@ import { useDownloadQueueStore } from '@/store/useDownloadQueueStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useToastStore } from '@/store/useToastStore';
 import { thumbnailUrl } from '@/lib/media';
+import { TrackArt } from './TrackArt';
 
 export function DownloadQueueBar() {
   const selectedItems = useDownloadQueueStore((state) => state.selectedItems);
@@ -18,6 +19,7 @@ export function DownloadQueueBar() {
   const cancelQueue = useDownloadQueueStore((state) => state.cancelQueue);
   const runQueue = useDownloadQueueStore((state) => state.runQueue);
   const ytdlpEnabled = useSettingsStore((state) => state.plugins.ytdlp);
+  const glass = useSettingsStore((state) => state.uiMode) === 'glass';
   const showToast = useToastStore((state) => state.showToast);
   const [expanded, setExpanded] = useState(false);
   const [playerHeight, setPlayerHeight] = useState(88);
@@ -71,7 +73,7 @@ export function DownloadQueueBar() {
   return (
     <section
       aria-label="Download selection"
-      className="fixed left-2 right-2 z-40 mx-auto max-w-4xl border border-[var(--term-border-bright)] bg-[var(--term-bg-panel)] font-mono text-xs shadow-lg"
+      className={`${glass ? 'glass-panel !rounded-2xl !border-[var(--glass-border-strong)] !bg-[var(--glass-surface-strong)]' : 'border border-[var(--term-border-bright)] bg-[var(--term-bg-panel)]'} fixed left-2 right-2 z-40 mx-auto max-w-4xl font-mono text-xs shadow-lg`}
       style={{ bottom: `${playerHeight + 8}px` }}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
@@ -108,7 +110,7 @@ export function DownloadQueueBar() {
             aria-expanded={expanded}
             className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:text-[var(--term-text-bright)]"
           >
-            {expanded ? '[ Hide List ]' : '[ Review ]'}
+            {glass ? (expanded ? 'Hide List' : 'Review') : expanded ? '[ Hide List ]' : '[ Review ]'}
           </button>
           {isQueueRunning ? (
             <button
@@ -116,7 +118,7 @@ export function DownloadQueueBar() {
               onClick={cancelQueue}
               className="border border-amber-700 px-2 py-1 text-amber-300 hover:bg-amber-950/40"
             >
-              [ Cancel Pending ]
+              {glass ? 'Cancel Pending' : '[ Cancel Pending ]'}
             </button>
           ) : (
             <button
@@ -139,7 +141,7 @@ export function DownloadQueueBar() {
               }
               className="border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-2.5 py-1 font-semibold text-[var(--term-invert-text)] hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              [ {primaryLabel} ]
+              {glass ? primaryLabel : `[ ${primaryLabel} ]`}
             </button>
           )}
           <button
@@ -148,7 +150,7 @@ export function DownloadQueueBar() {
             onClick={clearSelection}
             className="border border-red-900 px-2 py-1 text-red-300 hover:bg-red-950/40 disabled:opacity-40"
           >
-            [ Clear All ]
+            {glass ? 'Clear All' : '[ Clear All ]'}
           </button>
         </div>
       </div>
@@ -171,17 +173,11 @@ export function DownloadQueueBar() {
                 <span className="w-5 shrink-0 text-right tabular-nums text-[var(--term-text-dim)]">
                   {index + 1}.
                 </span>
-                <div className="h-8 w-12 shrink-0 overflow-hidden border border-[var(--term-border)] bg-[var(--term-bg-input)]">
-                  {item.thumbnail && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={thumbnailUrl(item.thumbnail, 128)}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-cover"
-                    />
-                  )}
+                <div className="h-8 w-12 shrink-0 overflow-hidden rounded-lg border border-[var(--term-border)] bg-[var(--term-bg-input)]">
+                  <TrackArt
+                    src={item.thumbnail ? thumbnailUrl(item.thumbnail, 128) : ''}
+                    className="h-full w-full object-cover"
+                  />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[var(--term-text-bright)]">
@@ -199,7 +195,7 @@ export function DownloadQueueBar() {
                   aria-label={`Remove ${item.title} from download selection`}
                   className="shrink-0 border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-red-700 hover:text-red-300 disabled:opacity-40"
                 >
-                  [ Remove ]
+                  {glass ? 'Remove' : '[ Remove ]'}
                 </button>
               </li>
             );

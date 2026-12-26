@@ -8,6 +8,7 @@ import {
   EQUALIZER_PRESETS,
 } from '@/lib/equalizer';
 import { useSettingsStore } from '@/store/useSettingsStore';
+import { X, RotateCcw } from 'lucide-react';
 
 export function EqualizerSettingsModal({ onClose }: { onClose: () => void }) {
   const enabled = useSettingsStore((state) => state.equalizerEnabled);
@@ -17,6 +18,7 @@ export function EqualizerSettingsModal({ onClose }: { onClose: () => void }) {
   const setGain = useSettingsStore((state) => state.setEqualizerGain);
   const setPreset = useSettingsStore((state) => state.setEqualizerPreset);
   const reset = useSettingsStore((state) => state.resetEqualizer);
+  const glass = useSettingsStore((state) => state.uiMode) === 'glass';
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -28,7 +30,7 @@ export function EqualizerSettingsModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-black/70 p-3 sm:p-6"
+      className={`${glass ? 'glass-modal-backdrop' : ''} fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto p-3 sm:p-6 ${glass ? '' : 'bg-black/70'}`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -37,16 +39,16 @@ export function EqualizerSettingsModal({ onClose }: { onClose: () => void }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="equalizer-settings-title"
-        className="mt-8 w-full max-w-3xl border border-[var(--term-border-bright)] bg-[var(--term-bg-panel)] font-mono text-xs"
+        className={`${glass ? 'glass-modal-panel mt-4 flex max-h-[calc(100vh-48px)] w-full max-w-3xl flex-col overflow-hidden' : 'mt-8 w-full max-w-3xl border border-[var(--term-border-bright)] bg-[var(--term-bg-panel)]'} font-mono text-xs`}
       >
-        <header className="flex items-start justify-between gap-3 border-b border-[var(--term-border)] p-4">
+        <header className={`glass-modal-header flex shrink-0 items-start justify-between gap-3 border-b border-[var(--term-border)] p-4 sm:px-6`}>
           <div>
-            <div className="text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-dim)]">
-              AuroraMP / Marketplace / Plugins / Equalizer
+            <div className={glass ? 'text-[11px] text-[var(--glass-text-muted)]' : 'text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-dim)]'}>
+              {glass ? 'Marketplace · Equalizer' : 'AuroraMP / Marketplace / Plugins / Equalizer'}
             </div>
             <h2
               id="equalizer-settings-title"
-              className="mt-1 text-sm font-semibold text-[var(--term-text-bright)]"
+              className={`mt-0.5 ${glass ? 'glass-modal-title text-base font-semibold text-[var(--glass-text)]' : 'mt-1 text-sm font-semibold text-[var(--term-text-bright)]'}`}
             >
               Equalizer Settings
             </h2>
@@ -55,24 +57,40 @@ export function EqualizerSettingsModal({ onClose }: { onClose: () => void }) {
             type="button"
             onClick={onClose}
             aria-label="Close equalizer settings"
-            className="border border-[var(--term-border)] px-2 py-1 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+            className={glass ? 'glass-modal-close' : 'border border-[var(--term-border)] px-2 py-1 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
           >
-            [ CLOSE ]
+            {glass ? <X className="h-4 w-4" /> : '[ CLOSE ]'}
           </button>
         </header>
 
-        <div className="space-y-4 p-4">
+        <div className={`glass-modal-body min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:px-6 sm:py-5`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="flex items-center gap-2 text-[11px] text-[var(--term-text-bright)]">
-              <input
-                type="checkbox"
-                checked={enabled}
-                onChange={(event) => setEnabled(event.currentTarget.checked)}
-                className="accent-[var(--term-border-bright)]"
-              />
-              Enable real-time equalizer
-            </label>
-            <span className="text-[10px] text-[var(--term-text-dim)]">
+            {glass ? (
+              <div className="flex items-center gap-2 text-[12px] text-[var(--glass-text)]">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label="Enable real-time equalizer"
+                  onClick={() => setEnabled(!enabled)}
+                  className={`ui-toggle ${enabled ? 'ui-toggle-on' : ''}`}
+                >
+                  <span className="ui-toggle-thumb" />
+                </button>
+                Enable real-time equalizer
+              </div>
+            ) : (
+              <label className="flex items-center gap-2 text-[11px] text-[var(--term-text-bright)]">
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(event) => setEnabled(event.currentTarget.checked)}
+                  className="accent-[var(--term-border-bright)]"
+                />
+                Enable real-time equalizer
+              </label>
+            )}
+            <span className={glass ? 'glass-pill text-[11px] text-[var(--glass-text-muted)]' : 'text-[10px] text-[var(--term-text-dim)]'}>
               {enabled ? 'DSP enabled' : 'Bypassed'} · Active profile:{' '}
               {preset === 'custom'
                 ? 'Custom'
@@ -93,7 +111,7 @@ export function EqualizerSettingsModal({ onClose }: { onClose: () => void }) {
                   );
                   if (selected) setPreset(selected.id);
                 }}
-                className="h-9 w-full border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)]"
+                className={`h-9 w-full border border-[var(--term-border)] bg-[var(--term-bg-input)] px-3 text-xs text-[var(--term-text-bright)] ${glass ? 'glass-select h-10 rounded-full px-4 text-[13px]' : ''}`}
                 aria-label="Equalizer preset"
               >
                 {EQUALIZER_PRESETS.map((item) => (
@@ -111,9 +129,15 @@ export function EqualizerSettingsModal({ onClose }: { onClose: () => void }) {
             <button
               type="button"
               onClick={reset}
-              className="h-9 border border-[var(--term-border)] px-3 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+              className={glass ? 'glass-pill-btn h-10' : 'h-9 border border-[var(--term-border)] px-3 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
             >
-              [ RESET TO FLAT ]
+              {glass ? (
+                <>
+                  <RotateCcw className="h-3.5 w-3.5" /> Reset to Flat
+                </>
+              ) : (
+                '[ RESET TO FLAT ]'
+              )}
             </button>
           </div>
 
@@ -143,7 +167,7 @@ export function EqualizerSettingsModal({ onClose }: { onClose: () => void }) {
                       setGain(index, Number(event.currentTarget.value))
                     }
                     aria-label={`${band.label} gain`}
-                    className="w-full accent-[var(--term-border-bright)]"
+                    className={`w-full ${glass ? 'glass-range' : 'accent-[var(--term-border-bright)]'}`}
                   />
                   <output className="text-right tabular-nums text-[var(--term-text-bright)]">
                     {gain > 0 ? '+' : ''}

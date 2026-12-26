@@ -1425,3 +1425,70 @@ body {
   border-color: var(--glass-accent);
   transform: translateY(-1px);
 }
+
+
+/* Remaining Liquid Glass controls: toasts, ranges, file inputs */
+[data-ui-mode='glass'] .glass-toast {
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 14px 36px var(--glass-shadow);
+  color: var(--glass-text);
+  font-family: var(--font-sans);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+[data-ui-mode='glass'][data-glass-effects='off'] .glass-toast {
+  backdrop-filter: none !important;
+  background: var(--glass-surface-solid);
+}
+[data-ui-mode='glass'] input[type='range'],
+[data-ui-mode='glass'] .glass-range {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--glass-input);
+  border: 1px solid var(--glass-border);
+  accent-color: var(--glass-accent);
+}
+[data-ui-mode='glass'] input[type='range']::-webkit-slider-thumb,
+[data-ui-mode='glass'] .glass-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--glass-accent);
+  border: 2px solid var(--glass-surface-solid);
+  box-shadow: 0 0 10px var(--glass-accent-glow);
+  cursor: pointer;
+}
+[data-ui-mode='glass'] input[type='range']::-moz-range-thumb,
+[data-ui-mode='glass'] .glass-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--glass-accent);
+  border: 2px solid var(--glass-surface-solid);
+  box-shadow: 0 0 10px var(--glass-accent-glow);
+  cursor: pointer;
+}
+[data-ui-mode='glass'] input[type='file']::file-selector-button {
+  border-radius: 999px;
+  border: 1px solid var(--glass-border-strong);
+  background: var(--glass-row);
+  color: var(--glass-text);
+  padding: 0.25rem 0.65rem;
+  margin-right: 0.6rem;
+  font-family: inherit;
+}
+[data-ui-mode='glass'] input[type='color'] {
+  border-radius: 10px;
+  overflow: hidden;
+}
+[data-ui-mode='glass'] pre,
+[data-ui-mode='glass'] code {
+  border-radius: 10px;
+}

@@ -8,6 +8,8 @@ import type { CommunityPlugin } from '@/types';
 import { useAuthStore } from '@/store/useAuthStore';
 import { usePluginStore } from '@/store/usePluginStore';
 import { useToastStore } from '@/store/useToastStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
+import { X } from 'lucide-react';
 
 export const MAX_PLUGIN_UPLOAD_BYTES = 500 * 1024;
 
@@ -28,6 +30,7 @@ export function UploadPluginModal({ onClose }: { onClose: () => void }) {
   const user = useAuthStore((state) => state.user);
   const addPlugin = usePluginStore((state) => state.addPlugin);
   const showToast = useToastStore((state) => state.showToast);
+  const glass = useSettingsStore((state) => state.uiMode) === 'glass';
 
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState('');
@@ -123,7 +126,7 @@ export function UploadPluginModal({ onClose }: { onClose: () => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-black/70 p-3 sm:p-6"
+      className={`${glass ? 'glass-modal-backdrop' : 'bg-black/70'} fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto p-3 sm:p-6`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
@@ -132,16 +135,16 @@ export function UploadPluginModal({ onClose }: { onClose: () => void }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="upload-plugin-title"
-        className="mt-8 w-full max-w-2xl border border-[var(--term-border-bright)] bg-[var(--term-bg-panel)] font-mono text-xs"
+        className={`${glass ? 'glass-modal-panel mt-4 flex max-h-[calc(100vh-48px)] w-full max-w-2xl flex-col overflow-hidden' : 'mt-8 w-full max-w-2xl border border-[var(--term-border-bright)] bg-[var(--term-bg-panel)]'} font-mono text-xs`}
       >
-        <header className="flex items-start justify-between gap-3 border-b border-[var(--term-border)] p-4">
+        <header className="glass-modal-header flex shrink-0 items-start justify-between gap-3 border-b border-[var(--term-border)] p-4 sm:px-6">
           <div>
-            <div className="text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-dim)]">
-              AuroraMP / Marketplace / Plugins
+            <div className={glass ? 'text-[11px] text-[var(--glass-text-muted)]' : 'text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-dim)]'}>
+              {glass ? 'Marketplace · Community Plugins' : 'AuroraMP / Marketplace / Plugins'}
             </div>
             <h2
               id="upload-plugin-title"
-              className="mt-1 text-sm font-semibold text-[var(--term-text-bright)]"
+              className={`mt-0.5 ${glass ? 'glass-modal-title text-base font-semibold text-[var(--glass-text)]' : 'mt-1 text-sm font-semibold text-[var(--term-text-bright)]'}`}
             >
               Upload Community Plugin
             </h2>
@@ -151,13 +154,13 @@ export function UploadPluginModal({ onClose }: { onClose: () => void }) {
             onClick={onClose}
             disabled={busy}
             aria-label="Close upload dialog"
-            className="border border-[var(--term-border)] px-2 py-1 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] disabled:opacity-50"
+            className={glass ? 'glass-modal-close disabled:opacity-50' : 'border border-[var(--term-border)] px-2 py-1 text-[10px] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] disabled:opacity-50'}
           >
-            [ CLOSE ]
+            {glass ? <X className="h-4 w-4" /> : '[ CLOSE ]'}
           </button>
         </header>
 
-        <div className="space-y-4 p-4">
+        <div className="glass-modal-body min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:px-6 sm:py-5">
           <div className="border border-red-900 bg-red-950/20 p-3 text-[11px] leading-relaxed text-red-200">
             Only upload plugins from trusted sources. The AuroraMP host API provides restricted access.
           </div>
@@ -270,16 +273,16 @@ export function UploadPluginModal({ onClose }: { onClose: () => void }) {
                   type="button"
                   onClick={onClose}
                   disabled={busy}
-                  className="border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] disabled:opacity-50"
+                  className={glass ? 'glass-pill-btn disabled:opacity-50' : 'border border-[var(--term-border)] px-3 py-1.5 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] disabled:opacity-50'}
                 >
-                  [ CANCEL ]
+                  {glass ? 'Cancel' : '[ CANCEL ]'}
                 </button>
                 <button
                   type="submit"
                   disabled={busy || !user}
-                  className="border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-3 py-1.5 font-semibold text-[var(--term-invert-text)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className={glass ? 'glass-pill-btn glass-pill-btn-primary disabled:cursor-not-allowed disabled:opacity-50' : 'border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-3 py-1.5 font-semibold text-[var(--term-invert-text)] disabled:cursor-not-allowed disabled:opacity-50'}
                 >
-                  {busy ? '[ UPLOADING... ]' : '[ UPLOAD PLUGIN ]'}
+                  {glass ? (busy ? 'Uploading…' : 'Upload Plugin') : busy ? '[ UPLOADING... ]' : '[ UPLOAD PLUGIN ]'}
                 </button>
               </div>
             </div>

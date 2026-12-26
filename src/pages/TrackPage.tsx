@@ -10,6 +10,7 @@ import { formatTime } from '@/lib/utils';
 import { useEffect, useRef, useState } from 'react';
 import { apiInspectAudioQuality, type AudioQualityInfo } from '@/lib/api';
 import { thumbnailUrl } from '@/lib/media';
+import { TrackArt } from '@/components/TrackArt';
 
 export default function TrackDetailPage() {
   const params = useParams();
@@ -93,19 +94,11 @@ export default function TrackDetailPage() {
       <div className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4 space-y-4">
         <div className="flex items-start gap-4 flex-wrap sm:flex-nowrap">
           {/* Thumbnail / Waveform */}
-          <div className="h-24 w-24 border border-[var(--term-border)] bg-[var(--term-bg-input)] shrink-0 overflow-hidden flex items-center justify-center">
-            {track?.thumbnail ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={thumbnailUrl(track.thumbnail, 256)}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className="h-full w-full object-cover grayscale"
-              />
-            ) : (
-              <span className="text-2xl text-[var(--term-text-dim)] font-bold">♪</span>
-            )}
+          <div className="h-24 w-24 border border-[var(--term-border)] bg-[var(--term-bg-input)] shrink-0 overflow-hidden flex items-center justify-center rounded-2xl">
+            <TrackArt
+              src={track?.thumbnail ? thumbnailUrl(track.thumbnail, 256) : ''}
+              className="h-full w-full object-cover grayscale"
+            />
           </div>
 
           {/* Metadata Grid */}

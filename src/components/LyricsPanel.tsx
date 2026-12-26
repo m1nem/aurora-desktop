@@ -4,6 +4,7 @@
 import { useEffect } from 'react';
 import { LyricsView } from './LyricsView';
 import { usePlayerStore } from '@/store/usePlayerStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
 
 interface Props {
   open: boolean;
@@ -12,6 +13,7 @@ interface Props {
 
 export function LyricsPanel({ open, onClose }: Props) {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
 
   useEffect(() => {
     if (!open) return;
@@ -28,7 +30,7 @@ export function LyricsPanel({ open, onClose }: Props) {
     <>
       <div
         onClick={onClose}
-        className="fixed inset-0 z-[60] bg-black/70 cursor-pointer"
+        className={`fixed inset-0 z-[60] cursor-pointer ${glass ? 'glass-modal-backdrop' : 'bg-black/70'}`}
       />
       <aside className="glass-drawer fixed right-0 top-0 bottom-0 z-[61] flex w-full max-w-[520px] flex-col border-l border-[var(--term-border)] bg-[var(--term-bg-panel)] p-3 font-mono text-xs">
         <header className="flex items-start justify-between gap-3 border-b border-[var(--term-border)] pb-2.5">
@@ -45,9 +47,9 @@ export function LyricsPanel({ open, onClose }: Props) {
           </div>
           <button
             onClick={onClose}
-            className="shrink-0 border border-[var(--term-border)] px-2.5 py-1 text-xs text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]"
+            className={glass ? 'glass-pill px-3 py-1.5 text-[11px] text-[var(--glass-text-muted)]' : 'shrink-0 border border-[var(--term-border)] px-2.5 py-1 text-xs text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}
           >
-            [ Close ]
+            {glass ? 'Close' : '[ Close ]'}
           </button>
         </header>
 

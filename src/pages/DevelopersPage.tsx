@@ -1,5 +1,6 @@
 // AURORA_PATCH: developer documentation v1 - CSS + plugin manifests
 import Link from 'next/link';
+import { useSettingsStore } from '@/store/useSettingsStore';
 
 const cssVariables = [
   ['--term-bg', 'Page and app background.'],
@@ -104,6 +105,7 @@ const cssExample = `/* Accent override + custom player border */
 }`;
 
 export default function DevelopersPage() {
+  const glass = useSettingsStore((s) => s.uiMode) === 'glass';
   return (
     <div className="mx-auto max-w-5xl space-y-5 font-mono text-xs">
       <header className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
@@ -123,33 +125,33 @@ export default function DevelopersPage() {
           </div>
           <Link
             href="/marketplace"
-            className="border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-3 py-1.5 font-semibold text-[var(--term-invert-text)]"
+            className={glass ? 'glass-pill-btn glass-pill-btn-primary font-semibold' : 'border border-[var(--term-border-bright)] bg-[var(--term-invert-bg)] px-3 py-1.5 font-semibold text-[var(--term-invert-text)]'}
           >
-            [ OPEN MARKETPLACE ]
+            {glass ? 'Open Marketplace' : '[ OPEN MARKETPLACE ]'}
           </Link>
         </div>
 
         <nav className="mt-3 flex flex-wrap gap-2 border-t border-[var(--term-border)] pt-3 text-[10px]">
-          <a href="#css" className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]">
-            [ CSS ]
+          <a href="#css" className={glass ? 'glass-pill px-3 py-1 text-[var(--term-text-muted)]' : 'border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}>
+            {glass ? 'Css' : '[ CSS ]'}
           </a>
-          <a href="#classes" className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]">
-            [ CLASSES ]
+          <a href="#classes" className={glass ? 'glass-pill px-3 py-1 text-[var(--term-text-muted)]' : 'border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}>
+            {glass ? 'Classes' : '[ CLASSES ]'}
           </a>
-          <a href="#plugins" className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]">
-            [ PLUGINS ]
+          <a href="#plugins" className={glass ? 'glass-pill px-3 py-1 text-[var(--term-text-muted)]' : 'border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}>
+            {glass ? 'Plugins' : '[ PLUGINS ]'}
           </a>
-          <a href="#community" className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]">
-            [ COMMUNITY PLUGINS ]
+          <a href="#community" className={glass ? 'glass-pill px-3 py-1 text-[var(--term-text-muted)]' : 'border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}>
+            {glass ? 'Community Plugins' : '[ COMMUNITY PLUGINS ]'}
           </a>
-          <a href="#host-api" className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]">
-            [ HOST API ]
+          <a href="#host-api" className={glass ? 'glass-pill px-3 py-1 text-[var(--term-text-muted)]' : 'border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}>
+            {glass ? 'Host Api' : '[ HOST API ]'}
           </a>
-          <a href="#manifest" className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]">
-            [ MANIFEST ]
+          <a href="#manifest" className={glass ? 'glass-pill px-3 py-1 text-[var(--term-text-muted)]' : 'border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}>
+            {glass ? 'Manifest' : '[ MANIFEST ]'}
           </a>
-          <a href="#api" className="border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]">
-            [ API ]
+          <a href="#api" className={glass ? 'glass-pill px-3 py-1 text-[var(--term-text-muted)]' : 'border border-[var(--term-border)] px-2 py-1 text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)]'}>
+            {glass ? 'Api' : '[ API ]'}
           </a>
         </nav>
       </header>
@@ -284,7 +286,7 @@ export default function DevelopersPage() {
         <div className="space-y-2 leading-relaxed text-[var(--term-text-muted)]">
           <p>
             Want to share or request a community <code className="text-[var(--term-border-bright)]">.js</code> plugin?
-            Click <strong className="text-[var(--term-text-bright)]">Marketplace → Plugins → [ SUBMIT ON DISCORD ]</strong> or join{' '}
+            Click <strong className="text-[var(--term-text-bright)]">Marketplace → Plugins → {glass ? 'Submit on Discord' : '[ SUBMIT ON DISCORD ]'}</strong> or join{' '}
             <a
               href="https://discord.gg/GTDb58kMGK"
               target="_blank"
