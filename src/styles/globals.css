@@ -1186,3 +1186,207 @@ body {
 [data-ui-mode='glass'] .app-main section[class*='bg-[var(--term-bg-panel)]'] {
   background: var(--glass-surface) !important;
 }
+
+
+/* Shared Liquid Glass modal shell (Onboarding + What's New) */
+[data-ui-mode='glass'] .glass-modal-backdrop {
+  background: var(--glass-scrim);
+  backdrop-filter: blur(8px) saturate(120%);
+  -webkit-backdrop-filter: blur(8px) saturate(120%);
+}
+[data-ui-mode='glass'][data-glass-effects='off'] .glass-modal-backdrop {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--glass-scrim);
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-ui-mode='glass'] .glass-modal-backdrop {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+[data-ui-mode='glass'] .glass-modal-panel {
+  background: var(--glass-modal) !important;
+  border: 1px solid var(--glass-modal-border) !important;
+  border-radius: 20px !important;
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 30px 80px rgba(0, 0, 0, 0.45);
+  font-family: var(--font-sans);
+  color: var(--glass-text);
+  backdrop-filter: blur(28px) saturate(150%);
+  -webkit-backdrop-filter: blur(28px) saturate(150%);
+}
+[data-ui-mode='glass'][data-glass-effects='off'] .glass-modal-panel {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--glass-surface-solid) !important;
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-ui-mode='glass'] .glass-modal-panel {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: var(--glass-surface-solid) !important;
+  }
+}
+[data-ui-mode='glass'] .glass-modal-header {
+  border-bottom-color: var(--glass-border) !important;
+}
+[data-ui-mode='glass'] .glass-modal-body {
+  border-color: var(--glass-border);
+  scrollbar-width: thin;
+}
+[data-ui-mode='glass'] .glass-modal-footer {
+  border-top-color: var(--glass-border) !important;
+  background: linear-gradient(180deg, transparent, var(--glass-row));
+}
+[data-ui-mode='glass'] .glass-modal-title:focus,
+[data-ui-mode='glass'] .glass-modal-title:focus-visible,
+[data-ui-mode='glass'] [tabindex='-1']:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+[data-ui-mode='glass'] .glass-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-row);
+  color: var(--glass-text-muted);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+[data-ui-mode='glass'] .glass-modal-close:hover {
+  color: var(--glass-text);
+  border-color: var(--glass-border-strong);
+  transform: scale(1.04);
+}
+[data-ui-mode='glass'] .glass-stepper {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-row);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+[data-ui-mode='glass'] .glass-stepper-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--glass-border-strong);
+  transition: transform 180ms ease, opacity 180ms ease;
+}
+[data-ui-mode='glass'] .glass-stepper-dot-done {
+  background: var(--glass-accent);
+  opacity: 0.65;
+}
+[data-ui-mode='glass'] .glass-stepper-dot-active {
+  width: 22px;
+  background: var(--glass-accent);
+  box-shadow: 0 0 12px var(--glass-accent-glow);
+}
+[data-ui-mode='glass'] .glass-onboarding-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 58px;
+  height: 58px;
+  border-radius: 20px;
+  color: var(--glass-accent);
+  background: var(--glass-accent-soft);
+  border: 1px solid var(--glass-border-strong);
+  box-shadow: 0 0 32px var(--glass-accent-glow);
+}
+[data-ui-mode='glass'] .glass-theme-pick {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.8rem;
+  border-radius: 16px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-row);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+  cursor: pointer;
+  transition: transform 160ms ease, opacity 160ms ease;
+}
+[data-ui-mode='glass'] .glass-theme-pick:hover {
+  transform: translateY(-2px);
+  background: var(--glass-row-hover);
+  border-color: var(--glass-border-strong);
+}
+[data-ui-mode='glass'] .glass-theme-pick-active {
+  border-color: var(--glass-accent);
+  background: var(--glass-accent-soft);
+  box-shadow:
+    0 0 20px var(--glass-accent-glow),
+    inset 0 1px 0 var(--glass-highlight);
+}
+[data-ui-mode='glass'] .glass-segmented {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-row);
+}
+[data-ui-mode='glass'] .glass-segment {
+  padding: 0.5rem 0.95rem;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--glass-text-muted);
+  cursor: pointer;
+  transition: background 160ms ease, opacity 160ms ease;
+}
+[data-ui-mode='glass'] .glass-segment-active {
+  background: var(--glass-accent);
+  color: var(--glass-accent-contrast);
+  font-weight: 600;
+}
+[data-ui-mode='glass'] .glass-info-banner {
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-accent-soft);
+  padding: 0.75rem 0.9rem;
+  color: var(--glass-text-muted);
+}
+[data-ui-mode='glass'] .glass-option-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  border-radius: 16px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-row);
+  cursor: pointer;
+  transition: transform 160ms ease, opacity 160ms ease;
+}
+[data-ui-mode='glass'] .glass-option-card:hover {
+  background: var(--glass-row-hover);
+}
+[data-ui-mode='glass'] .glass-option-card-active {
+  border-color: var(--glass-accent);
+  background: var(--glass-accent-soft);
+  box-shadow: 0 0 18px var(--glass-accent-glow);
+}
+[data-ui-mode='glass'] .glass-summary-grid {
+  display: grid;
+  gap: 0.65rem;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+}
+@media (min-width: 640px) {
+  [data-ui-mode='glass'] .glass-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+[data-ui-mode='glass'] .glass-summary-item {
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-row);
+  padding: 0.7rem 0.85rem;
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}

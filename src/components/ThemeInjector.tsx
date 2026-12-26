@@ -111,7 +111,9 @@ export function ThemeInjector() {
       cssVar('glass-aurora-1', rgba(accent, dark ? 0.28 : 0.22)),
       cssVar('glass-aurora-2', rgba(auroraA, dark ? 0.22 : 0.16)),
       cssVar('glass-aurora-3', rgba(auroraB, dark ? 0.14 : 0.1)),
-      cssVar('glass-scrim', dark ? 'rgba(0, 0, 0, 0.6)' : 'rgba(15, 23, 42, 0.35)'),
+      cssVar('glass-scrim', dark ? 'rgba(3, 7, 18, 0.68)' : 'rgba(15, 23, 42, 0.32)'),
+      cssVar('glass-modal', rgba(glassElevated, dark ? 0.94 : 0.96)),
+      cssVar('glass-modal-border', dark ? rgba('#ffffff', 0.18) : rgba('#0f172a', 0.14)),
     ];
 
     for (const [name, value] of variables) {
