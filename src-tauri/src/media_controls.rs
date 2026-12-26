@@ -71,8 +71,13 @@ impl MediaControlsHandle {
             }
             std::thread::Builder::new()
                 .name("aurora-media-controls".to_string())
-                .spawn(move || {
-                    while let Ok(update) = receiver.recv_timeout(Duration::from_secs(2)) {
+                .spawn(move || loop {
+                    let update = match receiver.recv_timeout(Duration::from_secs(2)) {
+                        Ok(update) => update,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    {
                         if matches!(update, MediaUpdate::Shutdown) {
                             let control = controls.clone();
                             let _ = app.run_on_main_thread(move || {
@@ -113,11 +118,14 @@ impl MediaControlsHandle {
                     }) {
                         Ok(controls) => controls,
                         Err(error) => {
-                            log::warn!("OS media controls unavailable: {error}");
+                            log::error!("OS media controls unavailable: {error}");
+                            eprintln!("AuroraMP: OS media controls unavailable: {error}");
                             // Keep draining updates quietly so shutdown never blocks.
-                            while let Ok(update) = receiver.recv_timeout(Duration::from_secs(2)) {
-                                if matches!(update, MediaUpdate::Shutdown) {
-                                    break;
+                            loop {
+                                match receiver.recv_timeout(Duration::from_secs(2)) {
+                                    Ok(MediaUpdate::Shutdown) => break,
+                                    Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                                 }
                             }
                             return;
@@ -126,9 +134,17 @@ impl MediaControlsHandle {
                     if let Err(error) = controls.attach(move |event| {
                         handle_media_event(&event_app, event);
                     }) {
-                        log::warn!("OS media controls attach failed: {error}");
+                        log::error!("OS media controls attach failed: {error}");
+                        eprintln!("AuroraMP: OS media controls attach failed: {error}");
+                    } else {
+                        log::info!("OS media controls attached (MPRIS name org.mpris.MediaPlayer2.{DBUS_NAME})");
                     }
-                    while let Ok(update) = receiver.recv_timeout(Duration::from_secs(2)) {
+                    loop {
+                        let update = match receiver.recv_timeout(Duration::from_secs(2)) {
+                            Ok(update) => update,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        };
                         if matches!(update, MediaUpdate::Shutdown) {
                             apply_update(&mut controls, &MediaUpdate::Playback {
                                 state: "stopped".to_string(),
@@ -136,6 +152,7 @@ impl MediaControlsHandle {
                             });
                             apply_update(&mut controls, &MediaUpdate::ClearMetadata);
                             let _ = controls.detach();
+                            log::info!("OS media controls detached");
                             break;
                         }
                         apply_update(&mut controls, &update);
@@ -204,7 +221,7 @@ fn apply_update(controls: &mut MediaControls, update: &MediaUpdate) {
         MediaUpdate::Shutdown => Ok(()),
     };
     if let Err(error) = result {
-        log::debug!("OS media control update failed: {error}");
+        log::warn!("OS media control update failed: {error}");
     }
 }
 
