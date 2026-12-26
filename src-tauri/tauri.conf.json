@@ -21,10 +21,9 @@
         "resizable": true,
         "fullscreen": false,
         "center": true,
-        "backgroundColor": "#0a0e0a",
         "dragDropEnabled": true,
         "decorations": false,
-        "transparent": false
+        "transparent": true
       }
     ],
     "security": {

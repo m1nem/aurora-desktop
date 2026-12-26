@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useToastStore } from '@/store/useToastStore';
 import { applyTitleBarMode, type TitleBarMode } from '@/lib/windowDecorations';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 
 const mobileNav = [
   { href: '/', label: 'Home' },
@@ -41,6 +42,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     useState<TitleBarMode | null>(() =>
       titleBarMode === 'custom' ? 'custom' : null
     );
+  const [windowState, setWindowState] = useState({
+    maximized: false,
+    fullscreen: false,
+  });
 
   useEffect(() => {
     let active = true;
@@ -64,10 +69,47 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [setTitleBarMode, showToast, titleBarMode]);
 
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    const appWindow = getCurrentWindow();
+    const updateWindowState = () => {
+      Promise.all([appWindow.isMaximized(), appWindow.isFullscreen()])
+        .then(([maximized, fullscreen]) => {
+          if (!active) return;
+          setWindowState((current) =>
+            current.maximized === maximized && current.fullscreen === fullscreen
+              ? current
+              : { maximized, fullscreen }
+          );
+        })
+        .catch(() => {});
+    };
+    updateWindowState();
+    appWindow
+      .onResized(updateWindowState)
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    window.addEventListener('resize', updateWindowState);
+    document.addEventListener('fullscreenchange', updateWindowState);
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+      window.removeEventListener('resize', updateWindowState);
+      document.removeEventListener('fullscreenchange', updateWindowState);
+    };
+  }, []);
+
   return (
     <div
+      data-window-maximized={windowState.maximized ? 'true' : 'false'}
+      data-window-fullscreen={windowState.fullscreen ? 'true' : 'false'}
+      data-window-frame={titleBarMode === 'custom' ? 'custom' : 'native'}
       className={cn(
-        'app-root flex flex-col bg-[var(--term-bg)] text-[var(--term-text)] font-mono selection:bg-[var(--term-selection-bg)] selection:text-[var(--term-selection-text)]',
+        'app-root flex flex-col text-[var(--term-text)] font-mono selection:bg-[var(--term-selection-bg)] selection:text-[var(--term-selection-text)]',
         uiMode === 'glass' ? 'h-dvh overflow-hidden' : 'min-h-dvh'
       )}
     >
