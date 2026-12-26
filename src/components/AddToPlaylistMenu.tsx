@@ -4,11 +4,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePlayerStore } from '@/store/usePlayerStore';
 
+import { Plus } from 'lucide-react';
+
 interface Props {
   trackId: string;
+  compact?: boolean;
 }
 
-export function AddToPlaylistMenu({ trackId }: Props) {
+export function AddToPlaylistMenu({ trackId, compact = false }: Props) {
   const [open, setOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const ref = useRef<HTMLDivElement>(null);
@@ -52,9 +55,13 @@ export function AddToPlaylistMenu({ trackId }: Props) {
         onClick={() => setOpen((o) => !o)}
         aria-label="Add to playlist"
         title="Add to playlist"
-        className="px-2 py-1 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-xs"
+        className={
+          compact
+            ? 'glass-add-btn'
+            : 'px-2 py-1 border border-[var(--term-border)] text-[var(--term-text-muted)] hover:border-[var(--term-border-bright)] hover:text-[var(--term-text-bright)] text-xs'
+        }
       >
-        [ +PL ]
+        {compact ? <Plus className="h-3.5 w-3.5" /> : '[ +PL ]'}
       </button>
 
       {open && (

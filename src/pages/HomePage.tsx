@@ -4,11 +4,16 @@
 import Link from 'next/link';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { TrackList } from '@/components/TrackList';
+import { GlassHome } from '@/components/GlassHome';
+import { useSettingsStore } from '@/store/useSettingsStore';
 
 export default function HomePage() {
+  const uiMode = useSettingsStore((s) => s.uiMode);
   const tracks = usePlayerStore((s) => s.tracks);
   const playlists = usePlayerStore((s) => s.playlists);
   const recent = tracks.slice(-5).reverse();
+
+  if (uiMode === 'glass') return <GlassHome />;
 
   const cards = [
     {

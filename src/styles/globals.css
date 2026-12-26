@@ -801,3 +801,149 @@ body {
   background: var(--glass-border-strong);
   border-radius: 999px;
 }
+
+
+/* Liquid Glass home view */
+[data-ui-mode='glass'] .glass-icon-badge {
+  background: var(--glass-row);
+  border: 1px solid var(--glass-border);
+  color: var(--glass-text);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+[data-ui-mode='glass'] .glass-card:hover .glass-icon-badge {
+  background: var(--glass-accent-soft);
+  border-color: var(--glass-accent);
+  color: var(--glass-accent);
+}
+[data-ui-mode='glass'] .glass-wave {
+  filter: drop-shadow(0 0 12px var(--glass-accent-glow));
+}
+[data-ui-mode='glass'] .glass-wave-bar {
+  width: 4px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--glass-accent), var(--glass-accent-soft));
+  opacity: 0.85;
+  transform-origin: center;
+  animation: glass-wave 2.6s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+[data-ui-mode='glass'] .glass-wave-active .glass-wave-bar {
+  animation-play-state: running;
+}
+@keyframes glass-wave {
+  from {
+    transform: scaleY(0.35);
+    opacity: 0.45;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 0.95;
+  }
+}
+[data-ui-mode='glass'] .glass-filter {
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  background: var(--glass-input);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+[data-ui-mode='glass'] .glass-track-row {
+  border: 1px solid transparent;
+  background: var(--glass-row);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+[data-ui-mode='glass'] .glass-track-row:hover {
+  background: var(--glass-row-hover);
+  transform: translateY(-1px);
+}
+[data-ui-mode='glass'] .glass-track-row-active {
+  border-color: var(--glass-accent);
+  background: var(--glass-accent-soft);
+  box-shadow:
+    0 0 22px var(--glass-accent-glow),
+    inset 0 1px 0 var(--glass-highlight);
+}
+[data-ui-mode='glass'] .glass-row-play,
+[data-ui-mode='glass'] .glass-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-row);
+  color: var(--glass-text);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+[data-ui-mode='glass'] .glass-row-play:hover,
+[data-ui-mode='glass'] .glass-add-btn:hover {
+  border-color: var(--glass-accent);
+  background: var(--glass-accent-soft);
+  color: var(--glass-accent);
+  transform: scale(1.06);
+}
+[data-ui-mode='glass'] .glass-track-row-active .glass-row-play {
+  border-color: transparent;
+  background: var(--glass-accent);
+  color: var(--glass-accent-contrast);
+  box-shadow: 0 0 14px var(--glass-accent-glow);
+}
+[data-ui-mode='glass'] .glass-empty-state {
+  border: 1px dashed var(--glass-border-strong);
+  background: var(--glass-row);
+}
+[data-ui-mode='glass'] .glass-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+}
+[data-ui-mode='glass'] .glass-eq span {
+  display: block;
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--glass-accent);
+  transform-origin: bottom;
+  animation: glass-eq 0.9s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+[data-ui-mode='glass'] .glass-eq span:nth-child(2) {
+  animation-delay: -0.25s;
+}
+[data-ui-mode='glass'] .glass-eq span:nth-child(3) {
+  animation-delay: -0.5s;
+}
+[data-ui-mode='glass'] .glass-eq span:nth-child(4) {
+  animation-delay: -0.15s;
+}
+[data-ui-mode='glass'] .glass-eq-active span {
+  animation-play-state: running;
+}
+@keyframes glass-eq {
+  from {
+    transform: scaleY(0.3);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-ui-mode='glass'] .glass-wave-bar,
+  [data-ui-mode='glass'] .glass-eq span {
+    animation: none !important;
+  }
+  [data-ui-mode='glass'] .glass-card,
+  [data-ui-mode='glass'] .glass-track-row,
+  [data-ui-mode='glass'] .glass-pill-btn,
+  [data-ui-mode='glass'] .glass-icon-btn {
+    transition: none !important;
+  }
+  [data-ui-mode='glass'] .glass-card:hover,
+  [data-ui-mode='glass'] .glass-track-row:hover,
+  [data-ui-mode='glass'] .glass-pill-btn:hover {
+    transform: none;
+  }
+}
