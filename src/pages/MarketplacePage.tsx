@@ -21,6 +21,7 @@ import {
   customizationForTheme,
   themeById,
 } from '@/lib/themes';
+import { UiModeSelector } from '@/components/UiModeSelector';
 import { WipBadge, WipBanner } from '@/components/WipBadge';
 import { UploadPluginModal } from '@/components/UploadPluginModal';
 import { EqualizerSettingsModal } from '@/components/EqualizerSettingsModal';
