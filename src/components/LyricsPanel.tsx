@@ -30,7 +30,7 @@ export function LyricsPanel({ open, onClose }: Props) {
         onClick={onClose}
         className="fixed inset-0 z-[60] bg-black/70 cursor-pointer"
       />
-      <aside className="fixed right-0 top-0 bottom-0 z-[61] flex w-full max-w-[520px] flex-col border-l border-[var(--term-border)] bg-[var(--term-bg-panel)] p-3 font-mono text-xs">
+      <aside className="glass-drawer fixed right-0 top-0 bottom-0 z-[61] flex w-full max-w-[520px] flex-col border-l border-[var(--term-border)] bg-[var(--term-bg-panel)] p-3 font-mono text-xs">
         <header className="flex items-start justify-between gap-3 border-b border-[var(--term-border)] pb-2.5">
           <div className="min-w-0">
             <span className="block text-[10px] uppercase tracking-wider text-[var(--term-text-muted)]">

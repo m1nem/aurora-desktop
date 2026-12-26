@@ -105,7 +105,7 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
   };
 
   return (
-    <div className={`fixed inset-x-0 bottom-0 top-9 z-[150] flex flex-col overflow-hidden bg-[var(--term-bg)] font-mono text-[var(--term-text)]`}>
+    <div className={`glass-overlay fixed inset-x-0 bottom-0 top-9 z-[150] flex flex-col overflow-hidden bg-[var(--term-bg)] font-mono text-[var(--term-text)]`}>
       <header className="flex shrink-0 items-center justify-between border-b border-[var(--term-border)] px-4 py-2">
         <div className="min-w-0">
           <div className="text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-muted)]">
