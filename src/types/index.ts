@@ -1,6 +1,6 @@
 // AURORA_PATCH: types v5 - plugins, custom themes and user preferences
 import type { PluginPreferences } from '@/lib/plugins';
-import type { PlayerCustomization, ThemeId } from '@/lib/themes';
+import type { PlayerCustomization, ThemeId, UiMode } from '@/lib/themes';
 
 export type TrackSource = 'youtube' | 'local' | 'cloud' | 'imported';
 
@@ -78,6 +78,8 @@ export interface CommunityPlugin extends PluginRecord {
 
 export interface UserPreferences {
   theme: ThemeId;
+  uiMode?: UiMode;
+  glassEffects?: boolean;
   plugins: PluginPreferences;
   /** Per-user enabled flags for uploaded community plugins, keyed by plugin id. */
   communityPlugins: Record<string, boolean>;

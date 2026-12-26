@@ -9,6 +9,8 @@ import {
   customizationForTheme,
   normalizeCustomization,
   normalizeTheme,
+  normalizeUiMode,
+  DEFAULT_UI_MODE,
   type PlayerCustomization,
 } from './themes';
 
@@ -18,6 +20,8 @@ const COMMUNITY_PLUGIN_ID_PATTERN = /^plg-[a-z0-9-]{1,64}$/i;
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   theme: DEFAULT_THEME,
+  uiMode: DEFAULT_UI_MODE,
+  glassEffects: true,
   plugins: { ...DEFAULT_PLUGIN_PREFERENCES },
   communityPlugins: {},
   customCss: '',
@@ -84,8 +88,19 @@ export function normalizePreferences(
       ? customizationForTheme(theme)
       : normalizeCustomization(fallback.playerCustomization, customizationForTheme(theme));
 
+  const uiMode =
+    raw.uiMode === undefined
+      ? normalizeUiMode(fallback.uiMode)
+      : normalizeUiMode(raw.uiMode);
+  const glassEffects =
+    raw.glassEffects === undefined
+      ? fallback.glassEffects !== false
+      : raw.glassEffects !== false;
+
   return {
     theme,
+    uiMode,
+    glassEffects,
     plugins:
       raw.plugins === undefined
         ? normalizePluginPreferences(fallback.plugins)
@@ -107,6 +122,8 @@ export function normalizePreferences(
 
 export function preferencesFromSnapshot(snapshot: {
   theme: UserPreferences['theme'];
+  uiMode?: UserPreferences['uiMode'];
+  glassEffects?: boolean;
   plugins: UserPreferences['plugins'];
   communityPlugins: UserPreferences['communityPlugins'];
   customCss: string;
@@ -118,6 +135,8 @@ export function preferencesFromSnapshot(snapshot: {
 export function samePreferences(a: UserPreferences, b: UserPreferences): boolean {
   return (
     a.theme === b.theme &&
+    a.uiMode === b.uiMode &&
+    a.glassEffects === b.glassEffects &&
     a.customCss === b.customCss &&
     a.playerCustomization.background === b.playerCustomization.background &&
     a.playerCustomization.accentColor === b.playerCustomization.accentColor &&

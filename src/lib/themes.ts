@@ -10,6 +10,14 @@ export type ThemeId =
 
 export type LegacyThemeId = 'dark' | 'light';
 
+export type UiMode = 'glass' | 'terminal';
+
+export const DEFAULT_UI_MODE: UiMode = 'glass';
+
+export function normalizeUiMode(value: unknown): UiMode {
+  return value === 'terminal' ? 'terminal' : DEFAULT_UI_MODE;
+}
+
 export interface ThemePreset {
   id: ThemeId;
   name: string;

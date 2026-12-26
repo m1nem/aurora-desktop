@@ -13,7 +13,10 @@ import {
   customizationForTheme,
   normalizeCustomization,
   normalizeTheme,
+  normalizeUiMode,
+  DEFAULT_UI_MODE,
   type PlayerCustomization,
+  type UiMode,
   type ThemeId,
 } from '@/lib/themes';
 import {
@@ -51,6 +54,8 @@ interface SettingsState {
   communityPlugins: Record<string, boolean>;
   customCss: string;
   playerCustomization: PlayerCustomization;
+  uiMode: UiMode;
+  glassEffects: boolean;
   /**
    * User whose profile preferences are currently hydrated into this store.
    * Community plugins must not execute from stale localStorage flags before
@@ -78,6 +83,8 @@ interface SettingsState {
   removeCommunityPlugin: (id: string) => void;
   setCustomCss: (css: string) => void;
   setPlayerCustomization: (patch: Partial<PlayerCustomization>) => void;
+  setUiMode: (mode: UiMode) => void;
+  setGlassEffects: (enabled: boolean) => void;
   setAudioOutputDevice: (deviceId: string | null, deviceName?: string | null) => void;
   setEqualizerEnabled: (enabled: boolean) => void;
   setEqualizerGain: (band: number, gainDb: number) => void;
@@ -102,6 +109,8 @@ const initialPreferences = {
   communityPlugins: { ...DEFAULT_USER_PREFERENCES.communityPlugins },
   customCss: DEFAULT_USER_PREFERENCES.customCss,
   playerCustomization: { ...DEFAULT_USER_PREFERENCES.playerCustomization },
+  uiMode: DEFAULT_USER_PREFERENCES.uiMode ?? DEFAULT_UI_MODE,
+  glassEffects: true,
 };
 
 export const useSettingsStore = create<SettingsState>()(
@@ -112,6 +121,8 @@ export const useSettingsStore = create<SettingsState>()(
       discordCustomAppId: DEFAULT_DISCORD_APP_ID,
       discordAppId: DEFAULT_DISCORD_APP_ID,
       ...initialPreferences,
+      uiMode: DEFAULT_UI_MODE,
+      glassEffects: true,
       profileHydratedUserId: null,
       audioOutputDeviceId: null,
       audioOutputDeviceName: null,
@@ -229,6 +240,8 @@ export const useSettingsStore = create<SettingsState>()(
             state.playerCustomization
           ),
         })),
+      setUiMode: (mode) => set({ uiMode: normalizeUiMode(mode) }),
+      setGlassEffects: (enabled) => set({ glassEffects: enabled }),
       hydrateFromProfile: (preferences, userId) => {
         if (!preferences) return;
         const plugins = normalizePluginPreferences(preferences.plugins);
@@ -244,6 +257,12 @@ export const useSettingsStore = create<SettingsState>()(
             preferences.playerCustomization,
             customizationForTheme(normalizeTheme(preferences.theme))
           ),
+          ...(preferences.uiMode !== undefined
+            ? { uiMode: normalizeUiMode(preferences.uiMode) }
+            : {}),
+          ...(preferences.glassEffects !== undefined
+            ? { glassEffects: preferences.glassEffects !== false }
+            : {}),
           profileHydratedUserId: userId ?? null,
         });
       },
@@ -258,6 +277,8 @@ export const useSettingsStore = create<SettingsState>()(
           communityPlugins: { ...initialPreferences.communityPlugins },
           customCss: initialPreferences.customCss,
           playerCustomization: { ...initialPreferences.playerCustomization },
+          uiMode: DEFAULT_UI_MODE,
+          glassEffects: true,
           audioOutputDeviceId: null,
           audioOutputDeviceName: null,
           equalizerEnabled: false,
@@ -339,6 +360,8 @@ export const useSettingsStore = create<SettingsState>()(
             persisted.playerCustomization,
             customizationForTheme(theme)
           ),
+          uiMode: normalizeUiMode(persisted.uiMode),
+          glassEffects: persisted.glassEffects !== false,
         };
       },
     }
@@ -349,11 +372,19 @@ export const useSettingsStore = create<SettingsState>()(
 export function settingsPreferencesSnapshot(
   state: Pick<
     SettingsState,
-    'theme' | 'plugins' | 'communityPlugins' | 'customCss' | 'playerCustomization'
+    | 'theme'
+    | 'uiMode'
+    | 'glassEffects'
+    | 'plugins'
+    | 'communityPlugins'
+    | 'customCss'
+    | 'playerCustomization'
   >
 ): UserPreferences {
   return {
     theme: normalizeTheme(state.theme),
+    uiMode: normalizeUiMode(state.uiMode),
+    glassEffects: state.glassEffects !== false,
     plugins: normalizePluginPreferences(state.plugins),
     communityPlugins: normalizeCommunityPluginStates(state.communityPlugins),
     customCss: sanitizeCustomCss(state.customCss),
