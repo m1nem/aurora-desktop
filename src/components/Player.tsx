@@ -20,6 +20,8 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { listen } from '@tauri-apps/api/event';
+import { updateOsMedia, mediaMetadataForTrack } from '@/lib/osMediaControls';
 import { Slider } from './ui/Slider';
 import { TrackArt } from './TrackArt';
 import { VolumeSlider } from './ui/VolumeSlider';
@@ -76,6 +78,9 @@ function mediaAlbum(track: Track): string {
   if (track.source === 'imported') return 'Imported Playlist';
   return 'AuroraMP Cloud';
 }
+
+const isTauriRuntime =
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export function Player() {
   const router = useRouter();
@@ -382,9 +387,9 @@ export function Player() {
     }
   }, [currentTrack]);
 
-  // OS media controls
+  // Browser media session fallback (native OS controls handle Tauri builds)
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
+    if (isTauriRuntime || typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
       return;
     }
 
@@ -409,7 +414,7 @@ export function Player() {
   }, [currentTrack, isPlaying]);
 
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
+    if (isTauriRuntime || typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
       return;
     }
     if (!currentTrack) return;
@@ -437,7 +442,7 @@ export function Player() {
   }, [currentTrack, progress, duration]);
 
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
+    if (isTauriRuntime || typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
       return;
     }
 
@@ -512,6 +517,152 @@ export function Player() {
       }
     };
   }, [play, pause, prev, next, seekTo, setProgress]);
+
+  // Native OS media controls (MPRIS2 / SMTC / macOS Now Playing)
+  const lastMediaToggleRef = useRef(0);
+  const mediaDurationRef = useRef(0);
+  mediaDurationRef.current = isUsableDuration(duration) ? duration : currentTrack?.duration || 0;
+
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    if (!currentTrack) {
+      void updateOsMedia({
+        metadata: null,
+        playback: { state: 'stopped', position: 0 },
+      });
+      return;
+    }
+    void updateOsMedia({
+      metadata: mediaMetadataForTrack(currentTrack),
+    });
+  }, [currentTrack]);
+
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    const audio = audioRef.current;
+    const position =
+      audio && Number.isFinite(audio.currentTime) && audio.currentTime > 0
+        ? audio.currentTime
+        : usePlayerStore.getState().progress || 0;
+    const total =
+      audio && isUsableDuration(audio.duration)
+        ? audio.duration
+        : mediaDurationRef.current;
+    void updateOsMedia({
+      playback: {
+        state: !currentTrack ? 'stopped' : isPlaying ? 'playing' : 'paused',
+        position: Math.max(0, position),
+        duration: total > 0 ? total : undefined,
+      },
+    });
+  }, [currentTrack, isPlaying]);
+
+  useEffect(() => {
+    if (!isTauriRuntime || !currentTrack || !isPlaying) return;
+    const interval = setInterval(() => {
+      const audio = audioRef.current;
+      if (!audio || audio.paused || audio.ended) return;
+      const total =
+        isUsableDuration(audio.duration) ? audio.duration : mediaDurationRef.current;
+      void updateOsMedia({
+        playback: {
+          state: 'playing',
+          position: Math.max(0, audio.currentTime || 0),
+          duration: total > 0 ? total : undefined,
+        },
+      });
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [currentTrack, isPlaying]);
+
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    void updateOsMedia({ volume });
+  }, [volume]);
+
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    const resumePlayback = () => {
+      play();
+      const audio = audioRef.current;
+      if (audio && audio.paused && audio.src) {
+        audio.play().catch(() => {});
+      }
+    };
+    const pausePlayback = () => {
+      pause();
+      audioRef.current?.pause();
+    };
+
+    void listen<{ event: string; position?: number | null; volume?: number | null }>(
+      'media-control',
+      (event) => {
+        const payload = event.payload;
+        if (!payload?.event) return;
+        const audio = audioRef.current;
+        switch (payload.event) {
+          case 'play':
+            resumePlayback();
+            break;
+          case 'pause':
+            pausePlayback();
+            break;
+          case 'toggle': {
+            const now = Date.now();
+            if (now - lastMediaToggleRef.current < 200) return;
+            lastMediaToggleRef.current = now;
+            if (usePlayerStore.getState().isPlaying) pausePlayback();
+            else resumePlayback();
+            break;
+          }
+          case 'next':
+            next();
+            break;
+          case 'previous':
+            prev();
+            break;
+          case 'stop': {
+            pausePlayback();
+            if (audio) audio.currentTime = 0;
+            setProgress(0);
+            void updateOsMedia({ playback: { state: 'stopped', position: 0 } });
+            break;
+          }
+          case 'seek-forward':
+          case 'seek-backward': {
+            const delta = Number(payload.position ?? 0);
+            const current =
+              audio && Number.isFinite(audio.currentTime)
+                ? audio.currentTime
+                : usePlayerStore.getState().progress;
+            seekTo(current + delta);
+            break;
+          }
+          case 'set-position':
+            if (typeof payload.position === 'number') seekTo(payload.position);
+            break;
+          case 'set-volume':
+            if (typeof payload.volume === 'number') {
+              setVolume(Math.max(0, Math.min(1, payload.volume)));
+            }
+            break;
+          default:
+            break;
+        }
+      }
+    ).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [play, pause, next, prev, seekTo, setProgress, setVolume]);
 
   // Load source on track change and immediately start playback if isPlaying is true
   useEffect(() => {

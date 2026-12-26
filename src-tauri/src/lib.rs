@@ -10,6 +10,7 @@ mod discord;
 mod error;
 mod jam;
 mod marketplace;
+mod media_controls;
 mod media;
 mod migrations;
 mod models;
@@ -78,6 +79,17 @@ pub fn run() {
                     ))
                 })?;
 
+            #[cfg(target_os = "windows")]
+            let hwnd = app
+                .get_webview_window("main")
+                .and_then(|window| window.hwnd().ok())
+                .map(|handle| handle.0 as usize);
+            #[cfg(not(target_os = "windows"))]
+            let hwnd = None;
+            app.manage(media_controls::MediaControlsHandle::spawn(
+                app.handle().clone(),
+                hwnd,
+            ));
             app.manage(state::AppState::new(paths));
             log::info!(
                 "Aurora state initialized in {:?}",
@@ -138,6 +150,7 @@ pub fn run() {
             commands::misc::discord_probe,
             commands::misc::discord_status,
             commands::misc::ytdlp_status,
+            media_controls::media_controls_update,
             commands::misc::install_ytdlp,
             commands::misc::audio_integration_status,
             commands::misc::set_default_music_player,
@@ -166,6 +179,8 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<state::AppState>();
                 state.discord.shutdown();
+                let media = app.state::<media_controls::MediaControlsHandle>();
+                media.shutdown();
             }
         });
 }
