@@ -1,6 +1,7 @@
 'use client';
 
 import { Coffee } from 'lucide-react';
+import { AuroraLogo } from './AuroraLogo';
 import { openExternalUrl } from '@/lib/externalLink';
 
 import React, { useEffect, useState } from 'react';
@@ -93,6 +94,10 @@ export const TitleBar: React.FC = () => {
         data-tauri-drag-region
         className="flex-1 h-full flex items-center gap-2 px-4 min-w-0 cursor-default"
       >
+        <AuroraLogo
+          className="h-4 w-4 text-[var(--term-border-bright)] pointer-events-none"
+          title="AuroraMP"
+        />
         <span
           data-tauri-drag-region
           className="text-[var(--term-border-bright)] font-semibold pointer-events-none"

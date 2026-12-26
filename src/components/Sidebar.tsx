@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { themeById } from '@/lib/themes';
+import { AuroraLogo } from './AuroraLogo';
 import { APP_VERSION } from '@/lib/appInfo';
 import { useChangelogStore } from '@/store/useChangelogStore';
 import { cn } from '@/lib/utils';
@@ -15,7 +16,6 @@ import {
   ListMusic,
   Store,
   Settings,
-  AudioLines,
   Sparkles,
 } from 'lucide-react';
 
@@ -43,7 +43,7 @@ export function Sidebar() {
         <div>
           <div className="flex items-center gap-2 px-2 pb-4 pt-1">
             <span className="glass-brand-mark grid h-9 w-9 place-items-center rounded-2xl">
-              <AudioLines className="h-4.5 w-4.5" />
+              <AuroraLogo className="h-5 w-5" />
             </span>
             <span className="text-sm font-semibold tracking-tight text-[var(--glass-text)]">
               AuroraMP
@@ -129,8 +129,11 @@ export function Sidebar() {
       <div>
         {/* Brand Header */}
         <div className="pb-3 mb-4 border-b border-[var(--term-border)] flex items-center justify-between">
-          <span className="font-bold text-sm tracking-wide text-[var(--term-text-bright)]">
-            AURORA<span className="text-[var(--term-border-bright)]">_MP</span>
+          <span className="flex items-center gap-2 font-bold text-sm tracking-wide text-[var(--term-text-bright)]">
+            <AuroraLogo className="h-5 w-5 text-[var(--term-border-bright)]" />
+            <span>
+              AURORA<span className="text-[var(--term-border-bright)]">_MP</span>
+            </span>
           </span>
           <span className="text-[10px] text-[var(--term-text-dim)]">LOCAL</span>
         </div>

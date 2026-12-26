@@ -11,6 +11,7 @@ import {
 } from '@/lib/nativeAudio';
 import { THEMES, themeById } from '@/lib/themes';
 import { UiModeSelector } from '@/components/UiModeSelector';
+import { AuroraLogo } from '@/components/AuroraLogo';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { cn } from '@/lib/utils';
 import {
@@ -18,7 +19,6 @@ import {
   ArrowLeft,
   ArrowRight,
   RefreshCw,
-  AudioLines,
   Check,
 } from 'lucide-react';
 import { useSettingsStore } from '@/store/useSettingsStore';
@@ -305,9 +305,10 @@ export function OnboardingModal() {
           {step === 0 && (
             glass ? (
               <div className="flex flex-col items-center space-y-4 py-4 text-center">
-                <span className="glass-onboarding-mark">
-                  <AudioLines className="h-7 w-7" strokeWidth={1.7} />
-                </span>
+                <AuroraLogo
+                  variant="tile"
+                  className="h-16 w-16 text-[var(--glass-accent)] drop-shadow-[0_0_24px_var(--glass-accent-glow)]"
+                />
                 <p className="max-w-md text-sm leading-relaxed text-[var(--glass-text)]">
                   Welcome to Aurora. Set up a few playback and appearance
                   preferences now, or skip and change them later in Settings.
@@ -319,6 +320,7 @@ export function OnboardingModal() {
               </div>
             ) : (
               <div className="space-y-3">
+                <AuroraLogo className="h-10 w-10 text-[var(--term-border-bright)]" />
                 <p className="text-sm leading-relaxed text-[var(--term-text-bright)]">
                   Welcome to Aurora. Set up a few playback and appearance preferences
                   now, or skip and change them later in Settings.

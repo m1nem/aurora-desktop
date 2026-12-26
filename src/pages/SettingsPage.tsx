@@ -19,6 +19,7 @@ import {
 } from '@/lib/api';
 import { themeById } from '@/lib/themes';
 import { UiModeSelector } from '@/components/UiModeSelector';
+import { AuroraLogo } from '@/components/AuroraLogo';
 import { useDependencyInstallerStore } from '@/store/useDependencyInstallerStore';
 import { Button } from '@/components/ui/Button';
 import {
@@ -319,7 +320,8 @@ export default function SettingsPage() {
     <div className="space-y-5 font-mono text-xs max-w-3xl">
       {/* Settings Header */}
       <div className="border border-[var(--term-border)] bg-[var(--term-bg-panel)] p-4">
-        <h1 className="text-base font-bold text-[var(--term-text-bright)]">
+        <h1 className="flex items-center gap-2 text-base font-bold text-[var(--term-text-bright)]">
+          <AuroraLogo className="h-5 w-5 text-[var(--term-border-bright)]" />
           Settings
         </h1>
         <p className="text-[var(--term-text-muted)] text-xs mt-1 leading-relaxed">

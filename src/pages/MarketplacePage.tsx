@@ -22,6 +22,7 @@ import {
   themeById,
 } from '@/lib/themes';
 import { UiModeSelector } from '@/components/UiModeSelector';
+import { AuroraLogo } from '@/components/AuroraLogo';
 import { WipBadge, WipBanner } from '@/components/WipBadge';
 import { UploadPluginModal } from '@/components/UploadPluginModal';
 import { EqualizerSettingsModal } from '@/components/EqualizerSettingsModal';
@@ -449,7 +450,8 @@ function MarketplaceContent() {
             <div className="text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-dim)]">
               AuroraMP / Marketplace
             </div>
-            <h1 className="mt-1 text-lg font-bold text-[var(--term-text-bright)]">
+            <h1 className="mt-1 flex items-center gap-2 text-lg font-bold text-[var(--term-text-bright)]">
+              <AuroraLogo className="h-5 w-5 text-[var(--term-border-bright)]" />
               Marketplace
             </h1>
             <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[var(--term-text-muted)]">

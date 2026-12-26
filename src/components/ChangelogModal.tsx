@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { X, Sparkles, ExternalLink, Check } from 'lucide-react';
+import { X, ExternalLink, Check } from 'lucide-react';
+import { AuroraLogo } from './AuroraLogo';
 import { APP_VERSION, GITHUB_URL, RELEASES_URL } from '@/lib/appInfo';
 import {
   compareVersions,
@@ -153,21 +154,24 @@ export function ChangelogManager() {
         className="glass-modal-panel flex max-h-[calc(100vh-48px)] w-full max-w-[640px] flex-col overflow-hidden border border-[var(--term-border-bright)] bg-[var(--term-bg-panel)] font-mono text-xs shadow-2xl outline-none"
       >
         <header className="glass-modal-header flex shrink-0 items-start justify-between gap-4 border-b border-[var(--term-border)] p-4 sm:px-6 sm:py-5">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1
-                id="changelog-title"
-                className="glass-modal-title text-base font-semibold text-[var(--term-text-bright)] outline-none sm:text-lg"
-              >
-                What&apos;s New in {versionLabel(APP_VERSION)}
-              </h1>
-              {!pendingVersion && (
-                <Sparkles className="h-3.5 w-3.5 text-[var(--term-border-bright)]" />
-              )}
+          <div className="flex min-w-0 items-center gap-3">
+            <AuroraLogo
+              variant="tile"
+              className="h-10 w-10 text-[var(--term-border-bright)]"
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1
+                  id="changelog-title"
+                  className="glass-modal-title text-base font-semibold text-[var(--term-text-bright)] outline-none sm:text-lg"
+                >
+                  What&apos;s New in {versionLabel(APP_VERSION)}
+                </h1>
+              </div>
+              <span className="glass-pill mt-2 inline-flex text-[10px] font-medium text-[var(--term-text-muted)]">
+                {rangeLabel}
+              </span>
             </div>
-            <span className="glass-pill mt-2 inline-flex text-[10px] font-medium text-[var(--term-text-muted)]">
-              {rangeLabel}
-            </span>
           </div>
           <button
             type="button"

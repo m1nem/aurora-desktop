@@ -10,6 +10,7 @@ import { FullModeVisualizer } from './FullModeVisualizer';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { thumbnailUrl } from '@/lib/media';
 import { TrackArt } from './TrackArt';
+import { AuroraLogo } from './AuroraLogo';
 import { SkipBack, SkipForward, Play, Pause, Volume2, VolumeX, X } from 'lucide-react';
 
 interface NowPlayingScreenProps {
@@ -110,7 +111,9 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
   return (
     <div className={`glass-overlay fixed inset-x-0 bottom-0 top-9 z-[150] flex flex-col overflow-hidden bg-[var(--term-bg)] font-mono text-[var(--term-text)]`}>
       <header className="flex shrink-0 items-center justify-between border-b border-[var(--term-border)] px-4 py-2">
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <AuroraLogo className="h-5 w-5 text-[var(--term-border-bright)]" />
+          <div className="min-w-0">
           <div className={glass
             ? 'text-[10px] font-medium tracking-[0.16em] text-[var(--term-text-muted)]'
             : 'text-[10px] uppercase tracking-[0.25em] text-[var(--term-text-muted)]'}>
@@ -118,6 +121,7 @@ export function NowPlayingScreen({ open, onClose }: NowPlayingScreenProps) {
           </div>
           <div className="truncate text-sm font-semibold text-[var(--term-text-bright)]">
             {currentTrack?.title ?? 'No track loaded'}
+          </div>
           </div>
         </div>
         {glass ? (
