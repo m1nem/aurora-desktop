@@ -51,7 +51,7 @@ export function FullModeVisualizer({
     const capture = nativeAudio.startVisualizationCapture();
     visualizationTimer = window.setInterval(() => {
       if (!disposed) void nativeAudio.refreshVisualization();
-    }, 50);
+    }, 100);
 
     if (capture && !capture.supported) {
       showToast(

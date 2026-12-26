@@ -1022,7 +1022,7 @@ class NativeAudioController {
       } finally {
         this._pollInFlight = false;
       }
-    }, 200);
+    }, 250);
   }
 
   private stopPolling(): void {
