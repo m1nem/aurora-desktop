@@ -627,7 +627,7 @@ pub async fn search_fallback(
     Ok(results)
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtDlpStatus {
     pub available: bool,

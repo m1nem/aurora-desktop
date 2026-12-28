@@ -1,22 +1,29 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use iced::{Task, window};
 use iced::widget::image::Handle as ImageHandle;
 
 use crate::backend::audio_engine::{
     AudioEngineState, AudioOutputState, AudioPlaybackState, audio_get_state,
-    audio_list_output_devices, audio_pause, audio_play, audio_resume, audio_seek,
-    audio_set_equalizer, audio_set_normalization_enabled, audio_set_output_device,
-    audio_set_visualization_enabled, audio_set_volume, audio_stop,
+    audio_get_visualization, audio_list_output_devices, audio_pause, audio_play,
+    audio_resume, audio_seek, audio_set_equalizer, audio_set_normalization_enabled,
+    audio_set_output_device, audio_set_visualization_enabled, audio_set_volume, audio_stop,
 };
 use crate::backend::database::{Db, now_ms};
 use crate::backend::media::mime;
+use crate::backend::media::{download, installer, ytdlp};
+use crate::backend::media::ytdlp::YtDlpStatus;
 use crate::backend::media_controls::{MediaControlsHandle, MediaEvent};
 use crate::backend::models::library::{CsvPlaylistRow, Playlist};
-use crate::backend::models::track::Track;
+use crate::backend::models::track::{SearchResult, Track};
+use crate::backend::networking::lyrics::BestLyrics;
+use crate::backend::networking::lyrics_parse::{ParsedLyrics, parse_lyrics};
+use crate::backend::networking::romanization::{Detection, RomanizedLyrics, detect, romanize_lines};
+use crate::backend::networking::ytmusic;
 use crate::backend::storage::paths::AppPaths;
 use crate::changelog::{ChangelogResult, compare_versions, fetch_changelog};
 use crate::persistence::{
@@ -24,6 +31,9 @@ use crate::persistence::{
 };
 use crate::settings::{AppSettings, FLAT_EQUALIZER_GAINS};
 use crate::theme::{APP_VERSION, ThemeId, Tokens, UiMode};
+use crate::ui::visualizer::VisualizerState;
+use iced::futures::channel::mpsc;
+use serde_json::Value;
 
 pub const LOCAL_USER: &str = "native-local";
 
@@ -198,6 +208,108 @@ impl Default for OnboardingState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    Music,
+    External,
+}
+
+impl SearchMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchMode::Music => "music",
+            SearchMode::External => "external",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadStatus {
+    Pending,
+    Downloading,
+    Completed,
+    Failed,
+}
+
+impl DownloadStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DownloadStatus::Pending => "pending",
+            DownloadStatus::Downloading => "downloading",
+            DownloadStatus::Completed => "completed",
+            DownloadStatus::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadJob {
+    pub status: DownloadStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueStatus {
+    Idle,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastItem {
+    pub id: u64,
+    pub message: String,
+    pub created: Instant,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LyricsState {
+    pub open: bool,
+    pub loading: bool,
+    pub fetch_key: Option<String>,
+    pub track_id: Option<String>,
+    pub result: Option<BestLyrics>,
+    pub selected_candidate: Option<String>,
+    pub picker_open: bool,
+    pub raw: String,
+    pub parsed: Option<ParsedLyrics>,
+    pub detection: Option<Detection>,
+    pub romanized: Option<RomanizedLyrics>,
+    pub romanization_error: Option<String>,
+    pub error: Option<String>,
+    pub retry_nonce: u32,
+    pub last_scroll_line: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstallerState {
+    pub open: bool,
+    pub plan: Option<Value>,
+    pub status: Option<YtDlpStatus>,
+    pub method: String,
+    pub loading: bool,
+    pub busy: bool,
+    pub logs: Vec<String>,
+    pub error: Option<String>,
+    pub copied: bool,
+}
+
+impl Default for InstallerState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            plan: None,
+            status: None,
+            method: "managed".to_string(),
+            loading: false,
+            busy: false,
+            logs: Vec::new(),
+            error: None,
+            copied: false,
+        }
+    }
+}
+
 pub struct App {
     pub window: Option<window::Id>,
     pub maximized: bool,
@@ -256,6 +368,32 @@ pub struct App {
     pub import_status: Option<String>,
     pub last_seen_version: Option<String>,
     pub now_ms: i64,
+    // Milestone C: lyrics, full mode, search, downloads, installer, toasts
+    pub lyrics: LyricsState,
+    pub full_mode_open: bool,
+    pub visualizer: VisualizerState,
+    pub search_mode: SearchMode,
+    pub search_query: String,
+    pub search_results: Option<Vec<SearchResult>>,
+    pub search_loading: bool,
+    pub search_error: Option<String>,
+    pub search_notice: Option<String>,
+    pub search_request_id: u64,
+    pub downloading_id: Option<String>,
+    pub download_selected: Vec<SearchResult>,
+    pub download_jobs: HashMap<String, DownloadJob>,
+    pub download_busy: bool,
+    pub download_queue_running: bool,
+    pub download_cancel_requested: bool,
+    pub download_cancel_flag: Arc<AtomicBool>,
+    pub download_current_id: Option<String>,
+    pub queue_status: QueueStatus,
+    pub download_queue_expanded: bool,
+    pub installer: InstallerState,
+    pub ytdlp_status: Option<YtDlpStatus>,
+    pub ytdlp_status_loading: bool,
+    pub toasts: Vec<ToastItem>,
+    pub toast_counter: u64,
 }
 
 #[derive(Clone)]
@@ -288,6 +426,7 @@ pub enum Message {
     Previous,
     SeekChanged(f32),
     SeekCommit,
+    SeekTo(f64),
     VolumeChanged(f32),
     ToggleShuffle,
     CycleRepeat,
@@ -358,6 +497,73 @@ pub enum Message {
     OpenChangelog,
     DismissChangelog,
     ChangelogLoaded(ChangelogResult),
+    // lyrics
+    OpenLyrics,
+    CloseLyrics,
+    LyricsRetry,
+    LyricsLoaded {
+        track_id: String,
+        key: String,
+        result: Result<Option<BestLyrics>, String>,
+    },
+    LyricsSelectCandidate(String),
+    ToggleLyricsPicker,
+    // full mode
+    OpenFullMode,
+    CloseFullMode,
+    Frame,
+    Key(iced::keyboard::Key),
+    // search and downloads
+    SearchModeChanged(SearchMode),
+    SearchQueryChanged(String),
+    SearchSubmit,
+    SearchFinished {
+        request_id: u64,
+        result: Result<Vec<SearchResult>, String>,
+    },
+    SearchClearQuery,
+    SearchClearResults,
+    SearchDismissNotice,
+    DownloadSingle(String),
+    DownloadSingleFinished {
+        item_id: String,
+        result: Result<Track, String>,
+    },
+    AddDownloadSelection(SearchResult),
+    RemoveDownloadSelection(String),
+    ClearDownloadSelection,
+    ToggleDownloadQueue,
+    RunDownloadQueue(bool),
+    CancelDownloadQueue,
+    DownloadQueueItemStarted(String),
+    DownloadQueueItemCompleted {
+        item_id: String,
+        track: Track,
+    },
+    DownloadQueueItemFailed {
+        item_id: String,
+        error: String,
+    },
+    DownloadQueueFinished { cancelled: bool },
+    // installer
+    OpenInstaller,
+    CloseInstaller,
+    InstallerRefresh,
+    InstallerPlanLoaded {
+        result: Result<Value, String>,
+        preserve_error: bool,
+    },
+    InstallerMethodChanged(String),
+    InstallerInstall,
+    InstallerProgress(String),
+    InstallerFinished(Result<Value, String>),
+    InstallerClearLogs,
+    InstallerCopyCommands,
+    InstallerCopyReset,
+    // settings status and notifications
+    RefreshYtdlpStatus,
+    YtdlpStatusLoaded(YtDlpStatus),
+    DismissToast(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,6 +682,31 @@ impl App {
             import_status: None,
             last_seen_version: None,
             now_ms: now_ms(),
+            lyrics: LyricsState::default(),
+            full_mode_open: false,
+            visualizer: VisualizerState::default(),
+            search_mode: SearchMode::Music,
+            search_query: String::new(),
+            search_results: None,
+            search_loading: false,
+            search_error: None,
+            search_notice: None,
+            search_request_id: 0,
+            downloading_id: None,
+            download_selected: Vec::new(),
+            download_jobs: HashMap::new(),
+            download_busy: false,
+            download_queue_running: false,
+            download_cancel_requested: false,
+            download_cancel_flag: Arc::new(AtomicBool::new(false)),
+            download_current_id: None,
+            queue_status: QueueStatus::Idle,
+            download_queue_expanded: false,
+            installer: InstallerState::default(),
+            ytdlp_status: None,
+            ytdlp_status_loading: false,
+            toasts: Vec::new(),
+            toast_counter: 0,
         };
 
         let task = Task::batch([
@@ -840,6 +1071,22 @@ impl App {
         );
         self.media.set_playback("playing", 0.0);
 
+        let lyrics_open = self.lyrics.open;
+        let full_open = self.full_mode_open;
+        let track_changed = self.lyrics.track_id.as_deref() != Some(track.id.as_str());
+        if track_changed {
+            self.lyrics = LyricsState {
+                open: lyrics_open,
+                ..Default::default()
+            };
+            self.visualizer.reset();
+        }
+        let lyrics_task = if track_changed && (lyrics_open || full_open) {
+            self.ensure_lyrics_loaded(false)
+        } else {
+            Task::none()
+        };
+
         let audio = Arc::clone(&self.audio);
         let volume = self.volume;
         let path_string = path.to_string_lossy().to_string();
@@ -881,7 +1128,7 @@ impl App {
         };
 
         let save_task = self.spawn_library_save();
-        Task::batch([play_task, cover_task, save_task])
+        Task::batch([play_task, cover_task, save_task, lyrics_task])
     }
 
     fn step_queue(&mut self, direction: isize, natural_end: bool) -> Task<Message> {
@@ -1023,19 +1270,47 @@ impl App {
             }
             Message::WindowClose => self.close_window(),
             Message::Route(route) => {
+                let refresh_status = route == Route::Settings;
                 self.route = route;
                 self.add_menu_track = None;
-                Task::none()
+                if refresh_status {
+                    self.refresh_ytdlp_status_internal()
+                } else {
+                    Task::none()
+                }
             }
             Message::OpenExternal(url) => {
                 let _ = std::process::Command::new("xdg-open").arg(url).spawn();
                 Task::none()
             }
             Message::Tick => {
+                if let Some(message) = self.toast.take() {
+                    self.push_toast(message);
+                }
+                let now = Instant::now();
+                self.toasts.retain(|toast| {
+                    now.saturating_duration_since(toast.created) < Duration::from_millis(4500)
+                });
                 let events = self.media.drain_events();
                 let mut tasks = Vec::new();
                 for event in events {
                     tasks.push(self.apply_media(event));
+                }
+                if self.lyrics.open || self.full_mode_open {
+                    if let Some(parsed) = self.lyrics.parsed.as_ref() {
+                        if !parsed.lines.is_empty() {
+                            let active = crate::ui::lyrics_view::active_line_index(
+                                &parsed.lines,
+                                self.playback.position,
+                            );
+                            if active >= 0 && self.lyrics.last_scroll_line != Some(active as usize) {
+                                self.lyrics.last_scroll_line = Some(active as usize);
+                                let ratio = ((active as f32 + 0.5) / parsed.lines.len() as f32)
+                                    .clamp(0.0, 1.0);
+                                tasks.push(crate::ui::lyrics_view::scroll_to_task(ratio));
+                            }
+                        }
+                    }
                 }
                 if !self.state_query_in_flight && self.current.is_some() {
                     self.state_query_in_flight = true;
@@ -1171,6 +1446,30 @@ impl App {
                 if self.changelog.open {
                     tasks.push(self.fetch_changelog_task());
                 }
+                tasks.push(self.refresh_ytdlp_status_internal());
+                if std::env::var_os("AURORA_SEARCH_EXTERNAL").is_some() {
+                    self.route = Route::Search;
+                    self.search_mode = SearchMode::External;
+                }
+                if let Ok(query) = std::env::var("AURORA_SEARCH_QUERY") {
+                    if !query.trim().is_empty() {
+                        self.route = Route::Search;
+                        self.search_query = query;
+                        tasks.push(self.submit_search_internal());
+                    }
+                }
+                if std::env::var_os("AURORA_SHOW_INSTALLER").is_some() {
+                    tasks.push(self.open_installer_internal());
+                }
+                if std::env::var_os("AURORA_OPEN_LYRICS").is_some() {
+                    self.lyrics.open = true;
+                    tasks.push(self.ensure_lyrics_loaded(false));
+                }
+                if std::env::var_os("AURORA_FULL_MODE").is_some() {
+                    self.full_mode_open = true;
+                    self.visualizer.reset();
+                    tasks.push(self.ensure_lyrics_loaded(false));
+                }
                 Task::batch(tasks)
             }
             Message::ThumbnailsLoaded(items) => {
@@ -1180,11 +1479,16 @@ impl App {
                 Task::none()
             }
             Message::Toast(message) => {
-                self.toast = Some(message);
+                self.push_toast(message);
                 Task::none()
             }
             Message::ClearToast => {
                 self.toast = None;
+                self.toasts.clear();
+                Task::none()
+            }
+            Message::DismissToast(id) => {
+                self.toasts.retain(|toast| toast.id != id);
                 Task::none()
             }
             Message::PlayTrack(id) => self.play_track_by_id(&id),
@@ -1242,6 +1546,7 @@ impl App {
                 self.seeking = false;
                 Task::none()
             }
+            Message::SeekTo(position) => self.seek_absolute(position),
             Message::VolumeChanged(value) => self.set_volume(value),
             Message::ToggleShuffle => {
                 self.shuffle = !self.shuffle;
@@ -1574,6 +1879,7 @@ impl App {
             }
             Message::SetLyricsMode(mode) => {
                 self.settings.lyrics_display_mode = mode;
+                self.update_lyrics_romanization();
                 self.apply_settings_change()
             }
             Message::SetVisualization(enabled) => {
@@ -1779,8 +2085,945 @@ impl App {
                 }
                 Task::none()
             }
+            // ---- Milestone C: lyrics ----
+            Message::OpenLyrics => {
+                self.lyrics.open = true;
+                self.ensure_lyrics_loaded(false)
+            }
+            Message::CloseLyrics => {
+                self.lyrics.open = false;
+                Task::none()
+            }
+            Message::LyricsRetry => {
+                self.lyrics.retry_nonce = self.lyrics.retry_nonce.saturating_add(1);
+                self.lyrics.picker_open = false;
+                self.ensure_lyrics_loaded(true)
+            }
+            Message::LyricsLoaded {
+                track_id,
+                key,
+                result,
+            } => {
+                if self.lyrics.fetch_key.as_deref() != Some(key.as_str())
+                    || self.current.as_ref().map(|track| track.id.as_str()) != Some(track_id.as_str())
+                {
+                    return Task::none();
+                }
+                self.lyrics.loading = false;
+                match result {
+                    Ok(Some(best)) => {
+                        self.lyrics.error = None;
+                        self.lyrics.selected_candidate = best.candidates.first().map(|c| c.id.clone());
+                        self.lyrics.result = Some(best);
+                        self.recompute_lyrics_parsed();
+                    }
+                    Ok(None) => {
+                        self.lyrics.error = None;
+                        self.lyrics.result = None;
+                        self.lyrics.selected_candidate = None;
+                        self.lyrics.raw.clear();
+                        self.lyrics.parsed = None;
+                        self.lyrics.detection = None;
+                        self.lyrics.romanized = None;
+                        self.lyrics.romanization_error = None;
+                        self.lyrics.last_scroll_line = None;
+                    }
+                    Err(error) => {
+                        self.lyrics.error = Some(error);
+                        self.lyrics.result = None;
+                        self.lyrics.raw.clear();
+                        self.lyrics.parsed = None;
+                        self.lyrics.detection = None;
+                        self.lyrics.romanized = None;
+                    }
+                }
+                Task::none()
+            }
+            Message::LyricsSelectCandidate(id) => {
+                self.lyrics.selected_candidate = Some(id);
+                self.lyrics.picker_open = false;
+                self.recompute_lyrics_parsed();
+                Task::none()
+            }
+            Message::ToggleLyricsPicker => {
+                self.lyrics.picker_open = !self.lyrics.picker_open;
+                Task::none()
+            }
+            // ---- Milestone C: full mode, visualizer, keyboard ----
+            Message::OpenFullMode => {
+                self.full_mode_open = true;
+                self.visualizer.reset();
+                self.ensure_lyrics_loaded(false)
+            }
+            Message::CloseFullMode => {
+                self.full_mode_open = false;
+                Task::none()
+            }
+            Message::Frame => {
+                if self.full_mode_open && self.settings.visualization_enabled {
+                    let levels = audio_get_visualization(&self.audio);
+                    self.visualizer
+                        .tick([levels.bass, levels.mid, levels.treble, levels.rms]);
+                }
+                Task::none()
+            }
+            Message::Key(key) => {
+                match key.as_ref() {
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
+                        if self.installer.open {
+                            if !self.installer.busy {
+                                return self.close_installer_internal();
+                            }
+                        } else if self.full_mode_open {
+                            self.full_mode_open = false;
+                        } else if self.lyrics.open {
+                            self.lyrics.open = false;
+                        }
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::F11) => {
+                        if self.full_mode_open {
+                            self.full_mode_open = false;
+                        }
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Space) => {
+                        if self.full_mode_open {
+                            return self.toggle_playback();
+                        }
+                    }
+                    iced::keyboard::Key::Character(ch) => {
+                        if self.full_mode_open && ch.eq_ignore_ascii_case("f") {
+                            self.full_mode_open = false;
+                        } else if !self.full_mode_open
+                            && self.lyrics.open
+                            && ch.eq_ignore_ascii_case("q")
+                        {
+                            self.lyrics.open = false;
+                        }
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+            // ---- Milestone C: search and downloads ----
+            Message::SearchModeChanged(mode) => {
+                self.search_mode = mode;
+                self.search_query.clear();
+                self.search_results = None;
+                self.search_error = None;
+                self.search_notice = None;
+                self.search_loading = false;
+                self.search_request_id = self.search_request_id.saturating_add(1);
+                Task::none()
+            }
+            Message::SearchQueryChanged(value) => {
+                self.search_query = value;
+                Task::none()
+            }
+            Message::SearchSubmit => self.submit_search_internal(),
+            Message::SearchFinished {
+                request_id,
+                result,
+            } => {
+                if request_id != self.search_request_id {
+                    return Task::none();
+                }
+                self.search_loading = false;
+                match result {
+                    Ok(results) => {
+                        self.search_error = None;
+                        self.search_notice = None;
+                        let thumbs = results
+                            .iter()
+                            .map(|item| (item.id.clone(), item.thumbnail.clone()))
+                            .collect::<Vec<_>>();
+                        self.search_results = Some(results);
+                        self.thumbnail_urls_task(thumbs)
+                    }
+                    Err(error) => {
+                        self.search_error = Some(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::SearchClearQuery => {
+                self.search_query.clear();
+                Task::none()
+            }
+            Message::SearchClearResults => {
+                self.search_results = None;
+                Task::none()
+            }
+            Message::SearchDismissNotice => {
+                self.search_notice = None;
+                Task::none()
+            }
+            Message::DownloadSingle(id) => self.download_single_internal(&id),
+            Message::DownloadSingleFinished { item_id, result } => {
+                self.download_busy = false;
+                self.downloading_id = None;
+                match result {
+                    Ok(track) => {
+                        if self.download_selected.iter().any(|item| item.id == item_id) {
+                            self.download_jobs.insert(
+                                item_id,
+                                DownloadJob {
+                                    status: DownloadStatus::Completed,
+                                    error: None,
+                                },
+                            );
+                        }
+                        self.search_notice = None;
+                        self.upsert_track(track.clone());
+                        let mut tasks = vec![self.spawn_library_save()];
+                        let thumb = vec![(track.id.clone(), track.thumbnail.clone())];
+                        tasks.push(self.thumbnail_urls_task(thumb));
+                        tasks.push(self.play_track_by_id(&track.id));
+                        Task::batch(tasks)
+                    }
+                    Err(error) => {
+                        if self.download_selected.iter().any(|item| item.id == item_id) {
+                            self.download_jobs.insert(
+                                item_id,
+                                DownloadJob {
+                                    status: DownloadStatus::Failed,
+                                    error: Some(error.clone()),
+                                },
+                            );
+                        }
+                        self.search_notice = Some(format!("Download failed: {error}"));
+                        Task::none()
+                    }
+                }
+            }
+            Message::AddDownloadSelection(item) => {
+                if !self.download_selected.iter().any(|entry| entry.id == item.id) {
+                    self.download_jobs
+                        .entry(item.id.clone())
+                        .or_insert(DownloadJob {
+                            status: DownloadStatus::Pending,
+                            error: None,
+                        });
+                    self.download_selected.push(item);
+                    self.queue_status = QueueStatus::Idle;
+                }
+                Task::none()
+            }
+            Message::RemoveDownloadSelection(id) => {
+                if self.download_busy {
+                    return Task::none();
+                }
+                self.download_selected.retain(|item| item.id != id);
+                self.download_jobs.remove(&id);
+                Task::none()
+            }
+            Message::ClearDownloadSelection => {
+                if self.download_busy {
+                    return Task::none();
+                }
+                self.download_selected.clear();
+                self.download_jobs.clear();
+                self.download_cancel_requested = false;
+                self.download_cancel_flag.store(false, Ordering::Relaxed);
+                self.download_current_id = None;
+                self.queue_status = QueueStatus::Idle;
+                Task::none()
+            }
+            Message::ToggleDownloadQueue => {
+                self.download_queue_expanded = !self.download_queue_expanded;
+                Task::none()
+            }
+            Message::RunDownloadQueue(failed_only) => {
+                self.run_download_queue_internal(failed_only)
+            }
+            Message::CancelDownloadQueue => {
+                if self.download_queue_running {
+                    self.download_cancel_requested = true;
+                    self.download_cancel_flag.store(true, Ordering::Relaxed);
+                }
+                Task::none()
+            }
+            Message::DownloadQueueItemStarted(id) => {
+                self.download_current_id = Some(id.clone());
+                self.download_jobs.insert(
+                    id,
+                    DownloadJob {
+                        status: DownloadStatus::Downloading,
+                        error: None,
+                    },
+                );
+                Task::none()
+            }
+            Message::DownloadQueueItemCompleted { item_id, track } => {
+                self.download_jobs.insert(
+                    item_id.clone(),
+                    DownloadJob {
+                        status: DownloadStatus::Completed,
+                        error: None,
+                    },
+                );
+                self.upsert_track(track.clone());
+                let save = self.spawn_library_save();
+                let thumbs = vec![(track.id.clone(), track.thumbnail.clone())];
+                let thumb_task = self.thumbnail_urls_task(thumbs);
+                Task::batch([save, thumb_task])
+            }
+            Message::DownloadQueueItemFailed { item_id, error } => {
+                self.download_jobs.insert(
+                    item_id,
+                    DownloadJob {
+                        status: DownloadStatus::Failed,
+                        error: Some(error),
+                    },
+                );
+                Task::none()
+            }
+            Message::DownloadQueueFinished { cancelled } => {
+                self.download_busy = false;
+                self.download_queue_running = false;
+                self.download_cancel_requested = false;
+                self.download_cancel_flag.store(false, Ordering::Relaxed);
+                self.download_current_id = None;
+                self.queue_status = if cancelled {
+                    QueueStatus::Cancelled
+                } else {
+                    QueueStatus::Completed
+                };
+                Task::none()
+            }
+            // ---- Milestone C: dependency installer ----
+            Message::OpenInstaller => self.open_installer_internal(),
+            Message::CloseInstaller => self.close_installer_internal(),
+            Message::InstallerRefresh => self.installer_refresh_internal(false),
+            Message::InstallerPlanLoaded {
+                result,
+                preserve_error,
+            } => {
+                self.installer.loading = false;
+                match result {
+                    Ok(value) => {
+                        self.apply_installer_payload(&value);
+                        if !preserve_error {
+                            self.installer.error = None;
+                        }
+                        self.installer_select_valid_method();
+                    }
+                    Err(error) => {
+                        if !preserve_error {
+                            self.installer.error = Some(error);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::InstallerMethodChanged(method) => {
+                if !self.installer.busy {
+                    self.installer.method = method;
+                    self.installer.copied = false;
+                }
+                Task::none()
+            }
+            Message::InstallerInstall => self.installer_install_internal(),
+            Message::InstallerProgress(line) => {
+                self.installer.logs.push(line);
+                if self.installer.logs.len() > 250 {
+                    let overflow = self.installer.logs.len() - 250;
+                    self.installer.logs.drain(0..overflow);
+                }
+                Task::none()
+            }
+            Message::InstallerFinished(result) => {
+                self.installer.busy = false;
+                match result {
+                    Ok(value) => {
+                        self.apply_installer_payload(&value);
+                        self.installer.error = None;
+                        self.installer_select_valid_method();
+                        self.push_toast("Dependencies installed and detected.".to_string());
+                        Task::none()
+                    }
+                    Err(error) => {
+                        self.installer.error = Some(error);
+                        self.installer_refresh_internal(true)
+                    }
+                }
+            }
+            Message::InstallerClearLogs => {
+                self.installer.logs.clear();
+                Task::none()
+            }
+            Message::InstallerCopyCommands => {
+                let commands = self.installer_selected_command_lines();
+                if commands.is_empty() {
+                    return Task::none();
+                }
+                self.installer.copied = true;
+                self.push_toast("Manual commands copied to clipboard.".to_string());
+                let clip = iced::clipboard::write::<Message>(commands.join("\n"));
+                let reset = Task::perform(
+                    async {
+                        tokio::time::sleep(Duration::from_millis(1800)).await;
+                    },
+                    |_| Message::InstallerCopyReset,
+                );
+                Task::batch([clip, reset])
+            }
+            Message::InstallerCopyReset => {
+                self.installer.copied = false;
+                Task::none()
+            }
+            Message::RefreshYtdlpStatus => self.refresh_ytdlp_status_internal(),
+            Message::YtdlpStatusLoaded(status) => {
+                self.ytdlp_status = Some(status);
+                self.ytdlp_status_loading = false;
+                Task::none()
+            }
             Message::Noop => Task::none(),
         }
+    }
+
+    fn push_toast(&mut self, message: impl Into<String>) {
+        let raw = message.into();
+        let text: String = raw.trim().chars().take(500).collect();
+        if text.is_empty() {
+            return;
+        }
+        while self.toasts.len() >= 5 {
+            self.toasts.remove(0);
+        }
+        self.toast_counter = self.toast_counter.saturating_add(1);
+        self.toasts.push(ToastItem {
+            id: self.toast_counter,
+            message: text,
+            created: Instant::now(),
+        });
+    }
+
+    fn lyrics_duration(&self) -> f64 {
+        if self.playback.duration > 0.0 {
+            return self.playback.duration;
+        }
+        self.current
+            .as_ref()
+            .map(|track| track.duration as f64)
+            .unwrap_or(0.0)
+    }
+
+    fn lyrics_cache_key(&self, track: &Track) -> String {
+        let rounded = self.lyrics_duration().max(0.0).round() as i64;
+        format!(
+            "{}|{}|{}|{}",
+            track.id, track.title, track.author, rounded
+        )
+    }
+
+    fn ensure_lyrics_loaded(&mut self, force: bool) -> Task<Message> {
+        let Some(track) = self.current.clone() else {
+            self.lyrics.loading = false;
+            return Task::none();
+        };
+        let key = self.lyrics_cache_key(&track);
+        if !force
+            && self.lyrics.fetch_key.as_deref() == Some(key.as_str())
+            && (self.lyrics.loading
+                || self.lyrics.result.is_some()
+                || self.lyrics.parsed.is_some()
+                || self.lyrics.error.is_some())
+        {
+            return Task::none();
+        }
+        self.lyrics.track_id = Some(track.id.clone());
+        self.lyrics.fetch_key = Some(key.clone());
+        self.lyrics.loading = true;
+        self.lyrics.error = None;
+        self.lyrics.result = None;
+        self.lyrics.selected_candidate = None;
+        self.lyrics.picker_open = false;
+        self.lyrics.raw.clear();
+        self.lyrics.parsed = None;
+        self.lyrics.detection = None;
+        self.lyrics.romanized = None;
+        self.lyrics.romanization_error = None;
+        self.lyrics.last_scroll_line = None;
+
+        let db = self.db.clone();
+        let title = track.title.clone();
+        let author = track.author.clone();
+        let album = track.album.clone().unwrap_or_default();
+        let duration = self.lyrics_duration();
+        let track_id = track.id.clone();
+        Task::perform(
+            async move {
+                if !force {
+                    if let Some(db) = &db {
+                        if let Some(value) = crate::persistence::read_lyrics_cache(db, &key).await {
+                            if let Ok(best) = serde_json::from_value::<BestLyrics>(value) {
+                                return Message::LyricsLoaded {
+                                    track_id,
+                                    key,
+                                    result: Ok(Some(best)),
+                                };
+                            }
+                        }
+                    }
+                }
+                let result = crate::backend::networking::lyrics::fetch_best_lyrics(
+                    &title, &author, &album, duration,
+                )
+                .await;
+                match result {
+                    Ok(Some(best)) => {
+                        if let Some(db) = &db {
+                            if let Ok(value) = serde_json::to_value(&best) {
+                                crate::persistence::write_lyrics_cache(db, &key, &value).await;
+                            }
+                        }
+                        Message::LyricsLoaded {
+                            track_id,
+                            key,
+                            result: Ok(Some(best)),
+                        }
+                    }
+                    Ok(None) => Message::LyricsLoaded {
+                        track_id,
+                        key,
+                        result: Ok(None),
+                    },
+                    Err(error) => Message::LyricsLoaded {
+                        track_id,
+                        key,
+                        result: Err(error),
+                    },
+                }
+            },
+            |msg| msg,
+        )
+    }
+
+    fn recompute_lyrics_parsed(&mut self) {
+        let Some(result) = self.lyrics.result.clone() else {
+            self.lyrics.raw.clear();
+            self.lyrics.parsed = None;
+            self.lyrics.detection = None;
+            self.lyrics.romanized = None;
+            return;
+        };
+        let selected = result
+            .candidates
+            .iter()
+            .find(|candidate| Some(&candidate.id) == self.lyrics.selected_candidate.as_ref())
+            .or_else(|| result.candidates.first());
+        let raw = selected
+            .and_then(|candidate| {
+                candidate
+                    .synced_lyrics
+                    .clone()
+                    .or_else(|| candidate.plain_lyrics.clone())
+            })
+            .unwrap_or_else(|| result.lyrics.clone());
+        self.lyrics.raw = raw.clone();
+        if raw.trim().is_empty() {
+            self.lyrics.parsed = None;
+            self.lyrics.detection = None;
+            self.lyrics.romanized = None;
+            return;
+        }
+        let parsed = parse_lyrics(&raw, self.lyrics_duration());
+        let detection = detect(&raw, None);
+        self.lyrics.parsed = Some(parsed);
+        self.lyrics.detection = Some(detection);
+        self.lyrics.romanized = None;
+        self.lyrics.romanization_error = None;
+        self.lyrics.last_scroll_line = None;
+        self.update_lyrics_romanization();
+    }
+
+    fn update_lyrics_romanization(&mut self) {
+        if self.settings.lyrics_display_mode != "romanized" {
+            return;
+        }
+        let Some(detection) = self.lyrics.detection.clone() else {
+            return;
+        };
+        if !detection.available || self.lyrics.romanized.is_some() {
+            return;
+        }
+        let Some(parsed) = self.lyrics.parsed.as_ref() else {
+            return;
+        };
+        let lines: Vec<String> = parsed.lines.iter().map(|line| line.text.clone()).collect();
+        self.lyrics.romanized = Some(romanize_lines(&lines, &detection));
+        self.lyrics.romanization_error = None;
+    }
+
+    fn submit_search_internal(&mut self) -> Task<Message> {
+        let query = self.search_query.trim().to_string();
+        if query.is_empty() || self.search_loading {
+            return Task::none();
+        }
+        if self.search_mode == SearchMode::External && !self.settings.plugins.yt_dlp {
+            self.search_error = Some(
+                "Enable the YouTube Downloader (yt-dlp) plugin in Marketplace before searching external sources."
+                    .to_string(),
+            );
+            return Task::none();
+        }
+        self.search_loading = true;
+        self.search_error = None;
+        self.search_request_id = self.search_request_id.saturating_add(1);
+        let request_id = self.search_request_id;
+        let mode = self.search_mode;
+        let paths = self.paths.clone();
+        Task::perform(
+            async move {
+                let result = match mode {
+                    SearchMode::Music => Ok(ytmusic::search_ytmusic(&query, 24).await),
+                    SearchMode::External => {
+                        ytdlp::search_fallback(&paths, &query, 24)
+                            .await
+                            .map_err(|error| error.message)
+                    }
+                };
+                Message::SearchFinished { request_id, result }
+            },
+            |msg| msg,
+        )
+    }
+
+    fn find_search_item(&self, id: &str) -> Option<SearchResult> {
+        self.search_results
+            .as_ref()
+            .and_then(|results| results.iter().find(|item| item.id == id).cloned())
+            .or_else(|| {
+                self.download_selected
+                    .iter()
+                    .find(|item| item.id == id)
+                    .cloned()
+            })
+    }
+
+    fn upsert_track(&mut self, track: Track) {
+        if let Some(existing) = self.tracks.iter_mut().find(|item| item.id == track.id) {
+            *existing = track;
+        } else {
+            self.tracks.push(track);
+        }
+        self.now_ms = now_ms();
+    }
+
+    fn download_single_internal(&mut self, item_id: &str) -> Task<Message> {
+        if self.download_busy {
+            self.push_toast("Another download is already in progress.".to_string());
+            return Task::none();
+        }
+        if !self.settings.plugins.yt_dlp {
+            self.search_notice = Some(
+                "Enable the YouTube Downloader (yt-dlp) plugin in Marketplace to download external audio."
+                    .to_string(),
+            );
+            return Task::none();
+        }
+        let Some(item) = self.find_search_item(item_id) else {
+            return Task::none();
+        };
+        self.download_busy = true;
+        self.downloading_id = Some(item.id.clone());
+        let paths = self.paths.clone();
+        let id = item.id.clone();
+        let title = item
+            .raw_title
+            .clone()
+            .unwrap_or_else(|| item.title.clone());
+        let author = item.author.clone();
+        let album = item.album.clone();
+        let thumbnail = if item.thumbnail.trim().is_empty() {
+            None
+        } else {
+            Some(item.thumbnail.clone())
+        };
+        let duration = Some(item.duration);
+        Task::perform(
+            async move {
+                let result = download::download_track(
+                    &paths,
+                    &id,
+                    &title,
+                    &author,
+                    album.as_deref(),
+                    duration,
+                    thumbnail.as_deref(),
+                )
+                .await
+                .map_err(|error| error.message);
+                Message::DownloadSingleFinished { item_id: id, result }
+            },
+            |msg| msg,
+        )
+    }
+
+    fn run_download_queue_internal(&mut self, failed_only: bool) -> Task<Message> {
+        if self.download_busy {
+            return Task::none();
+        }
+        if !self.settings.plugins.yt_dlp {
+            self.push_toast(
+                "Enable the YouTube Downloader (yt-dlp) plugin in Marketplace to start downloads."
+                    .to_string(),
+            );
+            return Task::none();
+        }
+        let items: Vec<SearchResult> = self
+            .download_selected
+            .iter()
+            .filter(|item| {
+                let status = self
+                    .download_jobs
+                    .get(&item.id)
+                    .map(|job| job.status)
+                    .unwrap_or(DownloadStatus::Pending);
+                if failed_only {
+                    status == DownloadStatus::Failed
+                } else {
+                    status != DownloadStatus::Completed && status != DownloadStatus::Downloading
+                }
+            })
+            .cloned()
+            .collect();
+        if items.is_empty() {
+            return Task::none();
+        }
+        self.download_busy = true;
+        self.download_queue_running = true;
+        self.download_cancel_requested = false;
+        self.download_cancel_flag.store(false, Ordering::Relaxed);
+        self.download_current_id = None;
+        self.queue_status = QueueStatus::Idle;
+        for item in &items {
+            self.download_jobs.insert(
+                item.id.clone(),
+                DownloadJob {
+                    status: DownloadStatus::Pending,
+                    error: None,
+                },
+            );
+        }
+        let paths = self.paths.clone();
+        let cancel = Arc::clone(&self.download_cancel_flag);
+        let (tx, rx) = mpsc::unbounded::<Message>();
+        let future = async move {
+            for item in items {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = tx.unbounded_send(Message::DownloadQueueFinished { cancelled: true });
+                    return;
+                }
+                let _ = tx.unbounded_send(Message::DownloadQueueItemStarted(item.id.clone()));
+                let title = item
+                    .raw_title
+                    .clone()
+                    .unwrap_or_else(|| item.title.clone());
+                let thumbnail = if item.thumbnail.trim().is_empty() {
+                    None
+                } else {
+                    Some(item.thumbnail.clone())
+                };
+                let result = download::download_track(
+                    &paths,
+                    &item.id,
+                    &title,
+                    &item.author,
+                    item.album.as_deref(),
+                    Some(item.duration),
+                    thumbnail.as_deref(),
+                )
+                .await
+                .map_err(|error| error.message);
+                match result {
+                    Ok(track) => {
+                        let _ = tx.unbounded_send(Message::DownloadQueueItemCompleted {
+                            item_id: item.id.clone(),
+                            track,
+                        });
+                    }
+                    Err(error) => {
+                        let _ = tx.unbounded_send(Message::DownloadQueueItemFailed {
+                            item_id: item.id.clone(),
+                            error,
+                        });
+                    }
+                }
+            }
+            let _ = tx.unbounded_send(Message::DownloadQueueFinished { cancelled: false });
+        };
+        Task::batch([
+            Task::run(rx, |msg| msg),
+            Task::perform(future, |_| Message::Noop),
+        ])
+    }
+
+    fn apply_installer_payload(&mut self, value: &Value) {
+        if let Some(status_value) = value.get("status").cloned() {
+            if let Ok(status) = serde_json::from_value::<YtDlpStatus>(status_value) {
+                self.ytdlp_status = Some(status.clone());
+                self.installer.status = Some(status);
+            }
+        }
+        if let Some(plan) = value.get("plan").cloned() {
+            self.installer.plan = Some(plan);
+        }
+    }
+
+    fn installer_method_available(&self, id: &str) -> bool {
+        self.installer
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.get("methods"))
+            .and_then(Value::as_array)
+            .map(|methods| {
+                methods.iter().any(|method| {
+                    method.get("id").and_then(Value::as_str) == Some(id)
+                        && method
+                            .get("available")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    fn installer_select_valid_method(&mut self) {
+        let Some(plan) = self.installer.plan.as_ref() else {
+            return;
+        };
+        let current = self.installer.method.clone();
+        let allowed = if current == "pip" {
+            true
+        } else {
+            self.installer_method_available(&current)
+        };
+        if allowed {
+            return;
+        }
+        let methods = plan.get("methods").and_then(Value::as_array);
+        let recommended = plan
+            .get("recommended")
+            .and_then(Value::as_str)
+            .unwrap_or("managed");
+        if self.installer_method_available(recommended) {
+            self.installer.method = recommended.to_string();
+            return;
+        }
+        if let Some(id) = methods
+            .and_then(|list| {
+                list.iter().find(|method| {
+                    method
+                        .get("available")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                })
+            })
+            .and_then(|method| method.get("id").and_then(Value::as_str))
+        {
+            self.installer.method = id.to_string();
+        } else {
+            self.installer.method = "managed".to_string();
+        }
+    }
+
+    fn installer_selected_command_lines(&self) -> Vec<String> {
+        self.installer
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.get("methods"))
+            .and_then(Value::as_array)
+            .and_then(|methods| {
+                methods.iter().find(|method| {
+                    method.get("id").and_then(Value::as_str)
+                        == Some(self.installer.method.as_str())
+                })
+            })
+            .and_then(|method| method.get("commands"))
+            .and_then(Value::as_array)
+            .map(|commands| {
+                commands
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn installer_refresh_internal(&mut self, preserve_error: bool) -> Task<Message> {
+        self.installer.loading = true;
+        if !preserve_error {
+            self.installer.error = None;
+        }
+        let paths = self.paths.clone();
+        Task::perform(
+            async move {
+                installer::dependency_install_plan(&paths)
+                    .await
+                    .map_err(|error| error.message)
+            },
+            move |result| Message::InstallerPlanLoaded {
+                result,
+                preserve_error,
+            },
+        )
+    }
+
+    fn open_installer_internal(&mut self) -> Task<Message> {
+        self.installer.open = true;
+        self.installer.loading = true;
+        self.installer.busy = false;
+        self.installer.error = None;
+        self.installer.logs.clear();
+        self.installer.copied = false;
+        self.installer.method = "managed".to_string();
+        self.installer_refresh_internal(false)
+    }
+
+    fn close_installer_internal(&mut self) -> Task<Message> {
+        if self.installer.busy {
+            return Task::none();
+        }
+        self.installer.open = false;
+        self.refresh_ytdlp_status_internal()
+    }
+
+    fn installer_install_internal(&mut self) -> Task<Message> {
+        if self.installer.busy || self.installer.loading {
+            return Task::none();
+        }
+        if self.installer.plan.is_none() {
+            return Task::none();
+        }
+        self.installer.busy = true;
+        self.installer.error = None;
+        self.installer.logs.clear();
+        self.installer.copied = false;
+        let method = self.installer.method.clone();
+        let paths = self.paths.clone();
+        let (tx, rx) = mpsc::unbounded::<Message>();
+        let progress_tx = tx.clone();
+        let progress: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| {
+            let _ = progress_tx.unbounded_send(Message::InstallerProgress(line));
+        });
+        let future = async move {
+            let result = installer::install_dependencies(&paths, method, &progress)
+                .await
+                .map_err(|error| error.message);
+            let _ = tx.unbounded_send(Message::InstallerFinished(result));
+        };
+        Task::batch([
+            Task::run(rx, |msg| msg),
+            Task::perform(future, |_| Message::Noop),
+        ])
+    }
+
+    fn refresh_ytdlp_status_internal(&mut self) -> Task<Message> {
+        self.ytdlp_status_loading = true;
+        let paths = self.paths.clone();
+        Task::perform(async move { ytdlp::status(&paths).await }, Message::YtdlpStatusLoaded)
     }
 
     fn compute_pending_version(&self) -> Option<String> {
@@ -1866,6 +3109,18 @@ impl App {
             )
             .filter(|t| !self.thumbnails_requested.contains(&t.id))
             .map(|t| (t.id.clone(), t.thumbnail.clone()))
+            .collect();
+        self.thumbnail_urls_task(recent)
+    }
+
+    fn thumbnail_urls_task(&mut self, items: Vec<(String, String)>) -> Task<Message> {
+        let recent: Vec<(String, String)> = items
+            .into_iter()
+            .filter(|(id, url)| {
+                !url.trim().is_empty()
+                    && url.starts_with("http")
+                    && !self.thumbnails_requested.contains(id)
+            })
             .collect();
         if recent.is_empty() {
             return Task::none();

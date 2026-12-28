@@ -257,6 +257,44 @@ pub async fn write_changelog_cache(db: &Db, value: &serde_json::Value) {
     let _ = db.set_meta(CHANGELOG_CACHE_KEY, &value.to_string()).await;
 }
 
+
+const LYRICS_CACHE_PREFIX: &str = "aurora_lyrics_v2:";
+const LYRICS_CACHE_INDEX_KEY: &str = "aurora_lyrics_v2:__index__";
+
+pub async fn read_lyrics_cache(db: &Db, key: &str) -> Option<serde_json::Value> {
+    let raw = db
+        .get_meta(&format!("{LYRICS_CACHE_PREFIX}{key}"))
+        .await
+        .ok()
+        .flatten()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub async fn write_lyrics_cache(db: &Db, key: &str, value: &serde_json::Value) {
+    let meta_key = format!("{LYRICS_CACHE_PREFIX}{key}");
+    if db.set_meta(&meta_key, &value.to_string()).await.is_err() {
+        return;
+    }
+    let mut index: Vec<String> = db
+        .get_meta(LYRICS_CACHE_INDEX_KEY)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    index.retain(|item| item != key);
+    index.push(key.to_string());
+    while index.len() > 12 {
+        let oldest = index.remove(0);
+        let _ = db
+            .set_meta(&format!("{LYRICS_CACHE_PREFIX}{oldest}"), "")
+            .await;
+    }
+    let _ = db
+        .set_meta(LYRICS_CACHE_INDEX_KEY, &serde_json::to_string(&index).unwrap_or_default())
+        .await;
+}
+
 pub fn is_webkit_available() -> bool {
     legacy_localstorage_paths().iter().any(|path| path.exists())
 }

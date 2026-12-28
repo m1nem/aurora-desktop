@@ -56,6 +56,16 @@ pub fn run() -> iced::Result {
         .run()
 }
 
-fn subscription(_app: &App) -> Subscription<Message> {
-    iced::time::every(state::tick_duration()).map(|_| Message::Tick)
+fn subscription(app: &App) -> Subscription<Message> {
+    let mut subscriptions = vec![
+        iced::time::every(state::tick_duration()).map(|_| Message::Tick),
+        iced::keyboard::listen().filter_map(|event| match event {
+            iced::keyboard::Event::KeyPressed { key, .. } => Some(Message::Key(key)),
+            _ => None,
+        }),
+    ];
+    if app.full_mode_open || app.lyrics.open {
+        subscriptions.push(iced::window::frames().map(|_| Message::Frame));
+    }
+    Subscription::batch(subscriptions)
 }

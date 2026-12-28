@@ -3,24 +3,46 @@ use iced::widget::{container, stack};
 use crate::state::{App, Message};
 
 pub fn overlay<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Message> {
+    let mut layers: Vec<Element<'a, Message>> = vec![base];
+    if let Some(queue) = crate::ui::download_queue::overlay(app) {
+        layers.push(queue);
+    }
+    if app.lyrics.open && !app.full_mode_open {
+        layers.push(lyrics::view(app));
+    }
+    if app.full_mode_open {
+        layers.push(crate::ui::full_mode::view(app));
+    }
+    if app.installer.open {
+        layers.push(installer::view(app));
+    }
     if let Some(onboarding) = &app.onboarding {
-        return stack(vec![base, onboarding::view(app, onboarding)]).into();
+        layers.push(onboarding::view(app, onboarding));
     }
     if app.changelog.open {
-        return stack(vec![base, changelog::view(app)]).into();
+        layers.push(changelog::view(app));
     }
     if app.equalizer_open {
-        return stack(vec![base, equalizer::view(app)]).into();
+        layers.push(equalizer::view(app));
     }
     if app.import_kind.is_some() {
-        return stack(vec![base, import_prompt::view(app)]).into();
+        layers.push(import_prompt::view(app));
     }
-    base
+    if let Some(toasts) = crate::ui::toast::overlay(app) {
+        layers.push(toasts);
+    }
+    if layers.len() == 1 {
+        layers.pop().unwrap_or_else(|| container(iced::widget::space()).width(Fill).height(Fill).into())
+    } else {
+        stack(layers).into()
+    }
 }
 
 pub mod changelog;
 pub mod equalizer;
 pub mod import_prompt;
+pub mod installer;
+pub mod lyrics;
 pub mod onboarding;
 
 #[allow(dead_code)]

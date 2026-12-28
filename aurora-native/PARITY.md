@@ -11,7 +11,7 @@ All work is in `aurora-native/`; the Tauri app remains intact.
 | `/library` Library | `03 LIBRARY` Library | exact | Exact header copy, Recover MP3s / Import MP3 / Import Folder, TrackList header/count/filter, rows, pagination, remove; native path prompt replaces HTML file picker |
 | `/playlists` Playlists | `04 PLAYLISTS` ListMusic | partial | Exact header, import CSV, create/export row, 3-col card grid, active playlist header/rename/Play All, duplicate-safe `entryIds`, reorder/remove, Exportify CSV local matching; YT Music match/download pending so unmatched CSV rows are reported, not downloaded |
 | `/settings` Settings | `06 SETTINGS` Settings | partial | Exact Appearance & Plugins, Lyrics Display, Full Mode Visualization, Window Title Bar, Audio Output, Volume Normalization, Discord RPC, YouTube Downloader, Setup, Storage sections; real Audio Output, 10-band DSP EQ, normalization, visualization, titlebar mode wired; theme gallery + inline EQ added per turn request; Discord/yt-dlp transport pending |
-| `/search` Search | `02 SEARCH` Search | pending (exact header layout) | Honest “Not yet ported” state; YouTube/YT Music and downloader pending |
+| `/search` Search | `02 SEARCH` Search | exact | Music Search (YouTube Music) + External yt-dlp modes, plugin-off panel, search bar, full-color result rows, download actions, notices, installer steering |
 | `/marketplace` Marketplace | `05 MARKETPLACE` Store | pending (exact header layout) | Honest “Not yet ported” state; plugin runtime/theme/CSS editor pending |
 | `/developers` Developers | footer `Dev Docs` / `[ DEV DOCS ]` | pending (exact header layout) | Honest “Not yet ported” state |
 | `/track/:id` Track details | Discord RPC deep link | pending (exact header layout) | Audio quality inspector/share link pending |
@@ -22,14 +22,14 @@ All work is in `aurora-native/`; the Tauri app remains intact.
 | --- | --- | --- |
 | TitleBar | 36px-class custom bar, logo + `aurora / route`, Ko-fi pill, 24px min/max/close circles | exact (Glass + Terminal; drag/min/max/close wired) |
 | Sidebar | Order Home/Search/Library/Playlists/Marketplace/Settings; Glass brand/pill, floating 24px card, What's New + v1.6.0 + unread, active theme/customize/dev docs card; Terminal AURORA_MP/LOCAL, numbered `>` rows, wrapped footer links | exact (both modes; no unread counter because changelog auto-open marks seen) |
-| Player dock | Glass floating 28px 3-column dock with cover/title/artist, circular transport, seek timestamps, Lyrics/Full pills, volume pill; Terminal fixed bracket controls + `[ SHUF ]`, `[ PLAY ]`, repeat modes, progress, `[ FULL ]`, `[ LYRICS ]`, VOL box | exact layout & real playback; Lyrics/Full open honest pending toast |
+| Player dock | Glass floating 28px 3-column dock with cover/title/artist, circular transport, seek timestamps, Lyrics/Full pills, volume pill; Terminal fixed bracket controls + `[ SHUF ]`, `[ PLAY ]`, repeat modes, progress, `[ FULL ]`, `[ LYRICS ]`, VOL box | exact layout & real playback; Lyrics and Full Mode open the ported views |
 | Onboarding | 7 steps: Welcome, Audio output, Equalizer, Appearance, Lyrics display, Music library, Ready; Glass stepper 1/7, Terminal step grid, Back/Skip/Continue/Finish | partial (full 7-step flow, settings wiring, audio/EQ/theme/titlebar/lyrics/library steps; native path prompt for import) |
 | What's New / Changelog | Real GitHub release/compare/tag fetch, cache TTL, rendered bullets, GitHub + Got it, auto-open on version upgrade | exact (native `reqwest` + meta cache key `aurora-changelog-cache-v1`) |
 | EqualizerSettingsModal | Glass/Terminal modal with enable switch, preset select, reset flat, 10 band sliders | partial (all controls usable inline in Settings; modal shell not used) |
 | Import / Add-to-Playlist | Native file picker, anchored playlist popover | adapted (path prompt modal / inline popover with same fields and actions) |
-| Dependency Installer | yt-dlp/ffmpeg installer with pkexec on Linux | pending |
-| Now Playing / Lyrics Panel | Fullscreen visualizer and lyrics drawer | pending (honest toast from dock) |
-| Toast / Download Queue / Plugin Runtime / Startup Files | Host toasts, queue bar, sandbox, OS open-with | toast present in state (minimal display pending); others pending |
+| Dependency Installer | yt-dlp/ffmpeg installer with pkexec on Linux | exact | Managed/system/pip methods, plan/status pills, command preview, streaming progress log, copy manual commands, re-check, toasts |
+| Now Playing / Lyrics Panel | Fullscreen visualizer and lyrics drawer | exact | LRCLIB/Lyrics.ovh fetch + SQLite cache, synced LRC with click-to-seek, candidate picker, pure-Rust romanization toggle, warnings; Full Mode canvas visualizer + controls + lyrics |
+| Toast / Download Queue / Plugin Runtime / Startup Files | Host toasts, queue bar, sandbox, OS open-with | toasts exact (stacked host, 4.5s auto-dismiss); download queue exact (selection, sequential queue, cancel, retry failed, clear); plugin runtime/startup files pending |
 
 ## Design Tokens
 
@@ -37,7 +37,7 @@ Ported from `src/styles/globals.css` + `ThemeInjector.tsx` + `themes.ts` into `t
 - Exact runtime `mixHex` token generation for all 6 presets (`Green Phosphor`, `Cool Monospace`, `Amber CRT`, `Crimson Night`, `Ultraviolet`, `Paper Mono`) and both modes.
 - `--term-*`, `--glass-*`, rgba surface/row/hover/input/border/highlight/shadow/accent/aurora/scrim/modal values; readable accent contrast; root `fontSize` drives Tailwind rem scaling (`t.s()`).
 - Glass aurora radial-gradient backdrop baked once per token change; pre-blurred embedded cover backdrop computed once per track change; square outer frame (`radius 0`), rounded inner Glass panels (24/18/16/12px, pills 999px), crisp 1px Terminal borders.
-- Typography: embedded JetBrains Mono regular/medium/semibold/bold; exact Lucide icon paths extracted from `lucide-react` and embedded via SVG handles; canonical AuroraMP monochrome mark + green phosphor tile.
+- Typography: embedded JetBrains Mono regular/medium/semibold/bold (Terminal + mono data UI) and Liberation Sans Regular/Bold (Glass UI sans); exact Lucide icon paths extracted from `lucide-react` and embedded via SVG handles; canonical AuroraMP monochrome mark + green phosphor tile.
 
 ## Backend Modules (`src-tauri/src`)
 
@@ -57,8 +57,8 @@ Ported from `src/styles/globals.css` + `ThemeInjector.tsx` + `themes.ts` into `t
 | `commands/*` | adapted | Auth/library/media/plugins/misc commands replaced by native `Message` handlers; auth/plugins handlers still pending |
 | `media_controls.rs` | adapted | `souvlaki` MPRIS2 worker kept alive for full lifetime with event queue; Tauri emit/get_webview_window replaced by iced tasks |
 | `state.rs` | adapted | App state replaces Tauri managed state; `AppState` DB/session settings loading via meta |
-| `networking/*` (youtube/ytmusic/lyrics) | pending | Phase 5/lyrics phase |
-| `media/{ytdlp,installer}.rs` | pending | Phase 5 |
+| `networking/*` (youtube/ytmusic/lyrics) | ported | LRCLIB + Lyrics.ovh fetch/cache/parse, YouTube Music search, yt-dlp fallback search, pure-Rust detection/romanization (pinyin + kana/Cyrillic/Hangul) |
+| `media/{ytdlp,installer,download}.rs` | ported | yt-dlp/ffmpeg status + managed/pip/system installer with streaming progress, yt-dlp download into library |
 | `auth/*` + `commands/auth.rs` | pending | scrypt/TOTP/2FA/keyring not yet wired to UI |
 | `discord/mod.rs` | pending | Settings section exists, IPC transport pending |
 | `jam/mod.rs` | pending | |

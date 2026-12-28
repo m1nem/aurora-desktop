@@ -36,6 +36,11 @@ pub const TRASH: &[u8] = include_bytes!("assets/icons/lucide/trash.svg");
 pub const UPLOAD: &[u8] = include_bytes!("assets/icons/lucide/upload.svg");
 pub const VOLUME_2: &[u8] = include_bytes!("assets/icons/lucide/volume-2.svg");
 pub const VOLUME_X: &[u8] = include_bytes!("assets/icons/lucide/volume-x.svg");
+pub const COPY: &[u8] = include_bytes!("assets/icons/lucide/copy.svg");
+pub const DOWNLOAD: &[u8] = include_bytes!("assets/icons/lucide/download.svg");
+pub const PACKAGE: &[u8] = include_bytes!("assets/icons/lucide/package.svg");
+pub const SQUARE_TERMINAL: &[u8] = include_bytes!("assets/icons/lucide/square-terminal.svg");
+pub const TRIANGLE_ALERT: &[u8] = include_bytes!("assets/icons/lucide/triangle-alert.svg");
 pub const X: &[u8] = include_bytes!("assets/icons/lucide/x.svg");
 
 pub fn by_name(name: &str) -> Option<&'static [u8]> {
@@ -73,6 +78,11 @@ pub fn by_name(name: &str) -> Option<&'static [u8]> {
         "upload" => UPLOAD,
         "volume-2" => VOLUME_2,
         "volume-x" => VOLUME_X,
+        "copy" => COPY,
+        "download" => DOWNLOAD,
+        "package" => PACKAGE,
+        "square-terminal" => SQUARE_TERMINAL,
+        "triangle-alert" => TRIANGLE_ALERT,
         "x" => X,
         _ => return None,
     })

@@ -541,12 +541,52 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 ytdlp_control,
-                iced::widget::text(
-                    "Not yet ported in native build — YouTube Music search and the yt-dlp/ffmpeg installer arrive in Phase 5."
-                )
-                .size(11.0)
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(if glass { g.text_muted } else { t.text_dim })),
+                {
+                    let status_line = match &app.ytdlp_status {
+                        Some(status) => format!(
+                            "yt-dlp: {}   ·   ffmpeg: {}",
+                            status
+                                .version
+                                .clone()
+                                .map(|v| format!("{} ({})", v, status.source.clone().unwrap_or_else(|| "detected".to_string())))
+                                .unwrap_or_else(|| if status.available { "Available".to_string() } else { "Missing".to_string() }),
+                            status
+                                .ffmpeg_version
+                                .clone()
+                                .map(|v| format!("{} ({})", v, status.ffmpeg_source.clone().unwrap_or_else(|| "detected".to_string())))
+                                .unwrap_or_else(|| if status.ffmpeg_available { "Available".to_string() } else { "Missing".to_string() }),
+                        ),
+                        None => "Checking installed yt-dlp and ffmpeg binaries…".to_string(),
+                    };
+                    let check: Element<'_, Message> = button(iced::widget::text(if glass { "Re-check" } else { "[ RE-CHECK ]" })
+                        .size(if glass { 11.0 } else { 10.0 })
+                        .font(ui_regular(app.settings.ui_mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted })))
+                        .padding([5, 10])
+                        .on_press(Message::RefreshYtdlpStatus)
+                        .style(move |_: &iced::Theme, status| btn_style(t, app.settings.ui_mode, ButtonKind::Subtle, status)).into();
+                    let install: Element<'_, Message> = button(iced::widget::text(if glass { "Install Dependencies" } else { "[ INSTALL DEPENDENCIES ]" })
+                        .size(if glass { 11.0 } else { 10.0 })
+                        .font(ui_regular(app.settings.ui_mode))
+                        .color(c(if glass { g.accent_contrast } else { t.invert_text })))
+                        .padding([5, 10])
+                        .on_press(Message::OpenInstaller)
+                        .style(move |_: &iced::Theme, status| btn_style(t, app.settings.ui_mode, ButtonKind::Primary, status)).into();
+                    let controls: Element<'_, Message> = row![
+                        iced::widget::text(status_line)
+                            .size(11.0)
+                            .font(ui_regular(app.settings.ui_mode))
+                            .color(c(if glass { g.text_muted } else { t.text_dim })),
+                        space().width(Fill),
+                        check,
+                        install,
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Fill)
+                    .into();
+                    controls
+                },
             ]
             .spacing(t.s(0.75))
             .width(Fill)

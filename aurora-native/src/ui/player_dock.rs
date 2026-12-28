@@ -286,11 +286,11 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     };
 
     let lyrics_btn = if app.settings.plugins.lyrics_overlay {
-        pill("Lyrics", icons::MIC, Message::Toast("Lyrics panel not yet ported in native build".to_string()), has_track)
+        pill("Lyrics", icons::MIC, Message::OpenLyrics, has_track)
     } else {
         Element::from(space().width(0))
     };
-    let full_btn = pill("Full", icons::MAXIMIZE_2, Message::Toast("Full Mode not yet ported in native build".to_string()), has_track);
+    let full_btn = pill("Full", icons::MAXIMIZE_2, Message::OpenFullMode, has_track);
 
     let mute_icon = if app.volume > 0.0 {
         icons::VOLUME_2
@@ -617,9 +617,9 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
         .into()
     };
 
-    let full_btn = term_btn("[ FULL ]", Message::Toast("Full Mode not yet ported in native build".to_string()), has_track);
+    let full_btn = term_btn("[ FULL ]", Message::OpenFullMode, has_track);
     let lyrics_btn = if app.settings.plugins.lyrics_overlay {
-        term_btn("[ LYRICS ]", Message::Toast("Lyrics panel not yet ported in native build".to_string()), has_track)
+        term_btn("[ LYRICS ]", Message::OpenLyrics, has_track)
     } else {
         Element::from(space().width(0))
     };

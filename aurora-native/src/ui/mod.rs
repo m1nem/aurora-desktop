@@ -1,10 +1,15 @@
 pub mod common;
+pub mod download_queue;
+pub mod full_mode;
 pub mod modals;
 pub mod player_dock;
+pub mod lyrics_view;
 pub mod sidebar;
+pub mod toast;
 pub mod titlebar;
 pub mod views;
 pub mod widgets;
+pub mod visualizer;
 
 use iced::widget::{column, container, image, scrollable, space, stack};
 use iced::{

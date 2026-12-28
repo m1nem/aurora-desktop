@@ -183,6 +183,10 @@ pub fn hex_to_rgb(value: &str) -> Option<(u8, u8, u8)> {
     ))
 }
 
+pub fn rgba_hex(value: &str, alpha: f32) -> Rgba {
+    hex(value).with_alpha(alpha)
+}
+
 pub fn hex(value: &str) -> Rgba {
     let (r, g, b) = hex_to_rgb(value).unwrap_or((0, 0, 0));
     Rgba::rgb(r, g, b)
