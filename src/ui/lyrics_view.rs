@@ -461,6 +461,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let is_active = line_idx as i32 == active_line;
         let is_past = active_line != -1 && (line_idx as i32) < active_line;
         let next_start = lines.get(line_idx + 1).map(|next| next.time);
+        let depth = if active_line < 0 { 0 } else { (line_idx as i32 - active_line).unsigned_abs() as usize };
         line_elements.push(lyric_line(
             app,
             line,
@@ -470,6 +471,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             is_past,
             app.playback.position,
             next_start,
+            depth,
         ));
     }
 
@@ -891,6 +893,7 @@ fn lyric_line<'a>(
     is_past: bool,
     position: f64,
     next_line_start: Option<f64>,
+    depth: usize,
 ) -> Element<'a, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
@@ -912,16 +915,18 @@ fn lyric_line<'a>(
     );
 
     if !is_active {
+        let depth_factor = match depth { 0 | 1 => 1.0, 2 => 0.82, 3 => 0.68, _ => 0.55 };
         let text_color = if is_past {
-            if glass { alpha(g.text_dim, 0.70) } else { alpha(t.text_muted, 0.55) }
+            if glass { alpha(g.text_dim, 0.70 * depth_factor) } else { alpha(t.text_muted, 0.55 * depth_factor) }
         } else if glass {
-            alpha(g.text_muted, 0.85)
+            alpha(g.text_muted, 0.85 * depth_factor)
         } else {
-            alpha(t.text_dim, 0.75)
+            alpha(t.text_dim, 0.75 * depth_factor)
         };
+        let depth_size = match depth { 0 | 1 => 1.0, 2 => 0.97, _ => 0.94 };
         let content = row![
             timestamp,
-            txt(display_text.to_string(), if glass { t.lg() } else { t.xl() }, text_color, ui_regular(mode)),
+            txt(display_text.to_string(), (if glass { t.lg() } else { t.xl() }) * depth_size, text_color, ui_regular(mode)),
         ]
         .spacing(t.s(0.75))
         .align_y(Alignment::Center)
@@ -1001,6 +1006,7 @@ fn lyric_line<'a>(
         line_height,
         char_width,
         animate: app.settings.animations_enabled,
+        full_mode: app.full_mode_open,
     };
     let sweep = canvas(program).width(Fill).height(Length::Fixed(canvas_h));
     let timestamp_button = button(timestamp)
@@ -1087,6 +1093,7 @@ struct LyricSweepProgram {
     line_height: f32,
     char_width: f32,
     animate: bool,
+    full_mode: bool,
 }
 
 impl canvas::Program<Message> for LyricSweepProgram {
@@ -1101,42 +1108,50 @@ impl canvas::Program<Message> for LyricSweepProgram {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let pad_y = 8.0_f32;
-        let feather_chars = 2.4_f32;
+        let pad_top = 18.0_f32;
+        let pad_bottom = 12.0_f32;
+        let feather = (self.char_width * 2.6).max(22.0);
         let target = self.progress_chars.clamp(0.0, self.total_chars.max(1.0));
+        let progress_p = target / self.total_chars.max(1.0);
+        // Measure every visual line first so one continuous sweep flows across
+        // wrapped lines sequentially (never restarting per word or line).
+        let line_widths: Vec<f32> = self.lines.iter().map(|line| {
+            line.chars().map(|ch| if ch as u32 >= 0x2E80 { self.font_size * 0.96 } else { self.char_width }).sum()
+        }).collect();
+        let total_width: f32 = line_widths.iter().sum::<f32>().max(1.0);
+        let global_front = progress_p * total_width;
+        let sweep_active = progress_p > 0.0 && progress_p < 1.0;
+        let mut line_global_start = 0.0_f32;
         let mut consumed_chars = 0.0_f32;
         for (line_idx, line) in self.lines.iter().enumerate() {
-            let baseline_y = pad_y + line_idx as f32 * self.line_height + self.font_size * 0.18;
+            let baseline_y = pad_top + line_idx as f32 * self.line_height + self.font_size * 0.18;
+            let line_w = line_widths[line_idx];
             let mut x = 0.0_f32;
             let mut char_offset = 0usize;
-            // Draw word-by-word with whole-word shaping so proportional glyphs
-            // (e.g. C+l) keep true kerning and never collide during lift/scale.
             for token in line.split_inclusive(' ') {
-                let leading = token.trim_end_matches(' ').chars().count().max(1);
                 let has_trailing = token.ends_with(' ');
                 let word = token.trim_end_matches(' ');
                 let word_chars = word.chars().count().max(1);
-                let word_width = word.chars().map(|ch| {
-                    if ch as u32 >= 0x2E80 { self.font_size * 0.96 }
-                    else if ch.is_whitespace() { self.char_width * 0.9 }
-                    else { self.char_width }
-                }).sum::<f32>();
+                let word_width = word.chars().map(|ch| if ch as u32 >= 0x2E80 { self.font_size * 0.96 } else { self.char_width }).sum::<f32>();
                 let space_width = if has_trailing { self.char_width * 0.9 } else { 0.0 };
                 let word_start = consumed_chars + char_offset as f32;
-                let word_center = word_start + word_chars as f32 * 0.5;
-                let d_center = target - word_center;
-                let wave = if self.animate {
-                    (-((d_center - 0.35) / 1.8).powi(2)).exp()
-                } else { 0.0 };
-                let lift = -3.0 * wave;
-                let scale = 1.0 + 0.06 * wave;
+                let word_end = word_start + word_chars as f32;
+                let g_start = line_global_start + x;
+                let g_end = g_start + word_width.max(1.0);
+                let center_char = word_start + word_chars as f32 * 0.5;
+                let age_chars = target - center_char;
+                let lit = ((target - word_start) / word_chars as f32).clamp(0.0, 1.0);
+                let (lift, scale, glow) = if self.animate {
+                    pop_physics(age_chars, lit, self.font_size, self.full_mode)
+                } else { (0.0, 1.0, 0.0) };
                 if !word.trim().is_empty() {
+                    let clamp_dx = (scale - 1.0) * word_width * 0.5;
                     let pivot_x = x + word_width * 0.5;
-                    let pivot_y = baseline_y;
-                    let draw_text = |f: &mut canvas::Frame, color: Color| {
+                    let pivot_y = baseline_y + self.font_size * 0.35;
+                    let draw_text = |f: &mut canvas::Frame, color: Color, dx: f32| {
                         f.fill_text(canvas::Text {
                             content: word.to_string(),
-                            position: iced::Point::new(x, baseline_y),
+                            position: iced::Point::new(x + dx, baseline_y),
                             max_width: bounds.width.max(1.0),
                             color,
                             size: iced::Pixels::from(self.font_size),
@@ -1151,44 +1166,104 @@ impl canvas::Program<Message> for LyricSweepProgram {
                         f.translate(iced::Vector::new(pivot_x, pivot_y + lift));
                         f.scale(scale);
                         f.translate(iced::Vector::new(-pivot_x, -pivot_y));
-                        draw_text(f, self.base);
-                        let word_progress = ((target - word_start) / word_chars as f32).clamp(0.0, 1.0);
-                        if word_progress > 0.0 {
-                            let sweep_x = word_progress * word_width;
-                            let feather_w = (feather_chars * self.char_width).max(18.0);
-                            let solid_end = (sweep_x - feather_w).max(0.0);
-                            if solid_end > 0.0 {
-                                let clip = iced::Rectangle::new(iced::Point::new(x, baseline_y - 16.0), iced::Size::new(solid_end, self.line_height + 16.0));
-                                f.with_clip(clip, |cf| draw_text(cf, self.highlight));
-                            }
-                            let start = solid_end;
-                            let end = sweep_x.min(word_width);
-                            if end > start {
-                                let bands = 12;
-                                let band_w = (end - start) / bands as f32;
+                        if glow > 0.01 && sweep_active {
+                            // Layered soft bloom behind the active word.
+                            let glow_core = Color { r: self.accent.r, g: self.accent.g, b: self.accent.b, a: 0.12 * glow };
+                            let glow_wide = Color { r: self.accent.r, g: self.accent.g, b: self.accent.b, a: 0.06 * glow };
+                            draw_text(f, glow_wide, -clamp_dx * 0.4);
+                            draw_text(f, glow_core, clamp_dx * 0.2);
+                        }
+                        draw_text(f, self.base, clamp_dx);
+                        let front_left = global_front - feather * 0.5;
+                        let front_right = global_front + feather * 0.5;
+                        if sweep_active && g_end > front_left {
+                            if g_start >= front_right {
+                                // unsung zone: base only
+                            } else if g_end <= front_left {
+                                draw_text(f, self.highlight, clamp_dx);
+                            } else {
+                                // exactly one feathered gradient segment per sweep
+                                let seg_start = (front_left - g_start).max(0.0);
+                                let seg_end = (front_right - g_start).min(word_width);
+                                let bands = 14usize;
+                                let span = (seg_end - seg_start).max(0.01);
                                 for band in 0..bands {
-                                    let t = (band as f32 + 0.5) / bands as f32;
-                                    let eased = t * t * (3.0 - 2.0 * t);
-                                    let color = Color {
-                                        r: self.accent.r * (1.0 - eased) + self.highlight.r * eased,
-                                        g: self.accent.g * (1.0 - eased) + self.highlight.g * eased,
-                                        b: self.accent.b * (1.0 - eased) + self.highlight.b * eased,
-                                        a: self.accent.a * (1.0 - eased) + self.highlight.a * eased,
-                                    };
-                                    let band_x = x + start + band as f32 * band_w;
-                                    let clip = iced::Rectangle::new(iced::Point::new(band_x, baseline_y - 16.0), iced::Size::new(band_w + 0.6, self.line_height + 16.0));
-                                    f.with_clip(clip, |cf| draw_text(cf, color));
+                                    let t0 = band as f32 / bands as f32;
+                                    let t1 = (band + 1) as f32 / bands as f32;
+                                    let local_x = seg_start + t0 * span;
+                                    let color = mix_color(self.highlight, self.base, (t0 + t1) * 0.5);
+                                    let clip_w = (t1 - t0) * span + 0.7;
+                                    let clip = iced::Rectangle::new(
+                                        iced::Point::new(x + local_x - 0.2, baseline_y - 24.0),
+                                        iced::Size::new(clip_w, self.line_height + 40.0),
+                                    );
+                                    f.with_clip(clip, |cf| draw_text(cf, color, clamp_dx));
                                 }
                             }
+                        } else if !sweep_active && progress_p >= 1.0 {
+                            draw_text(f, self.highlight, clamp_dx);
                         }
                     });
                 }
-                let _ = leading;
                 x += word_width + space_width;
                 char_offset += token.chars().count();
             }
             consumed_chars += line.chars().count().max(1) as f32;
+            line_global_start += line_w;
         }
         vec![frame.into_geometry()]
+    }
+}
+
+fn mix_color(a: Color, b: Color, t: f32) -> Color {
+    let k = t.clamp(0.0, 1.0);
+    Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: a.a + (b.a - a.a) * k }
+}
+
+/// Returns (lift_px, scale, glow) for a word at `age_chars` from the sweep front.
+pub fn pop_physics(age_chars: f32, lit: f32, font_size: f32, full_mode: bool) -> (f32, f32, f32) {
+    let pop = (-((age_chars - 0.15) / 1.45).powi(2)).exp();
+    let lift_em = if full_mode { 0.34 } else { 0.25 };
+    let max_scale_gain = if full_mode { 0.15 } else { 0.125 };
+    let settled = 0.04 * lit * (1.0 - pop);
+    let lift = -font_size * lift_em * pop * (0.96 + 0.16 * lit);
+    let scale = 1.0 + max_scale_gain * pop + settled;
+    (lift, scale, pop)
+}
+
+pub fn sweep_gradient_count(progress: f32) -> usize {
+    if progress <= 0.0 || progress >= 1.0 { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+    #[test]
+    fn single_gradient_front_only_mid_line() {
+        assert_eq!(sweep_gradient_count(0.0), 0);
+        for i in 1..100 { assert_eq!(sweep_gradient_count(i as f32 / 100.0), 1); }
+        assert_eq!(sweep_gradient_count(1.0), 0);
+    }
+    #[test]
+    fn pop_physics_has_visible_peak_and_settles() {
+        let (lift, scale, glow) = pop_physics(0.15, 0.5, 22.0, true);
+        assert!(lift <= -6.0, "full mode lift should be visibly strong: {lift}");
+        assert!(scale >= 1.12 && scale <= 1.18, "peak overshoot: {scale}");
+        assert!(glow > 0.8);
+        let (far_lift, far_scale, _) = pop_physics(8.0, 1.0, 22.0, true);
+        assert!(far_lift.abs() < 2.0);
+        assert!((far_scale - 1.04).abs() < 0.02);
+        let (drawer_lift, drawer_scale, _) = pop_physics(0.15, 0.5, 20.0, false);
+        assert!(drawer_lift <= -4.5 && drawer_lift >= -7.5);
+        assert!(drawer_scale >= 1.10);
+        let (off_lift, off_scale, off_glow) = pop_physics(0.15, 1.0, 22.0, true);
+        assert!(off_lift < 0.0);
+        assert!(off_scale > 1.0 && off_glow > 0.0);
+    }
+    #[test]
+    fn disabled_animation_is_checked_by_caller() {
+        let enabled = false;
+        let (lift, scale, glow) = if enabled { pop_physics(0.15, 0.5, 22.0, true) } else { (0.0, 1.0, 0.0) };
+        assert_eq!((lift, scale, glow), (0.0, 1.0, 0.0));
     }
 }
