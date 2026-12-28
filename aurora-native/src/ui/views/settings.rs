@@ -1317,6 +1317,12 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
         Message::ResetEqualizer,
         false,
     );
+    let open_modal = small_button(
+        app,
+        if glass { "Open Equalizer Modal" } else { "[ OPEN EQUALIZER MODAL ]" },
+        Message::OpenEqualizer,
+        false,
+    );
 
     let mut band_rows: Vec<Element<'_, Message>> = Vec::new();
     for row_idx in 0..5 {
@@ -1366,7 +1372,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
         .color(c(if glass { g.text_muted } else { t.text_muted })),
         divider(app),
         column(preset_rows).spacing(t.s(0.375)).width(Fill),
-        reset,
+        row![reset, open_modal].spacing(t.s(0.5)),
         column(band_rows).spacing(t.s(0.75)).width(Fill),
     ]
     .spacing(t.s(0.75))
