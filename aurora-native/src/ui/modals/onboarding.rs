@@ -8,8 +8,7 @@ use crate::settings::EQUALIZER_PRESETS;
 use crate::state::{App, ImportKind, Message, OnboardingState, Route};
 use crate::theme::{ThemeId, UiMode};
 use crate::ui::common::{
-    ButtonKind, btn_style, c, chunk_rows, glass_toggle, icon, logo_tile, panel_style, regular,
-    scroll_style, terminal_toggle, weight,
+    btn_style, ButtonKind, c, chunk_rows, glass_toggle, icon, logo_tile, panel_style, regular, scroll_style, terminal_toggle, ui_regular, ui_weight, weight,
 };
 
 const STEPS: [&str; 7] = [
@@ -37,11 +36,11 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
                 column![
                     iced::widget::text("First-Launch Setup")
                         .size(11.0)
-                        .font(weight(iced::font::Weight::Medium))
+                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
                         .color(c(g.text_muted)),
                     iced::widget::text(STEPS[step])
                         .size(t.lg())
-                        .font(weight(iced::font::Weight::Semibold))
+                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                         .color(c(g.text)),
                 ]
                 .spacing(2)
@@ -73,11 +72,11 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
                 column![
                     iced::widget::text("AURORA_MP / FIRST-LAUNCH SETUP")
                         .size(10.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(t.text_dim)),
                     iced::widget::text(STEPS[step])
                         .size(t.base())
-                        .font(weight(iced::font::Weight::Semibold))
+                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                         .color(c(t.text_bright)),
                 ]
                 .spacing(4)
@@ -142,15 +141,15 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
                 space().width(Fill),
                 iced::widget::text(format!("{} / {}", step + 1, STEPS.len()))
                     .size(11.0)
-                    .font(weight(iced::font::Weight::Medium))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
                     .color(c(g.text)),
                 iced::widget::text(" · ")
                     .size(11.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(g.text_muted)),
                 iced::widget::text(STEPS[step])
                     .size(11.0)
-                    .font(weight(iced::font::Weight::Medium))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
                     .color(c(g.text)),
             ]
             .align_y(Alignment::Center)
@@ -205,7 +204,7 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
                 container(
                     iced::widget::text(format!("{}. {}", idx + 1, label))
                         .size(10.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(text_color)),
                 )
                 .padding(iced::Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
@@ -263,7 +262,7 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
                         button(
                             iced::widget::text("Skip setup")
                                 .size(12.0)
-                                .font(regular())
+                                .font(ui_regular(app.settings.ui_mode))
                                 .color(c(g.text_muted)),
                         )
                         .padding(iced::Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
@@ -408,7 +407,7 @@ fn close_button<'a>(app: &'a App, glass: bool) -> Element<'a, Message> {
     } else {
         iced::widget::text("[ CLOSE ]")
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(t.text_muted))
             .into()
     };
@@ -445,7 +444,7 @@ fn pill_button<'a>(app: &'a App, label: &'a str, msg: Message, primary: bool) ->
     button(
         iced::widget::text(label)
             .size(13.0)
-            .font(weight(iced::font::Weight::Medium))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
             .color(c(if primary { g.accent_contrast } else { g.text })),
     )
     .padding(iced::Padding {
@@ -500,7 +499,7 @@ fn small_terminal_button<'a>(
     button(
         iced::widget::text(label)
             .size(t.xs())
-            .font(weight(iced::font::Weight::Medium))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
             .color(c(if kind == ButtonKind::Primary {
                 t.text_bright
             } else {
@@ -523,7 +522,7 @@ fn paragraph<'a>(app: &'a App, text: &'a str) -> Element<'a, Message> {
     let glass = app.settings.ui_mode == UiMode::Glass;
     iced::widget::text(text)
         .size(if glass { t.sm() } else { t.xs() })
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .color(c(if glass { t.glass.text_muted } else { t.text_muted }))
         .into()
 }
@@ -622,7 +621,7 @@ fn audio_step(app: &App) -> Element<'_, Message> {
                     container(
                         iced::widget::text(active_label)
                             .size(11.0)
-                            .font(regular())
+                            .font(ui_regular(app.settings.ui_mode))
                             .color(c(g.text_muted)),
                     )
                     .padding(iced::Padding { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
@@ -636,7 +635,7 @@ fn audio_step(app: &App) -> Element<'_, Message> {
                 Element::from(
                     iced::widget::text(active_label)
                         .size(10.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(t.text_dim)),
                 )
             },
@@ -657,7 +656,7 @@ fn audio_step(app: &App) -> Element<'_, Message> {
             container(
                 iced::widget::text(error.clone())
                     .size(11.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(Color::from_rgb8(252, 165, 165)),
             )
             .padding(8.0)
@@ -732,7 +731,7 @@ fn appearance_step(app: &App) -> Element<'_, Message> {
         .into(),
         iced::widget::text("Color theme")
             .size(t.xs())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { t.glass.text } else { t.text_bright }))
             .into(),
     ];
@@ -817,7 +816,7 @@ fn library_step(app: &App) -> Element<'_, Message> {
                 "Folder selection imports the files once; Aurora does not watch the original folder for future changes.",
             )
             .size(12.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(g.text_muted)),
         )
         .padding(iced::Padding { top: 12.0, right: 14.0, bottom: 12.0, left: 14.0 })
@@ -834,7 +833,7 @@ fn library_step(app: &App) -> Element<'_, Message> {
                 "Folder selection imports the files once; Aurora does not watch the original folder for future changes.",
             )
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(t.text_dim)),
         )
         .padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 12.0 })
@@ -853,7 +852,7 @@ fn library_step(app: &App) -> Element<'_, Message> {
                     if app.tracks.len() == 1 { "track" } else { "tracks" }
                 ))
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text_muted)),
             )
             .padding(iced::Padding { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
@@ -964,11 +963,11 @@ fn ready_step(app: &App) -> Element<'_, Message> {
                                 column![
                                     iced::widget::text(*label)
                                         .size(10.0)
-                                        .font(weight(iced::font::Weight::Medium))
+                                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
                                         .color(c(g.text_muted)),
                                     iced::widget::text(value.clone())
                                         .size(12.0)
-                                        .font(weight(iced::font::Weight::Medium))
+                                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
                                         .color(c(g.text)),
                                 ]
                                 .spacing(2),
@@ -1007,7 +1006,7 @@ fn ready_step(app: &App) -> Element<'_, Message> {
         column![
             iced::widget::text("Aurora is ready.")
                 .size(t.sm())
-                .font(weight(iced::font::Weight::Semibold))
+                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                 .color(c(g.text)),
             paragraph(
                 app,
@@ -1022,7 +1021,7 @@ fn ready_step(app: &App) -> Element<'_, Message> {
         column![
             iced::widget::text("Aurora is ready.")
                 .size(t.sm())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.text_bright)),
             paragraph(
                 app,
@@ -1049,9 +1048,9 @@ fn step_option<'a>(
         iced::widget::text(label.to_string())
             .size(if glass { 12.0 } else { t.xs() })
             .font(if selected {
-                weight(iced::font::Weight::Semibold)
+                ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold)
             } else {
-                regular()
+                ui_regular(app.settings.ui_mode)
             })
             .color(c(if glass {
                 if selected { g.text_bright } else { g.text }

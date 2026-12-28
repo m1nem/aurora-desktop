@@ -12,6 +12,7 @@ use crate::state::Message;
 use crate::theme::{Rgba, Tokens, UiMode};
 
 pub const FONT_NAME: &str = "JetBrainsMonoNL Nerd Font";
+pub const SANS_FONT_NAME: &str = "Liberation Sans";
 
 pub fn regular() -> Font {
     Font::with_name(FONT_NAME)
@@ -21,6 +22,32 @@ pub fn weight(weight: iced::font::Weight) -> Font {
     Font {
         weight,
         ..Font::with_name(FONT_NAME)
+    }
+}
+
+pub fn sans() -> Font {
+    Font::with_name(SANS_FONT_NAME)
+}
+
+pub fn sans_weight(weight: iced::font::Weight) -> Font {
+    Font {
+        weight,
+        ..Font::with_name(SANS_FONT_NAME)
+    }
+}
+
+/// Clean sans-serif UI font in Glass mode, monospace in Terminal mode.
+pub fn ui_regular(mode: UiMode) -> Font {
+    match mode {
+        UiMode::Glass => sans(),
+        UiMode::Terminal => regular(),
+    }
+}
+
+pub fn ui_weight(mode: UiMode, weight: iced::font::Weight) -> Font {
+    match mode {
+        UiMode::Glass => sans_weight(weight),
+        UiMode::Terminal => super::common::weight(weight),
     }
 }
 
@@ -637,14 +664,25 @@ pub fn slider_style(t: Tokens, mode: UiMode) -> impl Fn(&Theme, slider::Status) 
 }
 
 pub fn scroll_style(t: Tokens, mode: UiMode) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    move |_, _| {
-        let (rail_bg, border, scroller) = match mode {
-            UiMode::Glass => (
-                Color::TRANSPARENT,
-                Color::TRANSPARENT,
-                c(t.glass.border_strong),
-            ),
-            UiMode::Terminal => (c(t.input), c(t.border), c(t.border_bright)),
+    move |_, status| {
+        let vertical_disabled = match status {
+            scrollable::Status::Active { is_vertical_scrollbar_disabled, .. }
+            | scrollable::Status::Hovered { is_vertical_scrollbar_disabled, .. }
+            | scrollable::Status::Dragged { is_vertical_scrollbar_disabled, .. } => {
+                is_vertical_scrollbar_disabled
+            }
+        };
+        let (rail_bg, border, scroller) = if vertical_disabled {
+            (Color::TRANSPARENT, Color::TRANSPARENT, Color::TRANSPARENT)
+        } else {
+            match mode {
+                UiMode::Glass => (
+                    Color::TRANSPARENT,
+                    Color::TRANSPARENT,
+                    c(t.glass.border_strong),
+                ),
+                UiMode::Terminal => (Color::TRANSPARENT, Color::TRANSPARENT, Color::TRANSPARENT),
+            }
         };
         scrollable::Style {
             container: container::Style::default(),
@@ -652,7 +690,7 @@ pub fn scroll_style(t: Tokens, mode: UiMode) -> impl Fn(&Theme, scrollable::Stat
                 background: Some(Background::Color(rail_bg)),
                 border: Border {
                     color: border,
-                    width: if mode == UiMode::Terminal { 1.0 } else { 0.0 },
+                    width: 0.0,
                     radius: 0.0.into(),
                 },
                 scroller: scrollable::Scroller {

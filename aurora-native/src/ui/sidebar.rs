@@ -5,7 +5,7 @@ use crate::icons;
 use crate::state::{App, Message, NAV_ITEMS, NAV_ROUTES};
 use crate::theme::{APP_VERSION, Tokens, UiMode};
 use crate::ui::common::{
-    ButtonKind, btn_style, c, icon, logo_mark, regular, weight,
+    btn_style, ButtonKind, c, icon, logo_mark, regular, sans, sans_weight, weight,
 };
 
 fn nav_active_index(app: &App) -> Option<usize> {
@@ -78,7 +78,7 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
             brand_mark,
             iced::widget::text("AuroraMP")
                 .size(t.sm())
-                .font(weight(iced::font::Weight::Semibold))
+                .font(sans_weight(iced::font::Weight::Semibold))
                 .color(c(g.text)),
             space().width(Fill),
             version_pill,
@@ -104,9 +104,9 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
                 let icon_color = if active { g.accent } else { g.text_muted };
                 let icon_bytes = icons::by_name(icon_name).unwrap_or(icons::HOUSE);
                 let font = if active {
-                    weight(iced::font::Weight::Semibold)
+                    sans_weight(iced::font::Weight::Semibold)
                 } else {
-                    regular()
+                    sans()
                 };
                 let dot: Element<'_, Message> = if active {
                     container(space())
@@ -206,7 +206,7 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
             icon(icons::SPARKLES, 14.0, c(g.accent)),
             iced::widget::text("What's New")
                 .size(12.0)
-                .font(weight(iced::font::Weight::Medium))
+                .font(sans_weight(iced::font::Weight::Medium))
                 .color(c(g.text)),
             space().width(Fill),
             container(
@@ -261,7 +261,7 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
             icon(icons::SPARKLES, 12.0, c(g.text)),
             iced::widget::text("Customize")
                 .size(11.0)
-                .font(weight(iced::font::Weight::Medium))
+                .font(sans_weight(iced::font::Weight::Medium))
                 .color(c(g.text)),
         ]
         .spacing(4)
@@ -292,7 +292,7 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
     let dev_docs = button(
         iced::widget::text("Dev Docs")
             .size(10.0)
-            .font(regular())
+            .font(sans())
             .color(c(g.text_muted)),
     )
     .padding(0)
@@ -335,7 +335,7 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
             row![
                 iced::widget::text(app.settings.theme.name())
                     .size(12.0)
-                    .font(weight(iced::font::Weight::Medium))
+                    .font(sans_weight(iced::font::Weight::Medium))
                     .color(c(g.text)),
                 space().width(Fill),
                 accent_dot,
@@ -422,14 +422,18 @@ fn terminal_sidebar(app: &App) -> Element<'_, Message> {
             row![
                 row![
                     logo_mark(t, 20.0, t.border_bright),
-                    iced::widget::text("AURORA")
-                        .size(t.sm())
-                        .font(weight(iced::font::Weight::Bold))
-                        .color(c(t.text_bright)),
-                    iced::widget::text("_MP")
-                        .size(t.sm())
-                        .font(weight(iced::font::Weight::Bold))
-                        .color(c(t.border_bright)),
+                    row![
+                        iced::widget::text("AURORA")
+                            .size(t.sm())
+                            .font(weight(iced::font::Weight::Bold))
+                            .color(c(t.text_bright)),
+                        iced::widget::text("_MP")
+                            .size(t.sm())
+                            .font(weight(iced::font::Weight::Bold))
+                            .color(c(t.border_bright)),
+                    ]
+                    .spacing(0)
+                    .align_y(Alignment::Center),
                 ]
                 .spacing(t.s(0.5))
                 .align_y(Alignment::Center),
@@ -648,19 +652,24 @@ fn terminal_sidebar(app: &App) -> Element<'_, Message> {
         })
         .into()
     };
-    let links = row![
+    let links_top = row![
         link("[ CUSTOMIZE ]", Message::Route(crate::state::Route::Marketplace)),
         space().width(Fill),
         link("[ CHANGELOG ]", Message::OpenChangelog),
-        space().width(Fill),
+    ]
+    .spacing(t.s(0.5))
+    .width(Fill)
+    .align_y(Alignment::Center);
+    let links_bottom = row![
         link("[ DEV DOCS ]", Message::Route(crate::state::Route::Developers)),
+        space().width(Fill),
     ]
     .spacing(0)
     .width(Fill)
     .align_y(Alignment::Center);
 
-    let bottom = column![theme_row, links]
-        .spacing(t.s(0.625))
+    let bottom = column![theme_row, links_top, links_bottom]
+        .spacing(t.s(0.5))
         .width(Fill);
 
     let inner = container(

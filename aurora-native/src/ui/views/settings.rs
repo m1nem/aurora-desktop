@@ -8,8 +8,7 @@ use crate::settings::{DEFAULT_DISCORD_APP_ID, EQUALIZER_BANDS, EQUALIZER_PRESETS
 use crate::state::{App, Message, PluginKind, Route};
 use crate::theme::{ThemeId, UiMode, is_hex_color};
 use crate::ui::common::{
-    ButtonKind, btn_style, c, chunk_rows, glass_toggle, icon, input_style, panel_style, regular,
-    scroll_style, slider_style, terminal_toggle, weight,
+    btn_style, ButtonKind, c, chunk_rows, glass_toggle, icon, input_style, panel_style, regular, scroll_style, slider_style, terminal_toggle, ui_regular, ui_weight, weight,
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -27,7 +26,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 crate::ui::common::logo_mark(t, t.s(1.25), t.border_bright),
                 iced::widget::text("Settings")
                     .size(t.base())
-                    .font(weight(iced::font::Weight::Bold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Bold))
                     .color(c(if glass { g.text } else { t.text_bright })),
             ]
             .spacing(t.s(0.5))
@@ -36,7 +35,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 "Configure appearance theme, Discord Rich Presence integration, and storage."
             )
             .size(t.xs())
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(if glass { g.text_muted } else { t.text_muted })),
         ]
         .spacing(4)
@@ -110,20 +109,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 divider(app),
                 iced::widget::text("Interface Style")
                     .size(t.xs())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(if glass { g.text } else { t.text_bright })),
                 ui_selector,
                 iced::widget::text(
                     "Theme galleries, plugin toggles, player colors, font size and the raw custom CSS editor have moved to the Marketplace."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 appearance_buttons,
                 divider(app),
                 iced::widget::text("Theme Gallery")
                     .size(t.sm())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(if glass { g.text } else { t.text_bright })),
                 theme_cards,
             ]
@@ -160,12 +159,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     "Choose the preferred lyrics script. Romanized lyrics are used only when Aurora can identify the language and produce a reliable local reading; otherwise the original lyrics remain visible."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 row![
                     iced::widget::text("Display mode")
                         .size(t.xs())
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(if glass { g.text_muted } else { t.text_muted })),
                     lyrics_options,
                 ]
@@ -184,7 +183,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         row![
             iced::widget::text("Enable Full Mode audio visualization")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
             glass_toggle(
@@ -205,7 +204,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ),
             iced::widget::text("Enable Full Mode audio visualization")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.text_bright)),
         ]
         .spacing(t.s(0.5))
@@ -222,7 +221,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     "Show audio-reactive waves around the artwork and controls in Full Mode. Bass transients intensify the effects, quiet passages slow and calm them, and the idle animation keeps moving gently while paused."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 vis_control,
             ]
@@ -259,12 +258,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     "Choose Aurora's custom terminal controls or the operating system's native title bar. The change applies immediately and is saved locally."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 row![
                     iced::widget::text("Window controls")
                         .size(t.xs())
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(if glass { g.text_muted } else { t.text_muted })),
                     titlebar_options,
                 ]
@@ -317,7 +316,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             "Choose the playback device used by the native audio engine. Switching preserves the current position and falls back safely if a device disconnects.",
         )
         .size(t.xs())
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .color(c(if glass { g.text_muted } else { t.text_muted }))
         .into(),
     ];
@@ -325,7 +324,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let msg_el: Element<'_, Message> = if let Some(msg) = &app.audio_output_message {
         iced::widget::text(msg.clone())
             .size(11.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(Color::from_rgb8(253, 224, 71))
             .into()
     } else {
@@ -355,7 +354,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         audio_body.push(
             iced::widget::text(format!("Audio device error: {error}"))
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(Color::from_rgb8(252, 165, 165))
                 .into(),
         );
@@ -378,7 +377,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         row![
             iced::widget::text("Normalize track loudness")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
             glass_toggle(
@@ -399,7 +398,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ),
             iced::widget::text("Normalize track loudness")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.text_bright)),
         ]
         .spacing(t.s(0.5))
@@ -416,7 +415,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     "Aurora analyzes decoded audio in the background and gently adjusts track loudness while preserving your master volume. A peak limiter helps prevent digital clipping; analysis is an RMS estimate, not ReplayGain or true-peak measurement."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 norm_control,
             ]
@@ -433,7 +432,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         row![
             iced::widget::text("Discord Rich Presence")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
             glass_toggle(discord_enabled, Message::SetDiscordEnabled(!discord_enabled), t),
@@ -446,7 +445,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             terminal_toggle(discord_enabled, Message::SetDiscordEnabled(!discord_enabled), t),
             iced::widget::text("Discord Rich Presence")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.text_bright)),
         ]
         .spacing(t.s(0.5))
@@ -457,7 +456,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .on_input(Message::SetDiscordCustomAppId)
         .padding(iced::Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 })
         .size(t.xs())
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .width(Fill)
         .style(input_style(t, mode, glass, !glass));
     sections.push(
@@ -471,18 +470,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     "Show the current track, artist, live progress, and action buttons on your Discord profile."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 iced::widget::text("Application ID")
                     .size(t.xs())
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted })),
                 app_id_input,
                 iced::widget::text(
                     "Not yet ported in native build — Discord IPC transport (Unix socket discord-ipc-*) arrives in the Discord RPC phase. Preferences are stored with the v1.6.0 schema."
                 )
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_dim })),
             ]
             .spacing(t.s(0.75))
@@ -497,7 +496,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         row![
             iced::widget::text("YouTube Downloader (yt-dlp)")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
             glass_toggle(
@@ -518,7 +517,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ),
             iced::widget::text("YouTube Downloader (yt-dlp)")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.text_bright)),
         ]
         .spacing(t.s(0.5))
@@ -539,14 +538,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     "Optional external integration for yt-dlp searches and MP3 downloads. Disabled by default; requires external yt-dlp and ffmpeg binaries."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 ytdlp_control,
                 iced::widget::text(
                     "Not yet ported in native build — YouTube Music search and the yt-dlp/ffmpeg installer arrive in Phase 5."
                 )
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_dim })),
             ]
             .spacing(t.s(0.75))
@@ -567,7 +566,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     "Revisit the audio, equalizer, appearance, and library setup steps. Your current preferences will be shown and are changed only when you choose a new option."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 small_button(
                     app,
@@ -636,9 +635,9 @@ fn small_button<'a>(
         iced::widget::text(label)
             .size(t.xs())
             .font(if primary || !glass {
-                weight(iced::font::Weight::Semibold)
+                ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold)
             } else {
-                regular()
+                ui_regular(app.settings.ui_mode)
             })
             .color(c(if glass {
                 if primary { g.accent_contrast } else { g.text }
@@ -679,9 +678,9 @@ fn option_button<'a>(
         iced::widget::text(label.to_string())
             .size(if glass { t.xs() } else { t.xs() })
             .font(if selected {
-                weight(iced::font::Weight::Semibold)
+                ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold)
             } else {
-                regular()
+                ui_regular(app.settings.ui_mode)
             })
             .color(c(if glass {
                 if selected { g.text_bright } else { g.text_muted }
@@ -771,7 +770,7 @@ fn section_shell<'a>(
     let meta_el: Element<'_, Message> = if let Some(meta) = meta {
         iced::widget::text(meta)
             .size(t.xs())
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(if glass { g.accent } else { t.text_muted }))
             .into()
     } else {
@@ -780,7 +779,7 @@ fn section_shell<'a>(
     let header = row![
         iced::widget::text(title)
             .size(t.sm())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { g.text } else { t.text_bright })),
         space().width(Fill),
         meta_el,
@@ -843,7 +842,7 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
             let mode_badge: Element<'_, Message> = container(
                 iced::widget::text(if selected { "Active" } else { badge })
                     .size(10.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.accent } else { t.border_bright })),
             )
             .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 })
@@ -866,7 +865,7 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
                 row![
                     iced::widget::text(title)
                         .size(t.xs())
-                        .font(weight(iced::font::Weight::Semibold))
+                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                         .color(c(if glass { g.text } else { t.text })),
                     space().width(Fill),
                     mode_badge,
@@ -875,7 +874,7 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
                 .width(Fill),
                 iced::widget::text(description)
                     .size(11.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted })),
             ]
             .spacing(t.s(0.5))
@@ -934,13 +933,13 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
             column![
                 iced::widget::text("Glass Effects")
                     .size(t.xs())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(if glass { g.text } else { t.text_bright })),
                 iced::widget::text(
                     "Frosted blur on floating surfaces. Disable for reduced transparency or lower GPU usage."
                 )
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
             ]
             .spacing(2)
@@ -1003,11 +1002,11 @@ fn mode_preview<'a>(app: &'a App, mode: UiMode, background: &str, accent: &str) 
         row![
             iced::widget::text("aurora")
                 .size(8.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(accent_rgba)),
             iced::widget::text(" / home")
                 .size(8.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(text)),
         ]
         .spacing(2),
@@ -1160,13 +1159,13 @@ fn theme_cards(app: &App) -> Element<'_, Message> {
             let active_indicator: Element<'_, Message> = if selected {
                 iced::widget::text("Active")
                     .size(10.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.accent } else { t.border_bright }))
                     .into()
             } else {
                 iced::widget::text(format!("{}px base", preset.font_size))
                     .size(10.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_dim }))
                     .into()
             };
@@ -1174,7 +1173,7 @@ fn theme_cards(app: &App) -> Element<'_, Message> {
                 row![
                     iced::widget::text(preset.name)
                         .size(t.xs())
-                        .font(weight(iced::font::Weight::Semibold))
+                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                         .color(c(if glass { g.text } else { t.text_bright })),
                     space().width(Fill),
                     active_indicator,
@@ -1183,7 +1182,7 @@ fn theme_cards(app: &App) -> Element<'_, Message> {
                 .width(Fill),
                 iced::widget::text(preset.description)
                     .size(10.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted })),
                 swatches,
             ]
@@ -1262,7 +1261,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
             glass_toggle(enabled, Message::SetEqualizerEnabled(!enabled), t),
             iced::widget::text("Enable real-time equalizer")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
             iced::widget::text(format!(
@@ -1271,7 +1270,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
                 preset_name
             ))
             .size(11.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(g.text_muted)),
         ]
         .spacing(t.s(0.5))
@@ -1283,7 +1282,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
             terminal_toggle(enabled, Message::SetEqualizerEnabled(!enabled), t),
             iced::widget::text("Enable real-time equalizer")
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.text_bright)),
             space().width(Fill),
             iced::widget::text(format!(
@@ -1292,7 +1291,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
                 preset_name
             ))
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(t.text_dim)),
         ]
         .spacing(t.s(0.5))
@@ -1335,7 +1334,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
                 container(
                     iced::widget::text(label)
                         .size(11.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(if glass { g.text_muted } else { t.text_muted }))
                 )
                 .width(Length::Fixed(t.s(4.5))),
@@ -1343,7 +1342,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
                 container(
                     iced::widget::text(value_text)
                         .size(11.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(if glass { g.text } else { t.text_bright }))
                 )
                 .width(Length::Fixed(t.s(4.5)))
@@ -1363,7 +1362,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
             "Presets immediately update the native 10-band DSP. Moving any band switches the active profile to Custom."
         )
         .size(10.0)
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .color(c(if glass { g.text_muted } else { t.text_muted })),
         divider(app),
         column(preset_rows).spacing(t.s(0.375)).width(Fill),

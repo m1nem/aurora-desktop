@@ -7,8 +7,7 @@ use crate::icons;
 use crate::state::{App, Message, Route, format_duration};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    ButtonKind, btn_style, c, icon, input_style, panel_style, regular, row_card_style, txt,
-    weight,
+    btn_style, ButtonKind, c, icon, input_style, panel_style, regular, row_card_style, sans, sans_weight, txt, weight,
 };
 use crate::ui::widgets::{add_to_playlist_button, add_to_playlist_panel, track_art};
 
@@ -59,13 +58,23 @@ fn quota_card<'a>(
         column![
             iced::widget::text(title)
                 .size(13.0)
-                .font(weight(iced::font::Weight::Semibold))
+                .font(sans_weight(iced::font::Weight::Semibold))
                 .color(c(g.text)),
-            iced::widget::text(desc)
-                .size(11.0)
-                .font(regular())
-                .color(c(g.text_muted))
-                .wrapping(iced::widget::text::Wrapping::None),
+            container(
+                iced::widget::text(desc)
+                    .size(11.0)
+                    .font(sans())
+                    .color(c(g.text_muted))
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .width(Fill)
+            .clip(true)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 4.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
         ]
         .spacing(2)
         .width(Fill),
@@ -163,7 +172,7 @@ fn glass_recent_row<'a>(app: &'a App, track_id: &str, index: usize) -> Element<'
             column![
                 iced::widget::text(track.title.clone())
                     .size(13.0)
-                    .font(weight(iced::font::Weight::Medium))
+                    .font(sans_weight(iced::font::Weight::Medium))
                     .color(c(g.text))
                     .wrapping(iced::widget::text::Wrapping::None),
                 iced::widget::text(format!(
@@ -176,7 +185,7 @@ fn glass_recent_row<'a>(app: &'a App, track_id: &str, index: usize) -> Element<'
                         .unwrap_or_default()
                 ))
                 .size(11.0)
-                .font(regular())
+                .font(sans())
                 .color(c(g.text_muted))
                 .wrapping(iced::widget::text::Wrapping::None),
             ]
@@ -204,7 +213,7 @@ fn glass_recent_row<'a>(app: &'a App, track_id: &str, index: usize) -> Element<'
 
     let plus = add_to_playlist_button(app, track_id, true, true);
     let play_icon = if playing { icons::PAUSE_FILLED } else { icons::PLAY_FILLED };
-    let play_btn = button(icon(play_icon, 14.0, c(if is_current { g.accent_contrast } else { g.text })))
+    let play_btn = button(icon(play_icon, 11.5, c(if is_current { g.accent_contrast } else { g.text })))
         .width(28)
         .height(28)
         .padding(0)
@@ -281,12 +290,12 @@ fn glass_home(app: &App) -> Element<'_, Message> {
         row![
             iced::widget::text("AuroraMP")
                 .size(t.s(1.875))
-                .font(weight(iced::font::Weight::Semibold))
+                .font(sans_weight(iced::font::Weight::Semibold))
                 .color(c(g.text)),
             container(
                 iced::widget::text("Liquid Glass")
                     .size(11.0)
-                    .font(weight(iced::font::Weight::Medium))
+                    .font(sans_weight(iced::font::Weight::Medium))
                     .color(c(g.text))
             )
             .padding(iced::Padding {
@@ -316,7 +325,7 @@ fn glass_home(app: &App) -> Element<'_, Message> {
             "Modern desktop audio player with local library, streaming search, synchronized lyrics, and reactive visuals."
         )
         .size(11.0)
-        .font(regular())
+        .font(sans())
         .color(c(g.text_muted)),
         row![
             button(
@@ -324,7 +333,7 @@ fn glass_home(app: &App) -> Element<'_, Message> {
                     icon(icons::SEARCH, 16.0, c(g.accent_contrast)),
                     iced::widget::text("Search YouTube")
                         .size(13.0)
-                        .font(weight(iced::font::Weight::Medium))
+                        .font(sans_weight(iced::font::Weight::Medium))
                         .color(c(g.accent_contrast)),
                 ]
                 .spacing(t.s(0.5))
@@ -357,7 +366,7 @@ fn glass_home(app: &App) -> Element<'_, Message> {
                     icon(icons::LIBRARY, 16.0, c(g.text)),
                     iced::widget::text("Open Library")
                         .size(13.0)
-                        .font(weight(iced::font::Weight::Medium))
+                        .font(sans_weight(iced::font::Weight::Medium))
                         .color(c(g.text)),
                 ]
                 .spacing(t.s(0.5))
@@ -499,24 +508,39 @@ fn glass_home(app: &App) -> Element<'_, Message> {
 
     let filter_input = text_input("Filter title or artist...", &app.home_filter)
         .on_input(Message::HomeFilterChanged)
-        .padding(iced::Padding {
-            top: t.s(0.375),
-            right: t.s(0.75),
-            bottom: t.s(0.375),
-            left: t.s(0.75),
-        })
+        .padding(0)
         .size(12.0)
-        .font(regular())
+        .font(sans())
         .width(t.s(11.0))
-        .style(input_style(t, UiMode::Glass, true, false));
+        .style(move |_, status| {
+            let focused = matches!(status, text_input::Status::Focused { .. });
+            text_input::Style {
+                background: Background::Color(Color::TRANSPARENT),
+                border: Border {
+                    color: if focused { c(g.accent) } else { Color::TRANSPARENT },
+                    width: 0.0,
+                    radius: 0.0.into(),
+                },
+                icon: c(g.text_muted),
+                placeholder: c(g.text_muted),
+                value: c(g.text),
+                selection: c(g.accent_soft),
+            }
+        });
     let filter_box = container(
         row![
             icon(icons::SEARCH, 14.0, c(g.text_muted)),
             filter_input,
         ]
-        .spacing(4)
+        .spacing(8)
         .align_y(Alignment::Center),
     )
+    .padding(iced::Padding {
+        top: 6.0,
+        right: 12.0,
+        bottom: 6.0,
+        left: 12.0,
+    })
     .style(move |_| container::Style {
         background: Some(Background::Color(c(g.input))),
         border: Border {
@@ -535,7 +559,7 @@ fn glass_home(app: &App) -> Element<'_, Message> {
     let section_header = row![
         iced::widget::text("Recently Added Tracks")
             .size(15.0)
-            .font(weight(iced::font::Weight::Semibold))
+            .font(sans_weight(iced::font::Weight::Semibold))
             .color(c(g.text)),
         space().width(Fill),
         filter_box,
@@ -550,11 +574,11 @@ fn glass_home(app: &App) -> Element<'_, Message> {
                 icon(icons::AUDIO_LINES, 24.0, c(g.accent)),
                 iced::widget::text("No tracks in your library yet")
                     .size(13.0)
-                    .font(weight(iced::font::Weight::Medium))
+                    .font(sans_weight(iced::font::Weight::Medium))
                     .color(c(g.text)),
                 iced::widget::text("Import MP3 files or search YouTube to add music.")
                     .size(11.0)
-                    .font(regular())
+                    .font(sans())
                     .color(c(g.text_muted)),
             ]
             .spacing(8)
@@ -581,7 +605,7 @@ fn glass_home(app: &App) -> Element<'_, Message> {
         let no_match: Element<'_, Message> = container(
             iced::widget::text(format!("No recent tracks matching “{}”.", app.home_filter))
                 .size(12.0)
-                .font(regular())
+                .font(sans())
                 .color(c(g.text_muted)),
         )
         .width(Fill)

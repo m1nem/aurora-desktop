@@ -4,7 +4,7 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow, 
 use crate::state::{App, ImportKind, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    ButtonKind, btn_style, c, input_style, regular, weight,
+    btn_style, ButtonKind, c, input_style, regular, ui_regular, ui_weight, weight,
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -41,14 +41,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
             left: 14.0,
         })
         .size(if glass { t.xs() } else { t.xs() })
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .width(Fill)
         .style(input_style(t, mode, glass, !glass));
 
     let cancel = button(
         iced::widget::text(if glass { "Cancel" } else { "[ Cancel ]" })
             .size(t.xs())
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(if glass { g.text } else { t.text_muted })),
     )
     .padding(iced::Padding { top: 6.0, right: 14.0, bottom: 6.0, left: 14.0 })
@@ -64,7 +64,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let confirm = button(
         iced::widget::text(if glass { "Import" } else { "[ Import ]" })
             .size(t.xs())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { g.accent_contrast } else { t.text_bright })),
     )
     .padding(iced::Padding { top: 6.0, right: 14.0, bottom: 6.0, left: 14.0 })
@@ -80,11 +80,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let panel_col = column![
         iced::widget::text(title)
             .size(t.base())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { g.text_bright } else { t.text_bright })),
         iced::widget::text(description)
             .size(t.xs())
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(if glass { g.text_muted } else { t.text_muted })),
         input,
         row![space().width(Fill), cancel, confirm]

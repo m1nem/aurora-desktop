@@ -7,7 +7,7 @@ use crate::icons;
 use crate::state::{App, ImportKind, Message, format_duration};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    ButtonKind, btn_style, c, icon, input_style, panel_style, regular, scroll_style, weight,
+    btn_style, ButtonKind, c, icon, input_style, panel_style, regular, scroll_style, ui_regular, ui_weight, weight,
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -23,7 +23,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             "[ Import Playlist (CSV) ]"
         })
         .size(if glass { t.xs() } else { t.xs() })
-        .font(weight(iced::font::Weight::Semibold))
+        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
         .color(c(if glass { g.accent_contrast } else { t.text_bright })),
     )
     .padding(iced::Padding {
@@ -75,7 +75,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else {
         iced::widget::text("Enable YouTube Downloader in Marketplace to import.")
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(if glass { g.text_muted } else { t.text_dim }))
             .into()
     };
@@ -85,13 +85,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
             column![
                 iced::widget::text("Playlists")
                     .size(t.base())
-                    .font(weight(iced::font::Weight::Bold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Bold))
                     .color(c(if glass { g.text } else { t.text_bright })),
                 iced::widget::text(
                     "Group indexed local and streaming audio tracks into custom sequential playlists, or import a Spotify playlist exported with Exportify."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
             ]
             .spacing(4)
@@ -115,13 +115,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
             row![
                 iced::widget::text(status.clone())
                     .size(11.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted }))
                     .width(Fill),
                 button(
                     iced::widget::text(if glass { "Cancel" } else { "[ Cancel ]" })
                         .size(10.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(if glass { g.text_muted } else { t.text_muted })),
                 )
                 .padding(iced::Padding { top: 2.0, right: 8.0, bottom: 2.0, left: 8.0 })
@@ -172,14 +172,14 @@ fn no_selection(app: &App) -> Element<'_, Message> {
             left: t.s(1.0),
         })
         .size(t.xs())
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .width(Fill)
         .style(input_style(t, mode, glass, !glass));
 
     let create = button(
         iced::widget::text(if glass { "Create Playlist" } else { "[ + Create Playlist ]" })
             .size(t.xs())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { g.accent_contrast } else { t.text_bright })),
     )
     .padding(iced::Padding {
@@ -225,7 +225,7 @@ fn no_selection(app: &App) -> Element<'_, Message> {
     let export = button(
         iced::widget::text(if glass { "Export CSV" } else { "[ Export CSV ]" })
             .size(t.xs())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { g.text } else { t.text_muted })),
     )
     .padding(iced::Padding {
@@ -263,7 +263,7 @@ fn no_selection(app: &App) -> Element<'_, Message> {
         create_children.push(
             iced::widget::text(">")
                 .size(t.xs())
-                .font(weight(iced::font::Weight::Bold))
+                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Bold))
                 .color(c(t.border_bright))
                 .into(),
         );
@@ -287,11 +287,11 @@ fn no_selection(app: &App) -> Element<'_, Message> {
             column![
                 iced::widget::text("No playlists yet.")
                     .size(t.xs())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(if glass { g.text } else { t.text_bright })),
                 iced::widget::text("Create a playlist above to organize your music collections.")
                     .size(t.xs())
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted })),
             ]
             .spacing(4)
@@ -344,7 +344,7 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
                 if count == 1 { "track" } else { "tracks" }
             ))
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(g.text)),
         )
         .padding(iced::Padding { top: 2.0, right: 8.0, bottom: 2.0, left: 8.0 })
@@ -361,7 +361,7 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
             format!("{count} {}", if count == 1 { "track" } else { "tracks" })
         })
         .size(11.0)
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .color(c(t.text_dim))
         .into()
     };
@@ -374,7 +374,7 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
                     format!("Playlist {:02}", idx + 1)
                 })
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_dim } else { t.text_dim })),
                 space().width(Fill),
                 count_widget,
@@ -384,7 +384,7 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
             .width(Fill),
             iced::widget::text(playlist.name.clone())
                 .size(t.sm())
-                .font(weight(iced::font::Weight::Semibold))
+                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                 .color(c(if glass { g.text_bright } else { t.text_bright }))
                 .wrapping(iced::widget::text::Wrapping::None),
         ]
@@ -397,7 +397,7 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
     let open = button(
         iced::widget::text(open_label)
             .size(11.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(if glass { g.accent } else { t.border_bright })),
     )
     .padding(0)
@@ -415,7 +415,7 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
     } else {
         iced::widget::text("Delete")
             .size(11.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(t.danger))
             .into()
     };
@@ -575,7 +575,7 @@ fn selected_playlist_view<'a>(
             "<< Back to playlists"
         })
         .size(t.xs())
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .color(c(if glass { g.text_muted } else { t.text_muted })),
     )
     .padding(iced::Padding { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
@@ -600,7 +600,7 @@ fn selected_playlist_view<'a>(
         container(
             iced::widget::text("PLAYING FROM THIS PLAYLIST")
                 .size(10.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.accent } else { t.border_bright })),
         )
         .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 })
@@ -622,16 +622,16 @@ fn selected_playlist_view<'a>(
             .on_submit(Message::RenameCommit)
             .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
             .size(t.sm())
-            .font(weight(iced::font::Weight::Bold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Bold))
             .width(240)
             .style(input_style(t, mode, false, !glass));
         row![
             input,
-            button(iced::widget::text("Save").size(11.0).font(regular()).color(c(if glass { g.text_bright } else { t.text_bright })))
+            button(iced::widget::text("Save").size(11.0).font(ui_regular(app.settings.ui_mode)).color(c(if glass { g.text_bright } else { t.text_bright })))
                 .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
                 .on_press(Message::RenameCommit)
                 .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status)),
-            button(iced::widget::text("Cancel").size(11.0).font(regular()).color(c(if glass { g.text_muted } else { t.text_muted })))
+            button(iced::widget::text("Cancel").size(11.0).font(ui_regular(app.settings.ui_mode)).color(c(if glass { g.text_muted } else { t.text_muted })))
                 .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
                 .on_press(Message::RenameCancel)
                 .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status)),
@@ -643,12 +643,12 @@ fn selected_playlist_view<'a>(
         row![
             iced::widget::text(playlist.name.clone())
                 .size(t.base())
-                .font(weight(iced::font::Weight::Bold))
+                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Bold))
                 .color(c(if glass { g.text_bright } else { t.text_bright })),
             button(
                 iced::widget::text(if glass { "Rename" } else { "[ Rename ]" })
                     .size(11.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text } else { t.text_muted }))
             )
             .padding(iced::Padding { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
@@ -664,7 +664,7 @@ fn selected_playlist_view<'a>(
     let mut left_children: Vec<Element<'_, Message>> = vec![
         iced::widget::text("ACTIVE PLAYLIST")
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(if glass { g.text_muted } else { t.text_dim }))
             .into(),
         name_widget,
@@ -674,7 +674,7 @@ fn selected_playlist_view<'a>(
             if is_active_queue { " · active playback queue" } else { "" }
         ))
         .size(11.0)
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .color(c(if glass { g.text_muted } else { t.text_muted }))
         .into(),
     ];
@@ -686,7 +686,7 @@ fn selected_playlist_view<'a>(
         let play_all = button(
             iced::widget::text(if glass { "Play All" } else { "[ Play All ]" })
                 .size(t.xs())
-                .font(weight(iced::font::Weight::Semibold))
+                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                 .color(c(if glass { g.accent_contrast } else { t.text_bright })),
         )
         .padding(iced::Padding {
@@ -720,7 +720,7 @@ fn selected_playlist_view<'a>(
     let sync = button(
         iced::widget::text(if glass { "Sync to Device" } else { "[ Sync to Device ]" })
             .size(t.xs())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { g.text } else { t.text_muted })),
     )
     .padding(iced::Padding {
@@ -756,7 +756,7 @@ fn selected_playlist_view<'a>(
                     "This playlist has no playable audio yet. Imported Spotify metadata rows need to be matched and downloaded first.",
                 )
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(Color::from_rgb8(253, 230, 138)),
             )
             .padding(iced::Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 })
@@ -779,14 +779,14 @@ fn selected_playlist_view<'a>(
             column![
                 iced::widget::text("Playlist is empty.")
                     .size(t.xs())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(if glass { g.text } else { t.text_bright })),
                 iced::widget::text(format!(
                     "Add tracks using the {} button in the library.",
                     if glass { "plus" } else { "[+PL]" }
                 ))
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
             ]
             .spacing(4)
@@ -800,7 +800,7 @@ fn selected_playlist_view<'a>(
     } else {
         let help = iced::widget::text("Drag rows to reorder. The playback queue follows this order.")
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(if glass { g.text_muted } else { t.text_dim }));
         let mut list_children: Vec<Element<'_, Message>> = vec![help.into()];
         let entries = |id: &str| -> Vec<(String, String)> {
@@ -828,7 +828,7 @@ fn selected_playlist_view<'a>(
             } else {
                 iced::widget::text(format!("{:02}", i + 1))
                     .size(t.xs())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(if glass { g.text_muted } else { t.text_dim }))
                     .into()
             };
@@ -846,7 +846,7 @@ fn selected_playlist_view<'a>(
             let up = button(
                 iced::widget::text("↑")
                     .size(if glass { 13.0 } else { 11.0 })
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text } else { t.text_muted })),
             )
             .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
@@ -864,7 +864,7 @@ fn selected_playlist_view<'a>(
             let down = button(
                 iced::widget::text("↓")
                     .size(if glass { 13.0 } else { 11.0 })
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text } else { t.text_muted })),
             )
             .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
@@ -884,7 +884,7 @@ fn selected_playlist_view<'a>(
             } else {
                 iced::widget::text("Remove")
                     .size(t.xs())
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(t.danger))
                     .into()
             };
@@ -899,19 +899,19 @@ fn selected_playlist_view<'a>(
             let mut row_children: Vec<Element<'_, Message>> = vec![
                 iced::widget::text("⋮⋮")
                     .size(t.sm())
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted }))
                     .into(),
                 container(index_el).width(Length::Fixed(t.s(2.0))).into(),
                 column![
                     iced::widget::text(title)
                         .size(t.xs())
-                        .font(weight(iced::font::Weight::Semibold))
+                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                         .color(c(if glass { g.text_bright } else { t.text_bright }))
                         .wrapping(iced::widget::text::Wrapping::None),
                     iced::widget::text(subtitle)
                         .size(11.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(if glass { g.text_muted } else { t.text_muted }))
                         .wrapping(iced::widget::text::Wrapping::None),
                 ]
@@ -924,7 +924,7 @@ fn selected_playlist_view<'a>(
                     container(
                         iced::widget::text("Imported")
                             .size(10.0)
-                            .font(regular())
+                            .font(ui_regular(app.settings.ui_mode))
                             .color(c(if glass { g.text_muted } else { t.text_dim })),
                     )
                     .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 })
@@ -938,7 +938,7 @@ fn selected_playlist_view<'a>(
             row_children.push(
                 iced::widget::text(format_duration(track.map(|t| t.duration).unwrap_or(0)))
                     .size(11.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted }))
                     .into(),
             );
@@ -1011,13 +1011,13 @@ fn selected_playlist_view<'a>(
                             all_entries.len()
                         ))
                         .size(11.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(if glass { g.text_muted } else { t.text_muted })),
                         space().width(Fill),
                         button(
                             iced::widget::text(if glass { "Show More" } else { "[ Show More ]" })
                                 .size(11.0)
-                                .font(regular())
+                                .font(ui_regular(app.settings.ui_mode))
                                 .color(c(if glass { g.text_bright } else { t.text_bright }))
                         )
                         .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })

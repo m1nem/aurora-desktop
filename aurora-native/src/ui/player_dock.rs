@@ -7,7 +7,7 @@ use iced::{
 use crate::state::{App, Message, RepeatMode, format_time};
 use crate::theme::{Tokens, UiMode};
 use crate::ui::common::{
-    ButtonKind, btn_style, c, icon, input_style, slider_style, truncate, txt, weight,
+    btn_style, ButtonKind, c, icon, input_style, regular, sans, sans_weight, slider_style, truncate, txt, weight,
 };
 use crate::icons;
 
@@ -115,12 +115,12 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     let info = column![
         iced::widget::text(title)
             .size(13.0)
-            .font(weight(iced::font::Weight::Medium))
+            .font(sans_weight(iced::font::Weight::Medium))
             .color(c(g.text))
             .wrapping(iced::widget::text::Wrapping::None),
         iced::widget::text(author)
             .size(11.0)
-            .font(crate::ui::common::regular())
+            .font(sans())
             .color(c(g.text_muted))
             .wrapping(iced::widget::text::Wrapping::None),
     ]
@@ -173,7 +173,7 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     } else {
         icons::PLAY_FILLED
     };
-    let play_btn = button(icon(play_icon, 16.0, c(g.accent_contrast)))
+    let play_btn = button(icon(play_icon, 12.0, c(g.accent_contrast)))
         .width(38)
         .height(38)
         .padding(0)
@@ -226,12 +226,12 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     let progress = row![
         iced::widget::text(format_time(app.playback.position))
             .size(10.0)
-            .font(crate::ui::common::regular())
+            .font(regular())
             .color(c(g.text_muted)),
         seek,
         iced::widget::text(total_label)
             .size(10.0)
-            .font(crate::ui::common::regular())
+            .font(regular())
             .color(c(g.text_muted)),
     ]
     .spacing(t.s(0.625))
@@ -255,7 +255,7 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
                 icon(icon_bytes, 14.0, c(g.text)),
                 iced::widget::text(label)
                     .size(11.0)
-                    .font(weight(iced::font::Weight::Medium))
+                    .font(sans_weight(iced::font::Weight::Medium))
                     .color(c(g.text)),
             ]
             .spacing(4)
@@ -263,9 +263,9 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
         )
         .padding(iced::Padding {
             top: t.s(0.25),
-            right: t.s(0.65),
+            right: t.s(0.55),
             bottom: t.s(0.25),
-            left: t.s(0.65),
+            left: t.s(0.55),
         })
         .on_press_maybe(if enabled { Some(msg) } else { None })
         .style(move |_, status| {
@@ -317,20 +317,24 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
             slider(0.0..=1.0, app.volume, Message::VolumeChanged)
                 .step(0.01_f32)
                 .style(slider_style(t, UiMode::Glass))
-                .width(82),
-            iced::widget::text(format!("{}%", (app.volume * 100.0).round() as u32))
-                .size(10.0)
-                .font(crate::ui::common::regular())
-                .color(c(g.text_muted)),
+                .width(86),
+            container(
+                iced::widget::text(format!("{}%", (app.volume * 100.0).round() as u32))
+                    .size(10.0)
+                    .font(regular())
+                    .color(c(g.text_muted)),
+            )
+            .width(28)
+            .align_x(Alignment::End),
         ]
-        .spacing(t.s(0.375))
+        .spacing(5)
         .align_y(Alignment::Center),
     )
     .padding(iced::Padding {
-        top: t.s(0.375),
-        right: t.s(0.5),
-        bottom: t.s(0.375),
-        left: t.s(0.5),
+        top: 6.0,
+        right: 10.0,
+        bottom: 6.0,
+        left: 8.0,
     })
     .style(move |_| container::Style {
         background: Some(Background::Color(c(g.row))),
@@ -354,17 +358,17 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
 
     let inner_row = row![
         container(left).width(FillPortion(10)),
-        container(center).width(FillPortion(14)),
-        container(right).width(FillPortion(10)),
+        container(center).width(FillPortion(13)),
+        container(right).width(FillPortion(11)),
     ]
     .spacing(t.s(0.75))
     .align_y(Alignment::Center)
     .width(Fill);
     let inner = container(inner_row)
     .padding(iced::Padding {
-        top: t.s(0.7),
+        top: t.s(0.9),
         right: t.s(1.0),
-        bottom: t.s(0.7),
+        bottom: t.s(0.9),
         left: t.s(1.0),
     })
     .width(Fill)
@@ -586,7 +590,8 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
             iced::widget::text(label)
                 .size(t.xs())
                 .font(crate::ui::common::regular())
-                .color(c(if enabled { t.text_muted } else { t.text_dim })),
+                .color(c(if enabled { t.text_muted } else { t.text_dim }))
+                .wrapping(iced::widget::text::Wrapping::None),
         )
         .padding(iced::Padding {
             top: 4.0,
@@ -646,20 +651,25 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
             slider(0.0..=1.0, app.volume, Message::VolumeChanged)
                 .step(0.01_f32)
                 .style(slider_style(t, UiMode::Terminal))
-                .width(t.s(5.0)),
-            iced::widget::text(format!("{}%", (app.volume * 100.0).round() as u32))
-                .size(10.0)
-                .font(crate::ui::common::regular())
-                .color(c(t.text_muted)),
+                .width(82),
+            container(
+                iced::widget::text(format!("{}%", (app.volume * 100.0).round() as u32))
+                    .size(10.0)
+                    .font(regular())
+                    .color(c(t.text_muted)),
+            )
+            .width(26)
+            .align_x(Alignment::End),
         ]
-        .spacing(t.s(0.375))
+        .spacing(4)
         .align_y(Alignment::Center),
     )
+    .width(Length::Fixed(166.0))
     .padding(iced::Padding {
         top: t.s(0.25),
-        right: t.s(0.375),
+        right: 10.0,
         bottom: t.s(0.25),
-        left: t.s(0.375),
+        left: 8.0,
     })
     .style(move |_| container::Style {
         background: Some(Background::Color(c(t.input))),
@@ -685,7 +695,7 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .padding(iced::Padding {
         top: 8.0,
-        right: 12.0,
+        right: 16.0,
         bottom: 8.0,
         left: 12.0,
     })

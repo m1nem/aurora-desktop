@@ -7,8 +7,7 @@ use crate::icons;
 use crate::state::{App, ImportKind, Message, format_duration};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    ButtonKind, btn_style, c, icon, input_style, panel_style, regular, row_card_style,
-    scroll_style, txt, weight,
+    btn_style, ButtonKind, c, icon, input_style, panel_style, regular, row_card_style, scroll_style, txt, ui_regular, ui_weight, weight,
 };
 use crate::ui::widgets::{add_to_playlist_button, add_to_playlist_panel, track_art};
 
@@ -27,9 +26,9 @@ fn import_buttons(app: &App) -> Element<'_, Message> {
             iced::widget::text(label)
                 .size(t.xs())
                 .font(if glass {
-                    weight(iced::font::Weight::Medium)
+                    ui_weight(app.settings.ui_mode, iced::font::Weight::Medium)
                 } else {
-                    weight(iced::font::Weight::Medium)
+                    ui_weight(app.settings.ui_mode, iced::font::Weight::Medium)
                 })
                 .color(c(if glass { t.glass.text } else { t.glass.text })),
         )
@@ -100,7 +99,7 @@ fn glass_library(app: &App) -> Element<'_, Message> {
                 "Your local tracks, downloads and imported audio in one place."
             )
             .size(t.xs())
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(g.text_muted))
             .width(Fill),
             import_buttons(app),
@@ -128,13 +127,13 @@ fn terminal_library(app: &App) -> Element<'_, Message> {
             column![
                 iced::widget::text("Music Library")
                     .size(t.base())
-                    .font(weight(iced::font::Weight::Bold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Bold))
                     .color(c(t.text_bright)),
                 iced::widget::text(
                     "All locally indexed audio tracks, downloaded MP3s, and uploaded files."
                 )
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.text_muted)),
             ]
             .spacing(4)
@@ -176,7 +175,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
                 if total_filtered == 1 { "" } else { "s" }
             ))
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(g.text)),
         )
         .padding(iced::Padding {
@@ -207,7 +206,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
             if total_filtered == 1 { "" } else { "s" }
         ))
         .size(11.0)
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .color(c(t.text_muted))
         .into()
     };
@@ -222,7 +221,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
                 left: t.s(0.75),
             })
             .size(12.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .width(t.s(11.0))
             .style(input_style(t, UiMode::Glass, true, false));
         container(
@@ -258,13 +257,13 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
                 left: t.s(0.5),
             })
             .size(t.xs())
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .width(200)
             .style(input_style(t, UiMode::Terminal, false, true));
         row![
             iced::widget::text("Filter:")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.text_muted)),
             input
         ]
@@ -277,7 +276,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
         row![
             iced::widget::text("Music Library")
                 .size(t.sm())
-                .font(weight(iced::font::Weight::Semibold))
+                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                 .color(c(if glass { g.text } else { t.text_bright })),
             count_widget,
             space().width(Fill),
@@ -317,7 +316,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
         let empty: Element<'_, Message> = container(
             iced::widget::text(format!("No tracks matching “{}”.", app.library_filter))
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
         )
         .padding(t.s(1.0))
@@ -333,11 +332,11 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
                 icon(icons::SEARCH, 24.0, c(g.accent)),
                 iced::widget::text("No tracks found in library.")
                     .size(t.sm())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(g.text)),
                 iced::widget::text("Import MP3 files from your disk or search YouTube to add music.")
                     .size(t.xs())
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(g.text_muted)),
             ]
             .spacing(8)
@@ -347,11 +346,11 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
             column![
                 iced::widget::text("No tracks found in library.")
                     .size(t.xs())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(t.text_bright)),
                 iced::widget::text("Import MP3 files from your disk or search YouTube to add music.")
                     .size(t.xs())
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(t.text_muted)),
             ]
             .spacing(4)
@@ -369,7 +368,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
             let show_more: Element<'_, Message> = button(
                 iced::widget::text(if glass { "Show More" } else { "[ Show More ]" })
                     .size(11.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_bright } else { t.text_bright })),
             )
             .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
@@ -384,7 +383,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
                         total_filtered
                     ))
                     .size(11.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(g.text_muted)),
                     space().width(Fill),
                     show_more,
@@ -443,7 +442,7 @@ fn track_row<'a>(
             icon(if is_playing { icons::PLAY_FILLED } else { icons::PAUSE_FILLED }, 12.0, c(if glass { g.accent } else { t.border_bright })),
             iced::widget::text(format!("{:02}", idx + 1))
                 .size(t.xs())
-                .font(weight(iced::font::Weight::Semibold))
+                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                 .color(c(if glass { g.accent } else { t.border_bright })),
         ]
         .spacing(4)
@@ -453,9 +452,9 @@ fn track_row<'a>(
         iced::widget::text(format!("{:02}", idx + 1))
             .size(t.xs())
             .font(if glass {
-                regular()
+                ui_regular(app.settings.ui_mode)
             } else {
-                weight(iced::font::Weight::Semibold)
+                ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold)
             })
             .color(c(if glass { g.text_muted } else { t.text_dim }))
             .into()
@@ -471,7 +470,7 @@ fn track_row<'a>(
             column![
                 iced::widget::text(track.title.clone())
                     .size(t.xs())
-                    .font(weight(iced::font::Weight::Semibold))
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                     .color(c(title_color))
                     .wrapping(iced::widget::text::Wrapping::None),
                 iced::widget::text(format!(
@@ -484,7 +483,7 @@ fn track_row<'a>(
                         .unwrap_or_default()
                 ))
                 .size(11.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(muted_color))
                 .wrapping(iced::widget::text::Wrapping::None),
             ]
@@ -516,7 +515,7 @@ fn track_row<'a>(
             container(
                 iced::widget::text("Imported")
                     .size(10.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(muted_color)),
             )
             .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 })
@@ -534,7 +533,7 @@ fn track_row<'a>(
     actions.push(
         iced::widget::text(format_duration(track.duration))
             .size(11.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(muted_color))
             .into(),
     );
@@ -564,7 +563,7 @@ fn track_row<'a>(
             "[ Play ]"
         })
         .size(t.xs())
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .color(c(if imported { t.text_dim } else { t.text }))
         .into()
     };
@@ -631,7 +630,7 @@ fn track_row<'a>(
         } else {
             iced::widget::text("[ Del ]")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(t.danger))
                 .into()
         };

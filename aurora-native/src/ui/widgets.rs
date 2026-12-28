@@ -7,7 +7,7 @@ use crate::icons;
 use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    ButtonKind, btn_style, c, icon, input_style, regular, weight,
+    btn_style, ButtonKind, c, icon, input_style, regular, ui_regular, ui_weight, weight,
 };
 
 pub fn track_art<'a>(app: &App, track_id: &str, size: f32, glass: bool) -> Element<'a, Message> {
@@ -82,7 +82,7 @@ pub fn add_to_playlist_button<'a>(
     let t = app.tokens;
     let active = app.add_menu_track.as_deref() == Some(track_id);
     if compact {
-        button(icon(icons::PLUS, 14.0, c(if active { t.glass.accent } else { t.glass.text })))
+        button(icon(icons::PLUS, 11.0, c(if active { t.glass.accent } else { t.glass.text })))
             .width(28)
             .height(28)
             .padding(0)
@@ -118,7 +118,7 @@ pub fn add_to_playlist_button<'a>(
         button(
             iced::widget::text("[ +PL ]")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if active { t.text_bright } else { t.text_muted })),
         )
         .padding(iced::Padding {
@@ -141,7 +141,7 @@ pub fn add_to_playlist_panel<'a>(app: &'a App, track_id: &str) -> Element<'a, Me
         list = list.push(
             iced::widget::text("No playlists yet.")
                 .size(t.xs())
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass {
                     t.glass.text_muted
                 } else {
@@ -165,13 +165,13 @@ pub fn add_to_playlist_panel<'a>(app: &'a App, track_id: &str) -> Element<'a, Me
             row![
                 iced::widget::text(playlist.name.clone())
                     .size(t.xs())
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(text_color))
                     .wrapping(iced::widget::text::Wrapping::None),
                 space().width(Fill),
                 iced::widget::text(suffix)
                     .size(10.0)
-                    .font(regular())
+                    .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { t.glass.accent } else { t.border_bright })),
             ]
             .align_y(Alignment::Center),
@@ -226,12 +226,12 @@ pub fn add_to_playlist_panel<'a>(app: &'a App, track_id: &str) -> Element<'a, Me
             left: 8.0,
         })
         .size(t.xs())
-        .font(regular())
+        .font(ui_regular(app.settings.ui_mode))
         .style(input_style(t, app.settings.ui_mode, glass, !glass));
     let add_btn = button(
         iced::widget::text("[+]")
             .size(t.xs())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { t.glass.text } else { t.text_bright })),
     )
     .padding(iced::Padding {
@@ -246,7 +246,7 @@ pub fn add_to_playlist_panel<'a>(app: &'a App, track_id: &str) -> Element<'a, Me
     let panel_col = column![
         iced::widget::text("Add to Playlist")
             .size(t.xs())
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(if glass { t.glass.text } else { t.text_bright })),
         container(list).max_height(180).clip(true),
         row![input.width(Fill), add_btn]

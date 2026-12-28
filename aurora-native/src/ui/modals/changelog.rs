@@ -8,7 +8,7 @@ use crate::icons;
 use crate::state::{App, Message};
 use crate::theme::{APP_VERSION, UiMode};
 use crate::ui::common::{
-    ButtonKind, btn_style, c, icon, logo_tile, regular, scroll_style, weight,
+    btn_style, ButtonKind, c, icon, logo_tile, regular, scroll_style, ui_regular, ui_weight, weight,
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -61,12 +61,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 column![
                     iced::widget::text(format!("What's New in v{APP_VERSION}"))
                         .size(t.lg())
-                        .font(weight(iced::font::Weight::Semibold))
+                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                         .color(c(g.text_bright)),
                     container(
                         iced::widget::text(range_label)
                             .size(10.0)
-                            .font(weight(iced::font::Weight::Medium))
+                            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
                             .color(c(g.text_muted)),
                     )
                     .padding(iced::Padding { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
@@ -103,11 +103,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 column![
                     iced::widget::text(format!("What's New in v{APP_VERSION}"))
                         .size(t.base())
-                        .font(weight(iced::font::Weight::Semibold))
+                        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
                         .color(c(t.text_bright)),
                     iced::widget::text(range_label)
                         .size(10.0)
-                        .font(regular())
+                        .font(ui_regular(app.settings.ui_mode))
                         .color(c(t.text_muted)),
                 ]
                 .spacing(4)
@@ -166,7 +166,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                             }),
                         iced::widget::text(bullet.clone())
                             .size(13.0)
-                            .font(regular())
+                            .font(ui_regular(app.settings.ui_mode))
                             .color(c(if glass { g.text } else { t.text })),
                     ]
                     .spacing(10)
@@ -229,7 +229,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                             icon(icons::EXTERNAL_LINK, 14.0, c(g.text)),
                             iced::widget::text(github_label)
                                 .size(11.0)
-                                .font(regular())
+                                .font(ui_regular(app.settings.ui_mode))
                                 .color(c(g.text)),
                         ]
                         .spacing(6)
@@ -257,7 +257,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     button(
                         iced::widget::text(github_label)
                             .size(11.0)
-                            .font(regular())
+                            .font(ui_regular(app.settings.ui_mode))
                             .color(c(t.text_muted)),
                     )
                     .padding(iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 })
@@ -273,7 +273,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                             icon(icons::CHECK, 14.0, c(g.accent_contrast)),
                             iced::widget::text("Got it")
                                 .size(13.0)
-                                .font(weight(iced::font::Weight::Medium))
+                                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
                                 .color(c(g.accent_contrast)),
                         ]
                         .spacing(6)
@@ -359,7 +359,7 @@ fn close_button<'a>(app: &'a App, glass: bool) -> Element<'a, Message> {
     } else {
         iced::widget::text("[ CLOSE ]")
             .size(10.0)
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(t.text_muted))
             .into()
     };
@@ -393,7 +393,7 @@ fn info_banner<'a>(app: &'a App, title: String, text: Option<String>) -> Element
     let mut col = column![
         iced::widget::text(title)
             .size(12.0)
-            .font(weight(iced::font::Weight::Medium))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
             .color(c(if glass { g.text_bright } else { t.text_bright })),
     ]
     .spacing(6)
@@ -402,7 +402,7 @@ fn info_banner<'a>(app: &'a App, title: String, text: Option<String>) -> Element
         col = col.push(
             iced::widget::text(text)
                 .size(12.0)
-                .font(regular())
+                .font(ui_regular(app.settings.ui_mode))
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
         );
     }
@@ -431,7 +431,7 @@ fn small_terminal<'a>(
     button(
         iced::widget::text(label)
             .size(11.0)
-            .font(weight(iced::font::Weight::Semibold))
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
             .color(c(t.text_bright)),
     )
     .padding(iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 })

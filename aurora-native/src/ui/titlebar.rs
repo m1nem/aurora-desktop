@@ -4,12 +4,14 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow};
 use crate::icons;
 use crate::state::{App, Message};
 use crate::theme::{Tokens, UiMode};
-use crate::ui::common::{c, icon, logo_mark, regular, weight};
+use crate::ui::common::{
+    c, icon, logo_mark, regular, sans, sans_weight, ui_regular, weight,
+};
 
-const MINI_MINIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 6h7"/></svg>"##;
-const MINI_MAXIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><rect x="2.5" y="2.5" width="7" height="7" rx="1.1"/></svg>"##;
-const MINI_RESTORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.8" width="6.2" height="6.2" rx="1"/><path d="M3.8 3.8V2.7a.7.7 0 0 1 .7-.7h4.8a.7.7 0 0 1 .7.7v4.8a.7.7 0 0 1-.7.7H8.2"/></svg>"##;
-const MINI_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>"##;
+const MINI_MINIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.25" stroke-linecap="round"><path d="M2.5 6h7"/></svg>"##;
+const MINI_MAXIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.15" stroke-linejoin="round"><rect x="2.5" y="2.5" width="7" height="7" rx="1.1"/></svg>"##;
+const MINI_RESTORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.8" width="6.2" height="6.2" rx="1"/><path d="M3.8 3.8V2.7a.7.7 0 0 1 .7-.7h4.8a.7.7 0 0 1 .7.7v4.8a.7.7 0 0 1-.7.7H8.2"/></svg>"##;
+const MINI_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.25" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>"##;
 
 fn window_btn<'a>(
     bytes: &'static [u8],
@@ -19,7 +21,7 @@ fn window_btn<'a>(
     glass: bool,
     close: bool,
 ) -> Element<'a, Message> {
-    button(icon(bytes, 10.0, color))
+    button(icon(bytes, 9.0, color))
         .width(24)
         .height(24)
         .padding(0)
@@ -96,7 +98,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let left_padding = if glass { t.s(1.25) } else { t.s(1.0) };
     let route = app.route.label();
     let brand_font = if glass {
-        weight(iced::font::Weight::Semibold)
+        sans_weight(iced::font::Weight::Semibold)
     } else {
         regular()
     };
@@ -108,11 +110,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .color(accent),
         iced::widget::text("/")
             .size(t.xs())
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(dim)),
         iced::widget::text(route)
             .size(t.xs())
-            .font(regular())
+            .font(ui_regular(app.settings.ui_mode))
             .color(c(text_muted)),
     ]
     .spacing(t.s(0.5))
@@ -159,7 +161,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             icon(icons::COFFEE, 12.0, c(kofi_text)),
             iced::widget::text("Ko-fi")
                 .size(if glass { 11.0 } else { 10.0 })
-                .font(weight(iced::font::Weight::Semibold))
+                .font(if glass {
+                    sans_weight(iced::font::Weight::Semibold)
+                } else {
+                    weight(iced::font::Weight::Semibold)
+                })
                 .color(c(kofi_text)),
         ]
         .spacing(4)

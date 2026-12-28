@@ -16,11 +16,14 @@ use iced::{Font, Subscription, Size, window};
 use state::{App, Message};
 
 pub const FONT_NAME: &str = "JetBrainsMonoNL Nerd Font";
+pub const SANS_FONT_NAME: &str = "Liberation Sans";
 
 const FONT_REGULAR: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Regular.ttf");
 const FONT_MEDIUM: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Medium.ttf");
 const FONT_SEMIBOLD: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-SemiBold.ttf");
 const FONT_BOLD: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Bold.ttf");
+const SANS_REGULAR: &[u8] = include_bytes!("assets/fonts/LiberationSans-Regular.ttf");
+const SANS_BOLD: &[u8] = include_bytes!("assets/fonts/LiberationSans-Bold.ttf");
 const ICON_BYTES: &[u8] = include_bytes!("assets/icons/icon.png");
 
 pub fn run() -> iced::Result {
@@ -46,6 +49,8 @@ pub fn run() -> iced::Result {
         .font(FONT_MEDIUM)
         .font(FONT_SEMIBOLD)
         .font(FONT_BOLD)
+        .font(SANS_REGULAR)
+        .font(SANS_BOLD)
         .default_font(Font::with_name(FONT_NAME))
         .antialiasing(true)
         .run()
