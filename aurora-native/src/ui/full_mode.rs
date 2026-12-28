@@ -242,7 +242,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let art_x = ((stage_inner_w - art_size) / 2.0).max(0.0);
 
     // Artwork
-    let inner_art: Element<'_, Message> = match &app.cover {
+    let cover_handle = app
+        .current
+        .as_ref()
+        .and_then(|track| app.thumbnails.get(&track.id));
+    let inner_art: Element<'_, Message> = match cover_handle {
         Some(handle) => image(handle.clone())
             .width(Length::Fixed(art_size))
             .height(Length::Fixed(art_size))

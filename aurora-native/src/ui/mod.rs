@@ -28,14 +28,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let mut layers: Vec<Element<'_, Message>> = Vec::new();
     layers.push(
-        container(space())
-            .width(Fill)
-            .height(Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(c(t.bg))),
-                ..Default::default()
-            })
-            .into(),
+        iced::widget::mouse_area(
+            container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(t.bg))),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::FocusWindow)
+        .into(),
     );
     if glass {
         layers.push(

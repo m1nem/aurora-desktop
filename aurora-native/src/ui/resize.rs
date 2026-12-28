@@ -39,12 +39,30 @@ fn strip<'a>(
     wrapper.into()
 }
 
+pub const EDGE: f32 = 6.0;
+pub const CORNER: f32 = 10.0;
+
+/// Pure geometry for a resize strip in window-local logical pixels
+/// `(x, y, width, height)`.
+pub fn strip_rect(direction: Direction, width: f32, height: f32) -> (f32, f32, f32, f32) {
+    match direction {
+        Direction::North => (0.0, 0.0, width, EDGE.min(height)),
+        Direction::South => (0.0, (height - EDGE).max(0.0), width, EDGE.min(height)),
+        Direction::West => (0.0, 0.0, EDGE.min(width), height),
+        Direction::East => ((width - EDGE).max(0.0), 0.0, EDGE.min(width), height),
+        Direction::NorthWest => (0.0, 0.0, CORNER.min(width), CORNER.min(height)),
+        Direction::NorthEast => ((width - CORNER).max(0.0), 0.0, CORNER.min(width), CORNER.min(height)),
+        Direction::SouthWest => (0.0, (height - CORNER).max(0.0), CORNER.min(width), CORNER.min(height)),
+        Direction::SouthEast => ((width - CORNER).max(0.0), (height - CORNER).max(0.0), CORNER.min(width), CORNER.min(height)),
+    }
+}
+
 pub fn overlay(app: &App) -> Element<'_, Message> {
     if app.maximized || app.full_mode_open {
         return space().width(Fill).height(Fill).into();
     }
-    let edge = 6.0_f32;
-    let corner = 12.0_f32;
+    let edge = EDGE;
+    let corner = CORNER;
     iced::widget::stack(vec![
         strip(app, Direction::North, mouse::Interaction::ResizingVertically, Fill, Length::Fixed(edge), Alignment::Center, Alignment::Start),
         strip(app, Direction::South, mouse::Interaction::ResizingVertically, Fill, Length::Fixed(edge), Alignment::Center, Alignment::End),
@@ -60,3 +78,40 @@ pub fn overlay(app: &App) -> Element<'_, Message> {
 
 #[allow(dead_code)]
 fn _point(_: Point, _: Rectangle) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_strips_stay_on_outer_perimeter_and_clear_titlebar_controls() {
+        let (w, h) = (1280.0_f32, 860.0_f32);
+        let dirs = [
+            Direction::North,
+            Direction::South,
+            Direction::East,
+            Direction::West,
+            Direction::NorthEast,
+            Direction::NorthWest,
+            Direction::SouthEast,
+            Direction::SouthWest,
+        ];
+        // Center of the window and titlebar drag body below the north strip are clear.
+        let interior = [(w / 2.0, h / 2.0), (w / 2.0, 20.0), (300.0, 30.0)];
+        for direction in dirs {
+            let (x, y, sw, sh) = strip_rect(direction, w, h);
+            for (px, py) in interior {
+                let inside = px >= x && px <= x + sw && py >= y && py <= y + sh;
+                assert!(!inside, "{direction:?} strip must not cover ({px}, {py})");
+            }
+            if matches!(direction, Direction::NorthEast | Direction::East) {
+                // Window controls end at least 11px from the right edge; strips must
+                // stay outside the clickable close button rectangle.
+                assert!(x >= w - 10.0, "controls strip overlaps close button on {direction:?}");
+            }
+        }
+        // North strip only covers the top 6px so titlebar dragging works below it.
+        assert_eq!(strip_rect(Direction::North, w, h).3, EDGE);
+        assert_eq!(strip_rect(Direction::East, w, h).2, EDGE);
+    }
+}

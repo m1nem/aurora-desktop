@@ -12,44 +12,25 @@ use crate::ui::common::{
 use crate::icons;
 
 fn cover<'a>(app: &App, t: Tokens, glass: bool, size: f32) -> Element<'a, Message> {
-    let inner: Element<'a, Message> = if glass {
-        match &app.cover {
-            Some(handle) => image(handle.clone())
-                .width(Length::Fixed(size))
-                .height(Length::Fixed(size))
-                .content_fit(ContentFit::Cover)
-                .into(),
-            None => container(icon(icons::MUSIC, size * 0.5, c(t.glass.accent)))
-                .width(Length::Fixed(size))
-                .height(Length::Fixed(size))
-                .center_x(Length::Fixed(size))
-                .center_y(Length::Fixed(size))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c(t.glass.input))),
-                    ..Default::default()
-                })
-                .into(),
-        }
+    let track_id = app.current.as_ref().map(|track| track.id.as_str());
+    let handle = track_id.and_then(|id| app.thumbnails.get(id));
+    let inner: Element<'a, Message> = if let Some(handle) = handle {
+        image(handle.clone())
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .content_fit(ContentFit::Cover)
+            .into()
     } else {
-        match app.thumbnails.iter().find(|(id, _)| {
-            app.current.as_ref().map(|track| track.id == **id).unwrap_or(false)
-        }) {
-            Some((_, handle)) => image(handle.clone())
-                .width(Length::Fixed(size))
-                .height(Length::Fixed(size))
-                .content_fit(ContentFit::Cover)
-                .into(),
-            None => container(icon(icons::MUSIC, size * 0.5, c(t.text_muted)))
-                .width(Length::Fixed(size))
-                .height(Length::Fixed(size))
-                .center_x(Length::Fixed(size))
-                .center_y(Length::Fixed(size))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c(t.input))),
-                    ..Default::default()
-                })
-                .into(),
-        }
+        container(icon(
+            icons::MUSIC,
+            size * 0.5,
+            c(if glass { t.glass.accent } else { t.text_muted }),
+        ))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .center_x(Length::Fixed(size))
+        .center_y(Length::Fixed(size))
+        .into()
     };
     if glass {
         container(inner)

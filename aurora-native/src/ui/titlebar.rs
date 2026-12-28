@@ -128,6 +128,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 bottom: 0.0,
                 left: left_padding,
             })
+            .width(Fill)
             .height(Fill)
             .align_y(Alignment::Center),
     )
@@ -236,6 +237,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         bottom: 0.0,
         left: 0.0,
     })
+    .height(Fill)
     .align_y(Alignment::Center);
 
     let bg = if glass {
@@ -249,7 +251,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         c(t.border)
     };
 
-    let bar = container(row![container(drag_region).width(Fill).height(Fill), controls].height(Fill).width(Fill))
+    let bar = container(row![container(drag_region).width(Fill).height(Fill), controls].height(Fill).width(Fill).align_y(Alignment::Center))
         .width(Fill)
         .height(Length::Fixed(height))
         .padding(iced::Padding {

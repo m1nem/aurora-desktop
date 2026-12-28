@@ -865,20 +865,27 @@ fn section_shell<'a>(
         .padding(iced::Padding {
             top: 0.0,
             right: 0.0,
-            bottom: t.s(0.5),
+            bottom: if glass { t.s(0.25) } else { t.s(0.5) },
             left: 0.0,
         })
-        .width(Fill)
-        .style(move |_| container::Style {
-            border: Border {
-                color: c(if glass { g.border } else { t.border }),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..Default::default()
-        });
+        .width(Fill);
 
-    container(column![header, body].spacing(t.s(0.75)).width(Fill))
+    let mut section_children: Vec<Element<'_, Message>> = vec![header.into()];
+    if !glass {
+        section_children.push(
+            container(space())
+                .width(Fill)
+                .height(1)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(t.border))),
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+    section_children.push(body);
+
+    container(column(section_children).spacing(t.s(0.75)).width(Fill))
         .padding(t.s(1.0))
         .width(Fill)
         .style(move |_| panel_style(t, mode, false))
@@ -1002,35 +1009,30 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
     .spacing(t.s(0.75))
     .width(Fill);
 
+    if !glass {
+        return cards.into();
+    }
     let effects_row = container(
         row![
             column![
                 iced::widget::text("Glass Effects")
                     .size(t.xs())
                     .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-                    .color(c(if glass { g.text } else { t.text_bright })),
+                    .color(c(g.text)),
                 iced::widget::text(
                     "Frosted blur on floating surfaces. Disable for reduced transparency or lower GPU usage."
                 )
                 .size(11.0)
                 .font(ui_regular(app.settings.ui_mode))
-                .color(c(if glass { g.text_muted } else { t.text_muted })),
+                .color(c(g.text_muted)),
             ]
             .spacing(2)
             .width(Fill),
-            if glass {
-                glass_toggle(
-                    app.settings.glass_effects,
-                    Message::SetGlassEffects(!app.settings.glass_effects),
-                    t
-                )
-            } else {
-                terminal_toggle(
-                    app.settings.glass_effects,
-                    Message::SetGlassEffects(!app.settings.glass_effects),
-                    t
-                )
-            },
+            glass_toggle(
+                app.settings.glass_effects,
+                Message::SetGlassEffects(!app.settings.glass_effects),
+                t
+            ),
         ]
         .spacing(t.s(0.5))
         .align_y(Alignment::Center)
@@ -1041,15 +1043,7 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
             left: 0.0,
         })
         .width(Fill),
-    )
-    .style(move |_| container::Style {
-        border: Border {
-            color: c(if glass { g.border } else { t.border }),
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..Default::default()
-    });
+    );
 
     column![cards, effects_row].spacing(t.s(0.75)).width(Fill).into()
 }

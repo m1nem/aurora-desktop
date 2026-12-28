@@ -413,6 +413,7 @@ pub enum Message {
     WindowMaximized(bool),
     WindowResized(Size),
     ResizeWindow(window::Direction),
+    FocusWindow,
     QueryMaximized,
     WindowDrag,
     WindowMinimize,
@@ -428,7 +429,7 @@ pub enum Message {
     ThumbnailsLoaded(Vec<(String, ImageHandle)>),
     Toast(String),
     ClearToast,
-    CoverReady(Option<ImageHandle>),
+    CoverReady(Option<(ImageHandle, ImageHandle)>),
     Noop,
     // playback
     PlayTrack(String),
@@ -1147,8 +1148,16 @@ impl App {
             Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
-                        extract_cover(&source, &cache, &track_id)
-                            .and_then(|cover| crate::theme::blurred_cover(&cover, tint.into_color()))
+                        let cover = extract_cover(&source, &cache, &track_id)?;
+                        let blurred = crate::theme::blurred_cover(&cover, tint.into_color())?;
+                        let actual = image::open(&cover)
+                            .ok()
+                            .map(|image| {
+                                let thumb = image.thumbnail(256, 256).to_rgba8();
+                                let (w, h) = thumb.dimensions();
+                                ImageHandle::from_rgba(w, h, thumb.into_raw())
+                            })?;
+                        Some((blurred, actual))
                     })
                     .await
                     .ok()
@@ -1157,9 +1166,14 @@ impl App {
                 Message::CoverReady,
             )
         };
+        let thumb_task = if track.thumbnail.starts_with("http") {
+            self.thumbnail_urls_task(vec![(track.id.clone(), track.thumbnail.clone())])
+        } else {
+            Task::none()
+        };
 
         let save_task = self.spawn_library_save();
-        Task::batch([play_task, cover_task, save_task, lyrics_task])
+        Task::batch([play_task, cover_task, thumb_task, save_task, lyrics_task])
     }
 
     fn step_queue(&mut self, direction: isize, natural_end: bool) -> Task<Message> {
@@ -1285,6 +1299,10 @@ impl App {
                     .map(|id| window::drag_resize(id, direction))
                     .unwrap_or_else(Task::none)
             }
+            Message::FocusWindow => self
+                .window
+                .map(window::gain_focus)
+                .unwrap_or_else(Task::none),
             Message::QueryMaximized => self
                 .window
                 .map(|id| window::is_maximized(id).map(Message::WindowMaximized))
@@ -2166,10 +2184,13 @@ impl App {
                 self.changelog.result = Some(result);
                 Task::none()
             }
-            Message::CoverReady(handle) => {
-                self.cover = handle;
-                if let Some(track) = &self.current {
-                    self.cover_track_id = Some(track.id.clone());
+            Message::CoverReady(result) => {
+                if let Some((blurred, actual)) = result {
+                    self.cover = Some(blurred);
+                    if let Some(track) = &self.current {
+                        self.thumbnails.insert(track.id.clone(), actual);
+                        self.cover_track_id = Some(track.id.clone());
+                    }
                 }
                 Task::none()
             }
