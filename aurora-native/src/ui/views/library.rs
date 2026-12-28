@@ -576,7 +576,7 @@ fn track_row<'a>(
         play_btn = play_btn
             .width(28)
             .height(28)
-            .padding(0)
+            .padding(7)
             .style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {

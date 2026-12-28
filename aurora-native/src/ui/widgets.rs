@@ -82,10 +82,10 @@ pub fn add_to_playlist_button<'a>(
     let t = app.tokens;
     let active = app.add_menu_track.as_deref() == Some(track_id);
     if compact {
-        button(icon(icons::PLUS, 11.0, c(if active { t.glass.accent } else { t.glass.text })))
+        button(icon(icons::PLUS, 14.0, c(if active { t.glass.accent } else { t.glass.text })))
             .width(28)
             .height(28)
-            .padding(0)
+            .padding(7)
             .on_press(Message::AddMenuToggle(track_id.to_string()))
             .style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);

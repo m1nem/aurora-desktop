@@ -471,7 +471,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .padding(if glass { 12.0 } else { 12.0 })
                 .style(move |_| container::Style {
                     text_color: Some(c(if glass { g.text_muted } else { t.text_muted })),
-                    background: Some(Background::Color(c(if glass { g.accent_soft } else { t.input }))),
+                    background: Some(Background::Color(c(if glass {
+                        g.surface_solid.mix(g.accent, 0.14)
+                    } else {
+                        t.input
+                    }))),
                     border: Border {
                         color: c(if glass { g.border } else { t.border }),
                         width: 1.0,
@@ -539,9 +543,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .width(Fill)
                     .style(move |_| container::Style {
                         text_color: Some(c(error_color)),
-                        background: Some(Background::Color(c(crate::theme::Rgba::rgba(
-                            239, 68, 68, 0.10,
-                        )))),
+                        background: Some(Background::Color(c(if glass {
+                            g.surface_solid.mix(crate::theme::hex("#ef4444"), 0.14)
+                        } else {
+                            crate::theme::Rgba::rgba(239, 68, 68, 0.10)
+                        }))),
                         border: Border {
                             color: c(crate::theme::Rgba::rgba(239, 68, 68, 0.40)),
                             width: 1.0,
@@ -646,7 +652,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .style(scroll_style(t, mode)),
     )
     .width(Fill)
-    .height(Length::Fixed(460.0))
+    .height(Length::Fixed((app.window_size.height - 274.0).clamp(360.0, 590.0)))
     .padding(if glass { [20, 24] } else { [16, 16] });
 
     let recheck = button(
@@ -767,7 +773,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .style(move |_| {
             if glass {
                 let mut s = panel_style(t, mode, false);
-                s.background = Some(Background::Color(c(g.modal)));
+                s.background = Some(Background::Color(c(g.surface_solid)));
                 s.border = Border {
                     color: c(g.modal_border),
                     width: 1.0,

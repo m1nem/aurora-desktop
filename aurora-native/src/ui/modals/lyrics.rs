@@ -108,7 +108,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .padding(iced::Padding {
         top: 0.0,
         right: 0.0,
-        bottom: t.s(0.625),
+        bottom: 12.0,
         left: 0.0,
     })
     .width(Fill)
@@ -131,12 +131,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     )
     .width(Length::Fixed(520.0))
     .height(Fill)
-    .padding(if glass { t.s(0.75) } else { t.s(0.75) })
+    .padding(if glass { 18.0 } else { 16.0 })
     .style(move |_| {
         if glass {
             container::Style {
                 text_color: Some(c(g.text)),
-                background: Some(Background::Color(c(g.surface_strong))),
+                background: Some(Background::Color(c(g.surface_solid))),
                 border: Border {
                     color: c(g.border),
                     width: 1.0,

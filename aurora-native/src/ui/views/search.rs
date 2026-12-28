@@ -1,4 +1,4 @@
-use iced::widget::{button, checkbox, column, container, image, row, scrollable, space, text_input};
+use iced::widget::{button, column, container, image, row, scrollable, space, text_input};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Length, Shadow, Vector,
 };
@@ -549,6 +549,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     column(content)
         .spacing(16)
         .width(Fill)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 24.0,
+            left: 0.0,
+        })
         .into()
 }
 
@@ -927,22 +933,69 @@ fn result_row<'a>(app: &'a App, item: &crate::backend::models::track::SearchResu
         }
     });
 
-    let checkbox_el: Element<'_, Message> = checkbox(selected)
-        .on_toggle({
-            let item = item.clone();
-            move |checked| {
-                if checked {
-                    Message::AddDownloadSelection(item.clone())
+    let inner_mark: Element<'_, Message> = if selected {
+        icon(icons::CHECK, 10.0, c(if glass { g.accent } else { t.border_bright }))
+    } else {
+        iced::widget::space().width(Length::Fixed(10.0)).height(Length::Fixed(10.0)).into()
+    };
+    let toggle_msg = if selected {
+        Message::RemoveDownloadSelection(item.id.clone())
+    } else {
+        Message::AddDownloadSelection(item.clone())
+    };
+    let inner_box = container(inner_mark)
+        .width(14)
+        .height(14)
+        .padding(2)
+        .center_x(14)
+        .center_y(14)
+        .style(move |_| container::Style {
+            text_color: Some(c(if glass { g.text_bright } else { t.text_bright })),
+            background: Some(Background::Color(c(if selected {
+                if glass { g.accent_soft } else { t.tag_bg }
+            } else {
+                if glass { g.row } else { t.panel }
+            }))),
+            border: Border {
+                color: c(if selected {
+                    if glass { g.accent } else { t.border_bright }
                 } else {
-                    Message::RemoveDownloadSelection(item.id.clone())
-                }
+                    if glass { g.text_muted } else { t.text_muted }
+                }),
+                width: 1.0,
+                radius: 2.0.into(),
+            },
+            ..Default::default()
+        });
+    let outer_box = container(inner_box)
+        .width(14)
+        .height(14)
+        .center_x(14)
+        .center_y(14);
+    let checkbox_btn = button(outer_box)
+        .width(24)
+        .height(24)
+        .padding(5)
+        .on_press(toggle_msg)
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(c(if glass { g.row } else { t.panel }))),
+                text_color: c(if glass { g.text_bright } else { t.text_bright }),
+                border: Border {
+                    color: c(if hovered {
+                        if glass { g.accent } else { t.border_bright }
+                    } else {
+                        if glass { g.border } else { t.border }
+                    }),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
             }
-        })
-        .size(18.0)
-        .text_size(0.0)
-        .into();
-
-    let checkbox_wrap: Element<'_, Message> = container(checkbox_el).width(24).center_x(24).into();
+        });
+    let checkbox_wrap: Element<'_, Message> = container(checkbox_btn).width(24).center_x(24).into();
     let row_body = row![
         info_wrap,
         duration_wrap,

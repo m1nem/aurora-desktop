@@ -137,7 +137,7 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
         button(icon(bytes, size, c(color)))
             .width(30)
             .height(30)
-            .padding(0)
+            .padding((30.0 - size) / 2.0)
             .on_press(msg)
             .style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -173,10 +173,10 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     } else {
         icons::PLAY_FILLED
     };
-    let play_btn = button(icon(play_icon, 12.0, c(g.accent_contrast)))
+    let play_btn = button(icon(play_icon, 16.0, c(g.accent_contrast)))
         .width(38)
         .height(38)
-        .padding(0)
+        .padding(11)
         .on_press(Message::PlayPause)
         .style(move |_, _| button::Style {
             background: Some(Background::Color(c(g.accent))),
@@ -317,14 +317,14 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
             slider(0.0..=1.0, app.volume, Message::VolumeChanged)
                 .step(0.01_f32)
                 .style(slider_style(t, UiMode::Glass))
-                .width(86),
+                .width(if app.window_size.width < 1160.0 { 46.0 } else { 86.0 }),
             container(
                 iced::widget::text(format!("{}%", (app.volume * 100.0).round() as u32))
                     .size(10.0)
                     .font(regular())
                     .color(c(g.text_muted)),
             )
-            .width(28)
+            .width(if app.window_size.width < 1160.0 { 24.0 } else { 28.0 })
             .align_x(Alignment::End),
         ]
         .spacing(5)
@@ -332,9 +332,9 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     )
     .padding(iced::Padding {
         top: 6.0,
-        right: 10.0,
+        right: if app.window_size.width < 1160.0 { 6.0 } else { 10.0 },
         bottom: 6.0,
-        left: 8.0,
+        left: if app.window_size.width < 1160.0 { 5.0 } else { 8.0 },
     })
     .style(move |_| container::Style {
         background: Some(Background::Color(c(g.row))),
@@ -351,7 +351,13 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
         ..Default::default()
     });
 
-    let right = row![space().width(Fill), lyrics_btn, full_btn, volume_box]
+    let compact_dock = app.window_size.width < 1160.0;
+    let volume_el: Element<'_, Message> = if compact_dock {
+        space().width(0).into()
+    } else {
+        volume_box.into()
+    };
+    let right = row![space().width(Fill), lyrics_btn, full_btn, volume_el]
         .spacing(t.s(0.375))
         .align_y(Alignment::Center)
         .width(Fill);
@@ -658,16 +664,16 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
                     .font(regular())
                     .color(c(t.text_muted)),
             )
-            .width(26)
+            .width(30)
             .align_x(Alignment::End),
         ]
         .spacing(4)
         .align_y(Alignment::Center),
     )
-    .width(Length::Fixed(166.0))
+    .width(Length::Fixed(170.0))
     .padding(iced::Padding {
         top: t.s(0.25),
-        right: 10.0,
+        right: 14.0,
         bottom: t.s(0.25),
         left: 8.0,
     })

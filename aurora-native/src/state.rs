@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use iced::{Task, window};
+use iced::{Size, Task, window};
 use iced::widget::image::Handle as ImageHandle;
 
 use crate::backend::audio_engine::{
@@ -312,6 +312,7 @@ impl Default for InstallerState {
 
 pub struct App {
     pub window: Option<window::Id>,
+    pub window_size: Size,
     pub maximized: bool,
     pub route: Route,
     pub paths: AppPaths,
@@ -400,6 +401,8 @@ pub struct App {
 pub enum Message {
     WindowReady(Option<window::Id>),
     WindowMaximized(bool),
+    WindowResized(Size),
+    ResizeWindow(window::Direction),
     QueryMaximized,
     WindowDrag,
     WindowMinimize,
@@ -626,6 +629,7 @@ impl App {
 
         let app = Self {
             window: None,
+            window_size: Size::new(1280.0, 860.0),
             maximized: false,
             route: start_route,
             paths: paths.clone(),
@@ -1241,6 +1245,18 @@ impl App {
                 self.maximized = value;
                 Task::none()
             }
+            Message::WindowResized(size) => {
+                self.window_size = size;
+                Task::none()
+            }
+            Message::ResizeWindow(direction) => {
+                if self.maximized || self.full_mode_open {
+                    return Task::none();
+                }
+                self.window
+                    .map(|id| window::drag_resize(id, direction))
+                    .unwrap_or_else(Task::none)
+            }
             Message::QueryMaximized => self
                 .window
                 .map(|id| window::is_maximized(id).map(Message::WindowMaximized))
@@ -1464,6 +1480,28 @@ impl App {
                 if std::env::var_os("AURORA_OPEN_LYRICS").is_some() {
                     self.lyrics.open = true;
                     tasks.push(self.ensure_lyrics_loaded(false));
+                }
+                if std::env::var_os("AURORA_PLAY").is_some() {
+                    if let Some(track) = self.current.clone() {
+                        tasks.push(self.play_track_by_id(&track.id));
+                    }
+                }
+                if std::env::var_os("AURORA_OPEN_SETTINGS").is_some() {
+                    self.route = Route::Settings;
+                }
+                if std::env::var_os("AURORA_OPEN_PLAYLISTS").is_some() {
+                    self.route = Route::Playlists;
+                }
+                if std::env::var_os("AURORA_OPEN_MARKETPLACE").is_some() {
+                    self.route = Route::Marketplace;
+                }
+                if std::env::var_os("AURORA_OPEN_TRACK").is_some() {
+                    self.route = Route::Track(
+                        self.current
+                            .as_ref()
+                            .map(|track| track.id.clone())
+                            .unwrap_or_else(|| "none".to_string()),
+                    );
                 }
                 if std::env::var_os("AURORA_FULL_MODE").is_some() {
                     self.full_mode_open = true;

@@ -206,18 +206,19 @@ impl VisualizerProgram {
                 }
             })
         };
+        let stroke_w = (1.2 + amplitude * 0.07).clamp(1.2, 4.0);
         if glow > 0.01 {
             let path = make_path();
             Self::stroke_path(
                 frame,
                 &path,
                 self.accent,
-                line_width.max(1.0) * 3.2,
+                (stroke_w * 3.0).min(10.0),
                 (alpha * 0.35).min(0.22),
             );
         }
         let path = make_path();
-        Self::stroke_path(frame, &path, self.accent, line_width.max(1.0), alpha.min(0.62));
+        Self::stroke_path(frame, &path, self.accent, stroke_w, alpha.min(0.62));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -333,38 +334,47 @@ where
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let dim = if self.glass { 0.55 } else { 1.0 };
-        let reactive = &self.reactivity;
-        let pulse = reactive.pulse.min(1.0);
-        let beat = reactive.beat_flash;
-        let bands = [reactive.bass, reactive.mid, reactive.treble];
+        {
+            let frame = &mut frame;
+            let dim = if self.glass { 0.55 } else { 1.0 };
+            let reactive = &self.reactivity;
+            let finite = |value: f32| if value.is_finite() { value.clamp(0.0, 1.3) } else { 0.0 };
+            let pulse = finite(reactive.pulse).min(1.0);
+            let beat = finite(reactive.beat_flash);
+            let wobble = if reactive.wobble.is_finite() { reactive.wobble.clamp(-1.5, 1.5) } else { 0.0 };
+            let phase_base = if reactive.phase.is_finite() { reactive.phase } else { 0.0 };
+            let bands = [finite(reactive.bass), finite(reactive.mid), finite(reactive.treble)];
 
-        for (band, value) in bands.iter().enumerate() {
-            let level = value.min(1.2);
-            self.draw_artwork_wave(&mut frame, self.artwork, bounds, band, level * dim, pulse * dim);
-        }
-
-        if self.controls.w > 0.0 && self.controls.h > 0.0 {
-            let x = self.controls.x + 8.0;
-            let width = (self.controls.w - 16.0).max(0.0);
-            let center_y = self.controls.y + self.controls.h / 2.0;
             for (band, value) in bands.iter().enumerate() {
                 let level = value.min(1.2);
-                let amplitude = 2.0 + level * 18.0 + pulse * 9.0 + beat * 2.0;
-                let phase = reactive.phase * (0.8 + band as f32 * 0.25)
-                    + reactive.wobble * (band as f32 - 1.0) * 0.7;
-                let alpha = (0.08 + level * 0.34 + pulse * 0.2) * dim;
-                let glow = if band == 0 { pulse } else { 0.0 };
-                self.draw_wave(
-                    &mut frame,
-                    x,
-                    center_y + (band as f32 - 1.0) * 12.0,
-                    width,
-                    amplitude,
-                    phase,
-                    alpha,
-                    glow,
-                );
+                let mut sanitized = self.clone();
+                sanitized.reactivity.wobble = wobble;
+                sanitized.reactivity.phase = phase_base;
+                sanitized.draw_artwork_wave(frame, self.artwork, bounds, band, level * dim, pulse * dim);
+            }
+
+            if self.controls.w > 0.0 && self.controls.h > 0.0 {
+                let x = self.controls.x + 8.0;
+                let width = (self.controls.w - 16.0).clamp(0.0, bounds.width);
+                let center_y = self.controls.y + self.controls.h / 2.0;
+                for (band, value) in bands.iter().enumerate() {
+                    let level = value.min(1.2);
+                    let amplitude = (2.0 + level * 18.0 + pulse * 9.0 + beat * 2.0).clamp(0.0, 46.0);
+                    let phase = phase_base * (0.8 + band as f32 * 0.25)
+                        + wobble * (band as f32 - 1.0) * 0.7;
+                    let alpha = (0.08 + level * 0.34 + pulse * 0.2) * dim;
+                    let glow = if band == 0 { pulse } else { 0.0 };
+                    self.draw_wave(
+                        frame,
+                        x,
+                        center_y + (band as f32 - 1.0) * 12.0,
+                        width,
+                        amplitude,
+                        phase,
+                        alpha,
+                        glow,
+                    );
+                }
             }
         }
 

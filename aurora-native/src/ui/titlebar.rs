@@ -21,10 +21,10 @@ fn window_btn<'a>(
     glass: bool,
     close: bool,
 ) -> Element<'a, Message> {
-    button(icon(bytes, 9.0, color))
+    button(icon(bytes, 10.0, color))
         .width(24)
         .height(24)
-        .padding(0)
+        .padding(7)
         .on_press(msg)
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -72,7 +72,7 @@ fn window_btn<'a>(
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let glass = app.settings.ui_mode == UiMode::Glass;
-    let height = t.s(2.25);
+    let height = 36.0_f32;
     let accent_rgba = if glass {
         t.glass.accent
     } else {
@@ -131,7 +131,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .height(Fill)
             .align_y(Alignment::Center),
     )
-    .on_press(Message::WindowDrag);
+    .on_press(Message::WindowDrag)
+    .on_double_click(Message::WindowToggleMaximize);
 
     let kofi_bg = if glass {
         Some(Background::Color(c(t.glass.surface)))
@@ -152,7 +153,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
     };
     let kofi_text = if glass {
-        t.glass.text
+        t.glass.accent
     } else {
         t.text_muted
     };
@@ -172,9 +173,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     )
     .padding(iced::Padding {
-        top: if glass { t.s(0.25) } else { 0.0 },
+        top: 6.0,
         right: if glass { 11.0 } else { t.s(0.5) },
-        bottom: if glass { t.s(0.25) } else { 0.0 },
+        bottom: 6.0,
         left: if glass { 11.0 } else { t.s(0.5) },
     })
     .height(24)

@@ -213,10 +213,10 @@ fn glass_recent_row<'a>(app: &'a App, track_id: &str, index: usize) -> Element<'
 
     let plus = add_to_playlist_button(app, track_id, true, true);
     let play_icon = if playing { icons::PAUSE_FILLED } else { icons::PLAY_FILLED };
-    let play_btn = button(icon(play_icon, 11.5, c(if is_current { g.accent_contrast } else { g.text })))
+    let play_btn = button(icon(play_icon, 14.0, c(if is_current { g.accent_contrast } else { g.text })))
         .width(28)
         .height(28)
-        .padding(0)
+        .padding(7)
         .on_press(Message::PlayPause)
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);

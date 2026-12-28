@@ -3,6 +3,7 @@ pub mod download_queue;
 pub mod full_mode;
 pub mod modals;
 pub mod player_dock;
+pub mod resize;
 pub mod lyrics_view;
 pub mod sidebar;
 pub mod toast;
@@ -109,6 +110,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     layers.push(content);
+    layers.push(resize::overlay(app));
     let root = container(stack(layers))
         .width(Fill)
         .height(Fill)

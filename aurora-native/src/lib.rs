@@ -63,6 +63,7 @@ fn subscription(app: &App) -> Subscription<Message> {
             iced::keyboard::Event::KeyPressed { key, .. } => Some(Message::Key(key)),
             _ => None,
         }),
+        iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size)),
     ];
     if app.full_mode_open || app.lyrics.open {
         subscriptions.push(iced::window::frames().map(|_| Message::Frame));

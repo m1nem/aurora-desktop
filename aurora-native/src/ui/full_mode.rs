@@ -1,18 +1,67 @@
-use iced::widget::canvas;
-use iced::widget::{button, column, container, row, slider, space, stack};
+use iced::widget::{button, canvas, column, container, image, row, slider, space, stack};
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Fill, Length, Shadow, Vector,
+    mouse, Alignment, Background, Border, Color, ContentFit, Element, Fill, FillPortion, Length,
+    Point, Rectangle, Renderer, Shadow, Theme, Vector,
 };
 
 use crate::icons;
 use crate::state::{App, Message, format_time};
 use crate::theme::{Rgba, UiMode};
 use crate::ui::common::{
-    btn_style, ButtonKind, c, icon, logo_mark, regular, slider_style, txt,
-    ui_regular, ui_weight,
+    btn_style, ButtonKind, c, icon, logo_mark, regular, slider_style, txt, ui_regular, ui_weight,
 };
 use crate::ui::lyrics_view;
-use crate::ui::visualizer::VisualizerProgram;
+use crate::ui::visualizer::{RectF, VisualizerProgram};
+
+const TITLEBAR_HEIGHT: f32 = 36.0;
+
+struct StageGlowProgram {
+    glow: Color,
+    aurora: Color,
+    glass: bool,
+}
+
+impl canvas::Program<Message> for StageGlowProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        if self.glass {
+            let dim = 0.55_f32;
+            let base = self.glow;
+            let cx = bounds.width * 0.50;
+            let cy = bounds.height * 0.45;
+            let radius = bounds.width.min(bounds.height) * 0.68;
+            for step in (0..36).rev() {
+                let ratio = step as f32 / 35.0;
+                let r = radius * ratio;
+                let alpha = base.a * dim * 0.34 * (1.0 - ratio).powf(1.5) / 3.2;
+                let color = Color { a: alpha, ..base };
+                frame.fill(&canvas::Path::circle(Point::new(cx, cy), r.max(1.0)), color);
+            }
+            let second = self.aurora;
+            let cx2 = bounds.width * 0.72;
+            let cy2 = bounds.height * 0.22;
+            let radius2 = bounds.width.min(bounds.height) * 0.42;
+            for step in (0..24).rev() {
+                let ratio = step as f32 / 23.0;
+                let r = radius2 * ratio;
+                let alpha = second.a * dim * 0.24 * (1.0 - ratio).powf(1.7) / 4.0;
+                let color = Color { a: alpha, ..second };
+                frame.fill(&canvas::Path::circle(Point::new(cx2, cy2), r.max(1.0)), color);
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
@@ -31,6 +80,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .map(|track| track.author.clone())
         .unwrap_or_else(|| "Choose a track in the library".to_string());
 
+    let window_w = app.window_size.width.max(820.0);
+    let window_h = app.window_size.height.max(600.0);
+    let overlay_h = (window_h - TITLEBAR_HEIGHT).max(400.0);
+    let landscape = window_w >= window_h * 0.92;
+
+    // Header content
     let logo = logo_mark(
         t,
         20.0,
@@ -39,37 +94,41 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let heading = column![
         txt(
             if glass { "Now Playing" } else { "AuroraMP / Now Playing" },
-            10.0,
+            if glass { 10.0 } else { 10.0 },
             if glass { g.text_muted } else { t.text_muted },
             ui_regular(mode),
         ),
-        txt(
+        container(txt(
             title.clone(),
-            if glass { 14.0 } else { 14.0 },
+            14.0,
             if glass { g.text_bright } else { t.text_bright },
             ui_weight(mode, iced::font::Weight::Semibold),
-        ),
+        ))
+        .width(Fill)
+        .clip(true),
     ]
     .spacing(1)
     .width(Fill);
 
     let exit_button: Element<'_, Message> = if glass {
+        let x_icon: Element<'_, Message> = icon(icons::X, 14.0, c(g.text_muted));
+        let esc = container(txt("Esc", 9.0, g.text_muted, ui_regular(mode)))
+            .padding([2, 6])
+            .style(move |_| container::Style {
+                text_color: Some(c(g.text_muted)),
+                background: Some(Background::Color(c(g.input))),
+                border: Border {
+                    color: c(g.border),
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            });
         button(
             row![
-                icon(icons::X, 14.0, c(g.text_muted)),
+                x_icon,
                 txt("Exit", 11.0, g.text_muted, ui_regular(mode)),
-                container(txt("Esc", 9.0, g.text_muted, ui_regular(mode)))
-                    .padding([2, 6])
-                    .style(move |_| container::Style {
-                        text_color: Some(c(g.text_muted)),
-                        background: Some(Background::Color(c(g.input))),
-                        border: Border {
-                            color: c(g.border),
-                            width: 1.0,
-                            radius: 6.0.into(),
-                        },
-                        ..Default::default()
-                    }),
+                esc,
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -105,7 +164,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     let header_inner = row![
-        row![logo, container(heading).width(Fill).clip(true)]
+        row![logo, heading]
             .spacing(10)
             .align_y(Alignment::Center)
             .width(Fill),
@@ -114,30 +173,36 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .spacing(12)
     .align_y(Alignment::Center)
     .width(Fill);
-    let header = if glass {
-        container(header_inner)
-            .width(Fill)
-            .padding(iced::Padding {
-                top: 10.0,
-                right: 16.0,
-                bottom: 10.0,
-                left: 16.0,
-            })
-            .style(move |_| container::Style {
-                text_color: Some(c(g.text)),
-                background: Some(Background::Color(c(g.surface))),
-                border: Border {
-                    color: c(g.border),
-                    width: 1.0,
-                    radius: 18.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.highlight),
-                    offset: Vector::new(0.0, 1.0),
-                    blur_radius: 0.0,
-                },
-                snap: true,
-            })
+
+    let header: Element<'_, Message> = if glass {
+        container(
+            container(header_inner)
+                .width(Fill)
+                .padding([10, 16])
+                .style(move |_| container::Style {
+                    text_color: Some(c(g.text)),
+                    background: Some(Background::Color(c(g.surface))),
+                    border: Border {
+                        color: c(g.border),
+                        width: 1.0,
+                        radius: 18.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c(g.highlight),
+                        offset: Vector::new(0.0, 1.0),
+                        blur_radius: 0.0,
+                    },
+                    snap: true,
+                }),
+        )
+        .width(Fill)
+        .padding(iced::Padding {
+            top: 12.0,
+            right: 16.0,
+            bottom: 0.0,
+            left: 16.0,
+        })
+        .into()
     } else {
         container(header_inner)
             .width(Fill)
@@ -151,26 +216,41 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 },
                 ..Default::default()
             })
+            .into()
     };
 
-    let duration = if app.playback.duration > 0.0 {
-        app.playback.duration
+    let main_available_h = (overlay_h - if glass { 70.0 } else { 53.0 }).max(300.0);
+    let stage_w = if landscape {
+        (window_w * 0.45).max(320.0)
     } else {
-        app.current.as_ref().map(|track| track.duration as f64).unwrap_or(0.0)
+        window_w
     };
-    let max_seek = duration.max(1.0) as f32;
-    let value = (app.playback.position as f32).clamp(0.0, max_seek);
+    let stage_h = if landscape {
+        main_available_h
+    } else {
+        (main_available_h * 0.56).max(240.0)
+    };
+    let stage_inner_w = (stage_w - 32.0).max(200.0);
+    let stage_inner_h = (stage_h - 32.0).max(200.0);
+    let target_art = (window_h * 0.48).min(t.s(28.0)).max(150.0);
+    let art_size = target_art.min((stage_inner_h - 256.0).max(140.0));
+    let controls_h = 132.0_f32;
+    let title_block_h = 48.0_f32;
+    let column_gap = 30.0_f32;
+    let total_h = art_size + column_gap + title_block_h + column_gap + controls_h;
+    let start_y = ((stage_inner_h - total_h) / 2.0).max(8.0);
+    let art_x = ((stage_inner_w - art_size) / 2.0).max(0.0);
 
-    let art_size = 320.0_f32;
+    // Artwork
     let inner_art: Element<'_, Message> = match &app.cover {
-        Some(handle) => iced::widget::image(handle.clone())
+        Some(handle) => image(handle.clone())
             .width(Length::Fixed(art_size))
             .height(Length::Fixed(art_size))
             .content_fit(ContentFit::Cover)
             .into(),
         None => container(icon(
             icons::MUSIC,
-            art_size * 0.4,
+            art_size * 0.34,
             c(if glass { g.accent } else { t.text_muted }),
         ))
         .width(Length::Fixed(art_size))
@@ -187,16 +267,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
             if glass {
                 container::Style {
                     text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(g.input))),
+                    background: Some(Background::Color(c(g.surface_solid))),
                     border: Border {
                         color: c(g.border_strong),
                         width: 1.0,
                         radius: 26.0.into(),
                     },
                     shadow: Shadow {
-                        color: c(g.shadow),
-                        offset: Vector::new(0.0, 24.0),
-                        blur_radius: 60.0,
+                        color: c(g.accent_glow),
+                        offset: Vector::new(0.0, 0.0),
+                        blur_radius: 54.0,
                     },
                     snap: true,
                 }
@@ -215,64 +295,62 @@ pub fn view(app: &App) -> Element<'_, Message> {
             }
         });
 
-    let transport_btn = |content: Element<'static, Message>, msg: Message| -> Element<'_, Message> {
-        button(content)
-            .padding(0)
+    // Transport controls
+    let glass_round_btn = |bytes: &'static [u8], icon_size: f32, button_size: f32, msg: Message| -> Element<'_, Message> {
+        button(icon(bytes, icon_size, c(g.text_muted)))
+            .width(button_size)
+            .height(button_size)
+            .padding((button_size - icon_size) / 2.0)
             .on_press(msg)
             .style(move |_, status| {
-                if glass {
-                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-                        text_color: c(if hovered { g.text } else { g.text_muted }),
-                        border: Border {
-                            color: c(if hovered { g.accent } else { g.border }),
-                            width: 1.0,
-                            radius: 999.0.into(),
-                        },
-                        shadow: Shadow {
-                            color: c(g.highlight),
-                            offset: Vector::new(0.0, 1.0),
-                            blur_radius: 0.0,
-                        },
-                        snap: true,
-                    }
-                } else {
-                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: None,
-                        text_color: c(if hovered { t.text_bright } else { t.text_muted }),
-                        border: Border {
-                            color: c(if hovered { t.border_bright } else { t.border }),
-                            width: 1.0,
-                            radius: 0.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
+                    text_color: c(if hovered { g.text } else { g.text_muted }),
+                    border: Border {
+                        color: c(if hovered { g.accent } else { g.border }),
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c(g.highlight),
+                        offset: Vector::new(0.0, 1.0),
+                        blur_radius: 0.0,
+                    },
+                    snap: true,
                 }
             })
             .into()
     };
-
-    let prev: Element<'_, Message> = if glass {
-        container(transport_btn(icon(icons::SKIP_BACK, 20.0, c(g.text_muted)), Message::Previous))
-            .width(44)
-            .height(44)
+    let terminal_btn = |label: &'static str, msg: Message| -> Element<'_, Message> {
+        button(txt(label, 12.0, t.text_muted, regular()))
+            .padding([5, 12])
+            .on_press(msg)
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: None,
+                    text_color: c(if hovered { t.text_bright } else { t.text_muted }),
+                    border: Border {
+                        color: c(if hovered { t.border_bright } else { t.border }),
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: true,
+                }
+            })
             .into()
-    } else {
-        transport_btn(
-            txt("[ |<< ]", 12.0, t.text_muted, regular()),
-            Message::Previous,
-        )
     };
-    let next: Element<'_, Message> = if glass {
-        container(transport_btn(icon(icons::SKIP_FORWARD, 20.0, c(g.text_muted)), Message::Next))
-            .width(44)
-            .height(44)
-            .into()
+    let prev = if glass {
+        glass_round_btn(icons::SKIP_BACK, 20.0, 44.0, Message::Previous)
     } else {
-        transport_btn(txt("[ >>| ]", 12.0, t.text_muted, regular()), Message::Next)
+        terminal_btn("[ |<< ]", Message::Previous)
+    };
+    let next = if glass {
+        glass_round_btn(icons::SKIP_FORWARD, 20.0, 44.0, Message::Next)
+    } else {
+        terminal_btn("[ >>| ]", Message::Next)
     };
     let play_pause: Element<'_, Message> = if glass {
         let play_icon = if app.playback.is_playing {
@@ -280,10 +358,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         } else {
             icons::PLAY_FILLED
         };
-        button(icon(play_icon, 22.0, c(g.accent_contrast)))
+        button(icon(play_icon, 24.0, c(g.accent_contrast)))
             .width(56)
             .height(56)
-            .padding(0)
+            .padding(16)
             .on_press(Message::PlayPause)
             .style(move |_, _| button::Style {
                 background: Some(Background::Color(c(g.accent))),
@@ -334,6 +412,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .spacing(12)
         .align_y(Alignment::Center);
 
+    let duration = if app.playback.duration > 0.0 {
+        app.playback.duration
+    } else {
+        app.current
+            .as_ref()
+            .map(|track| track.duration as f64)
+            .unwrap_or(0.0)
+    };
+    let max_seek = duration.max(1.0) as f32;
+    let value = (app.playback.position as f32).clamp(0.0, max_seek);
     let time_color = if glass { g.text_muted } else { t.text_muted };
     let time_font = if glass { ui_regular(mode) } else { regular() };
     let seek_row = row![
@@ -440,104 +528,58 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .max_width(576.0)
     .width(Fill);
 
-    let mut stage_children: Vec<Element<'_, Message>> = Vec::new();
-    stage_children.push(
+    let title_block = column![
+        container(txt(
+            title,
+            20.0,
+            if glass { g.text_bright } else { t.text_bright },
+            ui_weight(mode, iced::font::Weight::Bold),
+        ))
+        .width(Fill)
+        .center_x(Fill)
+        .clip(true),
+        container(txt(
+            author,
+            14.0,
+            if glass { g.text_muted } else { t.text_muted },
+            ui_regular(mode),
+        ))
+        .width(Fill)
+        .center_x(Fill)
+        .clip(true),
+    ]
+    .spacing(2)
+    .align_x(Alignment::Center)
+    .width(Fill)
+    .max_width(576.0);
+
+    let stage_content: Element<'_, Message> = container(
         column![
             container(artwork).center_x(Fill),
-            column![
-                container(txt(
-                    title,
-                    20.0,
-                    if glass { g.text_bright } else { t.text_bright },
-                    ui_weight(mode, iced::font::Weight::Bold),
-                ))
-                .width(Fill)
-                .clip(true),
-                container(txt(
-                    author,
-                    14.0,
-                    if glass { g.text_muted } else { t.text_muted },
-                    ui_regular(mode),
-                ))
-                .width(Fill)
-                .clip(true),
-            ]
-            .spacing(2)
-            .align_x(Alignment::Center)
-            .width(Fill)
-            .max_width(576.0),
+            title_block,
             controls,
         ]
-        .spacing(16)
+        .spacing(column_gap)
         .align_x(Alignment::Center)
-        .width(Fill)
-        .into(),
-    );
-
-    let stage = container(
-        column(stage_children)
-            .spacing(16)
-            .align_x(Alignment::Center)
-            .width(Fill),
+        .width(Fill),
     )
     .width(Fill)
     .height(Fill)
-    .padding(16)
-    .center_x(Fill)
     .center_y(Fill)
-    .style(move |_| container::Style {
-        text_color: Some(c(if glass { g.text } else { t.text })),
-        background: if glass {
-            Some(Background::Color(c(g.surface_strong)))
-        } else {
-            None
-        },
-        border: Border {
-            color: c(if glass { Rgba::rgba(0, 0, 0, 0.0) } else { t.border }),
-            width: if glass { 0.0 } else { 1.0 },
-            radius: if glass { 24.0.into() } else { 0.0.into() },
-        },
-        ..Default::default()
-    });
+    .into();
 
-    let lyrics_panel = container(lyrics_view::view(app))
-        .width(Fill)
-        .height(Fill)
-        .padding(12);
-
-    let main = container(
-        row![
-            container(stage).width(Fill),
-            container(lyrics_panel).width(Fill),
-        ]
-        .spacing(0)
-        .width(Fill)
-        .height(Fill),
-    )
-    .width(Fill)
-    .height(Fill)
-    .padding(0);
-
-    let content = column![header, main]
-        .spacing(0)
-        .width(Fill)
-        .height(Fill);
-
-    let screen = container(content)
-        .width(Fill)
-        .height(Fill)
-        .padding(if glass { 12.0 } else { 0.0 })
-        .style(move |_| container::Style {
-            text_color: Some(c(if glass { g.text } else { t.text })),
-            background: Some(Background::Color(c(t.bg))),
-            border: Border::default(),
-            shadow: Shadow::default(),
-            snap: true,
-        });
-
-    // Layer the canvas over the stage artwork when visualization is enabled.
-    let mut layers: Vec<Element<'_, Message>> = vec![screen.into()];
+    // Build the stage with embedded, clipped canvas behind controls.
+    let mut stage_layers: Vec<Element<'_, Message>> = Vec::new();
+    if glass {
+        let glow_program = StageGlowProgram {
+            glow: c(g.accent_glow),
+            aurora: c(g.aurora_2),
+            glass,
+        };
+        stage_layers.push(canvas(glow_program).width(Fill).height(Fill).into());
+    }
     if app.settings.visualization_enabled {
+        let controls_y = start_y + art_size + column_gap + title_block_h + column_gap;
         let program = VisualizerProgram {
             reactivity: app.visualizer.reactivity.clone(),
             accent: c(if glass {
@@ -545,33 +587,129 @@ pub fn view(app: &App) -> Element<'_, Message> {
             } else {
                 crate::theme::hex(&app.settings.player_customization.accent_color)
             }),
-            artwork: crate::ui::visualizer::RectF {
-                x: 165.0,
-                y: 195.0,
-                w: 320.0,
-                h: 320.0,
+            artwork: RectF {
+                x: art_x,
+                y: start_y,
+                w: art_size,
+                h: art_size,
             },
-            controls: crate::ui::visualizer::RectF {
-                x: 72.0,
-                y: 606.0,
-                w: 500.0,
-                h: 100.0,
+            controls: RectF {
+                x: 0.0,
+                y: controls_y,
+                w: stage_inner_w,
+                h: controls_h,
             },
             glass,
         };
-        layers.push(
-            container(canvas(program).width(Fill).height(Fill))
+        stage_layers.push(canvas(program).width(Fill).height(Fill).into());
+    }
+    stage_layers.push(stage_content);
+
+    let stage = container(stack(stage_layers))
+        .width(Fill)
+        .height(Fill)
+        .padding(16)
+        .clip(true)
+        .style(move |_| {
+            if glass {
+                container::Style {
+                    text_color: Some(c(g.text)),
+                    background: Some(Background::Color(c(t.bg.mix(g.accent, 0.24)))),
+                    border: Border {
+                        color: c(Rgba::rgba(0, 0, 0, 0.0)),
+                        width: 0.0,
+                        radius: 0.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: true,
+                }
+            } else {
+                container::Style {
+                    text_color: Some(c(t.text)),
+                    background: None,
+                    border: Border {
+                        color: c(t.border),
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: true,
+                }
+            }
+        });
+
+    let lyrics_panel = container(lyrics_view::view(app))
+        .width(Fill)
+        .height(Fill)
+        .padding(12)
+        .clip(true);
+
+    let main: Element<'_, Message> = if landscape {
+        row![
+            container(stage).width(FillPortion(9)),
+            container(lyrics_panel).width(FillPortion(11)),
+        ]
+        .spacing(0)
+        .width(Fill)
+        .height(Fill)
+        .into()
+    } else {
+        column![
+            container(stage).height(FillPortion(11)),
+            container(lyrics_panel).height(FillPortion(9)),
+        ]
+        .spacing(0)
+        .width(Fill)
+        .height(Fill)
+        .into()
+    };
+
+    let content = column![header, main]
+        .width(Fill)
+        .height(Fill);
+
+    let mut bg_layers: Vec<Element<'_, Message>> = vec![
+        container(space())
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(t.bg))),
+                ..Default::default()
+            })
+            .into(),
+    ];
+    if glass {
+        bg_layers.push(
+            image(app.aurora_backdrop.clone())
                 .width(Fill)
                 .height(Fill)
-                .padding(iced::Padding {
-                    top: if glass { 12.0 } else { 0.0 },
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
+                .content_fit(ContentFit::Cover)
+                .opacity(0.35_f32)
                 .into(),
         );
     }
-    stack(layers).into()
-}
+    bg_layers.push(content.into());
+    let overlay = container(stack(bg_layers))
+        .width(Fill)
+        .height(Fill)
+        .clip(true);
 
+    container(
+        container(overlay)
+            .width(Fill)
+            .height(Fill)
+            .padding(iced::Padding {
+                top: TITLEBAR_HEIGHT,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .style(|_| container::Style {
+                background: None,
+                ..Default::default()
+            }),
+    )
+    .width(Fill)
+    .height(Fill)
+    .into()
+}
