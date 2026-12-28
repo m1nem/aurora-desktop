@@ -1,0 +1,7 @@
+[Flatpak Ref]
+Title=AuroraMP
+Name=app.auroramp.desktop
+Branch=stable
+Url=__FLATPAK_REPO_URL__
+RuntimeRepo=https://flathub.org/repo/flathub.flatpakrepo
+IsRuntime=false

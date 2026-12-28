@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AuroraMP
+GenericName=Music Player
+Comment=Native pure-Rust desktop music player with synced lyrics and visualizer
+Exec=auroramp %U
+Icon=app.auroramp.desktop
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/opus;audio/webm;
+StartupWMClass=app.auroramp.desktop

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use serde::Serialize;
-pub const DESKTOP_ID: &str = "auroramp.desktop";
+pub const DESKTOP_ID: &str = "app.auroramp.desktop.desktop";
 const MIMES: [&str; 9] = ["audio/mpeg","audio/flac","audio/ogg","audio/wav","audio/x-wav","audio/mp4","audio/aac","audio/opus","audio/webm"];
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all="camelCase")]
@@ -19,7 +19,7 @@ pub fn set_default_player(data_dir: &std::path::Path) -> Result<DesktopStatus,St
     let desktop=desktop_file(); if let Some(p)=desktop.parent(){std::fs::create_dir_all(p).map_err(|e|e.to_string())?;}
     let exe=std::env::current_exe().map_err(|e|e.to_string())?;
     let icon=data_dir.join("auroramp.png"); if !icon.is_file(){ std::fs::create_dir_all(data_dir).ok(); let _=crate::backend::storage::write_private(&icon, include_bytes!("../assets/icons/icon.png")); }
-    let entry=format!("[Desktop Entry]\nType=Application\nName=AuroraMP\nGenericName=Music Player\nComment=Native pure-Rust desktop music player\nExec=\"{}\" %U\nTryExec={}\nIcon={}\nTerminal=false\nCategories=AudioVideo;Audio;Player;\nMimeType={};\nStartupWMClass=auroramp\n",exe.display(),exe.display(),icon.display(),MIMES.join(";"));
+    let entry=format!("[Desktop Entry]\nType=Application\nName=AuroraMP\nGenericName=Music Player\nComment=Native pure-Rust desktop music player\nExec=\"{}\" %U\nTryExec={}\nIcon={}\nTerminal=false\nCategories=AudioVideo;Audio;Player;\nMimeType={};\nStartupWMClass=app.auroramp.desktop\n",exe.display(),exe.display(),icon.display(),MIMES.join(";"));
     crate::backend::storage::write_private(&desktop,entry.as_bytes()).map_err(|e|e.to_string())?;
     if let Some(p)=desktop.parent(){let _=Command::new("update-desktop-database").arg(p).status();}
     for mime in MIMES { let st=Command::new("xdg-mime").args(["default",DESKTOP_ID,mime]).status().map_err(|e| format!("xdg-mime unavailable: {e}"))?; if !st.success(){return Err(format!("Could not set handler for {mime}"));} }

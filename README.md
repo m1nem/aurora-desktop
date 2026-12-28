@@ -28,6 +28,22 @@ cargo build --release
 
 Optional external tools for `External · yt-dlp` search/download: `yt-dlp` and `ffmpeg` (installable from the in-app Dependencies modal).
 
+
+## Bazzite / SteamOS / Fedora Atomic (Flatpak)
+
+Download the single-file bundle or the auto-updating repository file from the GitHub Release:
+
+```bash
+# Direct single-file bundle (works offline, no repo setup needed)
+flatpak install --user ./AuroraMP-1.7.0-x86_64.flatpak
+flatpak run app.auroramp.desktop
+
+# Auto-updating OSTree repository (.flatpakref)
+flatpak install --user ./app.auroramp.desktop.flatpakref
+```
+
+The `.flatpakref` points to the GitHub Pages OSTree repository at `https://m1nem.github.io/aurora-desktop/flatpak`. Releases are GPG-signed when `FLATPAK_GPG_PRIVATE_KEY` and `FLATPAK_GPG_KEY_ID` repository secrets are configured; otherwise the workflow publishes an unsigned repository and warns in the run log. Inside the Flatpak sandbox the YouTube Downloader installer automatically uses the writable Managed app-local method instead of system package managers.
+
 ## Linux install
 
 Use the included `PKGBUILD` (Arch Linux) or install manually:

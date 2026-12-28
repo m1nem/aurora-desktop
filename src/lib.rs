@@ -39,7 +39,7 @@ pub fn run() -> iced::Result {
         decorations: false,
         transparent: false,
         resizable: true,
-        platform_specific: iced::window::settings::PlatformSpecific { application_id: "auroramp".to_string(), ..Default::default() },
+        platform_specific: iced::window::settings::PlatformSpecific { application_id: "app.auroramp.desktop".to_string(), ..Default::default() },
         ..Default::default()
     };
     settings.icon = window::icon::from_file_data(ICON_BYTES, None).ok();

@@ -35,21 +35,21 @@ jobs:
           mkdir -p dist/deb/DEBIAN dist/deb/usr/bin dist/deb/usr/share/applications \
             dist/deb/usr/share/icons/hicolor/scalable/apps dist/deb/usr/share/pixmaps dist/deb/usr/share/doc/auroramp
           cp target/release/aurora-native dist/deb/usr/bin/auroramp
-          cp src/assets/icons/logo.svg dist/deb/usr/share/icons/hicolor/scalable/apps/auroramp.svg
-          cp src/assets/icons/icon.png dist/deb/usr/share/pixmaps/auroramp.png
+          cp src/assets/icons/logo.svg dist/deb/usr/share/icons/hicolor/scalable/apps/app.auroramp.desktop.svg
+          cp src/assets/icons/icon.png dist/deb/usr/share/pixmaps/app.auroramp.desktop.png
           cp README.md LICENSE dist/deb/usr/share/doc/auroramp/
-          cat > dist/deb/usr/share/applications/auroramp.desktop <<'DESKTOP'
+          cat > dist/deb/usr/share/applications/app.auroramp.desktop.desktop <<'DESKTOP'
           [Desktop Entry]
           Type=Application
           Name=AuroraMP
           GenericName=Music Player
           Comment=Native pure-Rust desktop music player
           Exec=auroramp %U
-          Icon=auroramp
+          Icon=app.auroramp.desktop
           Terminal=false
           Categories=AudioVideo;Audio;Player;
           MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/mp4;audio/aac;audio/opus;audio/webm;
-          StartupWMClass=auroramp
+          StartupWMClass=app.auroramp.desktop
           DESKTOP
           cat > dist/deb/DEBIAN/control <<EOF
           Package: auroramp
@@ -62,8 +62,8 @@ jobs:
           dpkg-deb --build dist/deb "dist/auroramp_${VER}_amd64.deb"
           mkdir -p dist/rpmroot/usr/bin dist/rpmroot/usr/share/applications dist/rpmroot/usr/share/icons/hicolor/scalable/apps
           cp target/release/aurora-native dist/rpmroot/usr/bin/auroramp
-          cp src/assets/icons/logo.svg dist/rpmroot/usr/share/icons/hicolor/scalable/apps/auroramp.svg
-          cp dist/deb/usr/share/applications/auroramp.desktop dist/rpmroot/usr/share/applications/
+          cp src/assets/icons/logo.svg dist/rpmroot/usr/share/icons/hicolor/scalable/apps/app.auroramp.desktop.svg
+          cp dist/deb/usr/share/applications/app.auroramp.desktop.desktop dist/rpmroot/usr/share/applications/
           fpm -s dir -t rpm -n auroramp -v "${VER}" -C dist/rpmroot --depends alsa-lib --depends dbus-libs --depends libxkbcommon --depends wayland --depends libX11 --depends fontconfig --depends freetype --depends openssl --depends sqlite --depends xdg-utils usr && mv auroramp-*.rpm dist/ || true
       - name: Build AppImage
         run: |
@@ -71,10 +71,10 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           mkdir -p dist/AppDir/usr/bin dist/AppDir/usr/share/applications dist/AppDir/usr/share/icons/hicolor/scalable/apps
           cp target/release/aurora-native dist/AppDir/usr/bin/auroramp
-          cp src/assets/icons/logo.svg dist/AppDir/usr/share/icons/hicolor/scalable/apps/auroramp.svg
-          cp dist/deb/usr/share/applications/auroramp.desktop dist/AppDir/usr/share/applications/
-          cp dist/AppDir/usr/share/applications/auroramp.desktop dist/AppDir/auroramp.desktop
-          cp src/assets/icons/logo.svg dist/AppDir/auroramp.svg
+          cp src/assets/icons/logo.svg dist/AppDir/usr/share/icons/hicolor/scalable/apps/app.auroramp.desktop.svg
+          cp dist/deb/usr/share/applications/app.auroramp.desktop.desktop dist/AppDir/usr/share/applications/
+          cp dist/AppDir/usr/share/applications/app.auroramp.desktop.desktop dist/AppDir/app.auroramp.desktop.desktop
+          cp src/assets/icons/logo.svg dist/AppDir/app.auroramp.desktop.svg
           cat > dist/AppDir/AppRun <<'APPRUN'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
@@ -91,6 +91,73 @@ jobs:
             dist/*.deb
             dist/*.rpm
             dist/*.AppImage
+
+  flatpak-x86_64:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Flatpak tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder gnupg python3 python3-pip git
+          python3 -m pip install --user pyyaml aiohttp toml
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
+      - name: Generate offline Cargo sources for Flatpak
+        run: |
+          git clone --depth 1 https://github.com/flatpak/flatpak-builder-tools.git /tmp/flatpak-builder-tools
+          python3 /tmp/flatpak-builder-tools/cargo/flatpak-cargo-generator.py Cargo.lock -o /tmp/cargo-sources.json
+          python3 - <<'PY'
+          import json, yaml
+          manifest = yaml.safe_load(open('packaging/flatpak/app.auroramp.desktop.yml'))
+          sources = json.load(open('/tmp/cargo-sources.json'))
+          manifest['modules'][0]['sources'].extend(sources)
+          yaml.safe_dump(manifest, open('/tmp/app.auroramp.desktop.yml', 'w'), sort_keys=False)
+          PY
+      - name: Build Flatpak and OSTree repository
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
+          SIGN_ARGS=""
+          if [ -n "${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}" ] && [ -n "${{ secrets.FLATPAK_GPG_KEY_ID }}" ]; then
+            printf '%s' "${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}" | gpg --batch --import
+            SIGN_ARGS="--gpg-sign=${{ secrets.FLATPAK_GPG_KEY_ID }}"
+            echo "Flatpak OSTree repo will be GPG signed."
+          else
+            echo "::warning::FLATPAK_GPG_PRIVATE_KEY / FLATPAK_GPG_KEY_ID not configured; publishing unsigned Flatpak OSTree repo (gpg-verify=false fallback)."
+          fi
+          rm -rf build-dir repo
+          flatpak-builder --user --force-clean --repo=repo --default-branch=stable build-dir /tmp/app.auroramp.desktop.yml
+          flatpak build-update-repo --generate-static-deltas $SIGN_ARGS repo
+          if [ -n "$SIGN_ARGS" ]; then flatpak build-update-repo $SIGN_ARGS repo; fi
+          flatpak build-bundle repo "AuroraMP-${VER}-x86_64.flatpak" app.auroramp.desktop stable
+          REPO_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/flatpak"
+          sed "s|__FLATPAK_REPO_URL__|${REPO_URL}|g" packaging/flatpak/app.auroramp.desktop.flatpakref.in > "app.auroramp.desktop.flatpakref"
+          mkdir -p dist
+          mv "AuroraMP-${VER}-x86_64.flatpak" dist/
+          mv app.auroramp.desktop.flatpakref dist/
+          if [ -n "$SIGN_ARGS" ]; then
+            gpg --export-secret-keys "${{ secrets.FLATPAK_GPG_KEY_ID }}" > repo/gpg-key.asc || true
+          fi
+      - name: Publish OSTree repository to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: ./repo
+          destination_dir: flatpak
+          keep_files: true
+      - name: Upload Flatpak bundle and flatpakref to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.flatpak
+            dist/*.flatpakref
 
   windows-x86_64:
     runs-on: windows-latest

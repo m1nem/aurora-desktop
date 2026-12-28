@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.auroramp.desktop</id>
+  <name>AuroraMP</name>
+  <summary>Native pure-Rust desktop music player with synced lyrics and visualizer</summary>
+  <developer_name>m1nem</developer_name>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>AuroraMP is a local-first desktop music player rewritten as a single native pure-Rust application using iced and wgpu.</p>
+    <p>Features include a local library with full-color artwork, Exportify CSV playlist import with YouTube Music matching, synced lyrics with offline Japanese/Korean/Chinese/Cyrillic romanization and a smooth gradient sweep, Full Mode audio-reactive visualizer, 10-band equalizer, download queue, right-click context menus with an automatic Liked playlist, queue drawer, sleep timer, keyboard shortcuts, Discord Rich Presence, and MPRIS2 media controls.</p>
+    <p>Glass and Audio Terminal modes include six themes and a Glass Effects toggle for opaque matte rendering.</p>
+  </description>
+  <launchable type="desktop-id">app.auroramp.desktop.desktop</launchable>
+  <provides>
+    <binary>auroramp</binary>
+  </provides>
+  <url type="homepage">https://auroramp.vercel.app</url>
+  <url type="bugtracker">https://github.com/m1nem/aurora-desktop/issues</url>
+  <url type="vcs-browser">https://github.com/m1nem/aurora-desktop</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.7.0" date="2026-12-28">
+      <description>
+        <p>Native pure-Rust iced/wgpu rewrite with Glass and Audio Terminal modes, synced lyrics, gradient sweep, Full Mode visualizer, local library, playlists, search/downloads, context menus, Liked playlist, queue drawer, sleep timer, shortcut overlay, Flatpak support, and performance/logging overhaul.</p>
+      </description>
+    </release>
+  </releases>
+</component>

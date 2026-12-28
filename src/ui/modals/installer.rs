@@ -282,6 +282,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .wrap()
             .into(),
     );
+    if inst.plan.as_ref().and_then(|plan| plan.get("flatpak")).and_then(Value::as_bool).unwrap_or(false) {
+        body.push(txt(
+            "Running inside Flatpak: system package managers are hidden; dependencies install into Aurora's writable app data bin folder (Managed app-local).",
+            11.0,
+            if glass { g.accent } else { t.border_bright },
+            ui_regular(mode),
+        ));
+    }
 
     if inst.loading && inst.plan.is_none() {
         body.push(

@@ -21,21 +21,21 @@ build() {
 package() {
   cd "$srcdir/$pkgname"
   install -Dm755 "$srcdir/target/release/aurora-native" "$pkgdir/usr/bin/auroramp"
-  install -Dm644 src/assets/icons/icon.png "$pkgdir/usr/share/pixmaps/auroramp.png"
-  install -Dm644 src/assets/icons/logo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/auroramp.svg"
+  install -Dm644 src/assets/icons/icon.png "$pkgdir/usr/share/pixmaps/app.auroramp.desktop.png"
+  install -Dm644 src/assets/icons/logo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/app.auroramp.desktop.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 <<'DESKTOP' "$pkgdir/usr/share/applications/auroramp.desktop"
+  install -Dm644 <<'DESKTOP' "$pkgdir/usr/share/applications/app.auroramp.desktop.desktop"
 [Desktop Entry]
 Type=Application
 Name=AuroraMP
 GenericName=Music Player
 Comment=Native pure-Rust desktop music player with synced lyrics and visualizer
 Exec=auroramp %U
-Icon=auroramp
+Icon=app.auroramp.desktop
 Terminal=false
 Categories=AudioVideo;Audio;Player;
 MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/opus;audio/webm;
-StartupWMClass=auroramp
+StartupWMClass=app.auroramp.desktop
 DESKTOP
 }

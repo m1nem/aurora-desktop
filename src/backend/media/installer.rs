@@ -399,8 +399,23 @@ async fn install_pip(progress: &Progress) -> Result<(), String> {
     }
 }
 
+pub fn is_flatpak_sandbox() -> bool {
+    std::path::Path::new("/.flatpak-info").exists()
+}
+
+pub fn recommended_method(flatpak: bool, system_available: bool) -> &'static str {
+    if flatpak {
+        "managed"
+    } else if system_available {
+        "system"
+    } else {
+        "managed"
+    }
+}
+
 fn plan_json(paths: &crate::backend::storage::paths::AppPaths) -> Value {
     let os = os_name();
+    let flatpak = is_flatpak_sandbox();
     let (recommended, system_available, system_label, system_commands) = match os {
         "linux" => {
             let manager = linux_manager();
@@ -432,6 +447,9 @@ fn plan_json(paths: &crate::backend::storage::paths::AppPaths) -> Value {
             )
         }
     };
+    let mut system_available = system_available && !flatpak;
+    if flatpak { system_available = false; }
+    let recommended = recommended_method(flatpak, system_available);
     let managed_commands = vec![
         "Download official yt-dlp release binary into <app_data>/bin".to_string(),
         format!("Download minimal static ffmpeg ({}) into <app_data>/bin", ffmpeg_asset()),
@@ -481,6 +499,7 @@ fn plan_json(paths: &crate::backend::storage::paths::AppPaths) -> Value {
     json!({
         "os": os,
         "arch": arch_name(),
+        "flatpak": flatpak,
         "recommended": recommended,
         "binDir": paths.bin_dir.to_string_lossy(),
         "ffmpegAsset": ffmpeg_asset(),
@@ -499,6 +518,11 @@ pub async fn install_dependencies(
     method: String,
     progress: &Progress,
 ) -> AppResult<Value> {
+    if is_flatpak_sandbox() && method == "system" {
+        return Err(crate::backend::error::AppError::bad_request(
+            "System package managers are unavailable inside the Flatpak sandbox. Use the Managed app-local installer instead.",
+        ));
+    }
     let paths = paths.clone();
     progress(format!("Starting dependency install using method: {method}"));
     let result = match method.as_str() {
@@ -565,5 +589,17 @@ impl AppendDetails for AppError {
             }
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod flatpak_tests {
+    use super::recommended_method;
+    #[test]
+    fn flatpak_recommends_managed_installer() {
+        assert_eq!(recommended_method(true, true), "managed");
+        assert_eq!(recommended_method(true, false), "managed");
+        assert_eq!(recommended_method(false, true), "system");
+        assert_eq!(recommended_method(false, false), "managed");
     }
 }
