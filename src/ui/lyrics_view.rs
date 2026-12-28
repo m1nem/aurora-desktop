@@ -965,7 +965,7 @@ fn lyric_line<'a>(
     let max_chars = ((avail_width / char_width).floor() as usize).max(12);
     let visual_lines = wrap_visual_lines(display_text, max_chars);
     let line_height = line_font_size * 1.55;
-    let canvas_h = visual_lines.len() as f32 * line_height + 2.0;
+    let canvas_h = visual_lines.len() as f32 * line_height + 18.0;
     let program = LyricSweepProgram {
         lines: visual_lines,
         progress_chars,
@@ -1049,6 +1049,8 @@ fn wrap_visual_lines(text: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
+fn shy_is_non_space(ch: char) -> bool { !ch.is_whitespace() }
+
 struct LyricSweepProgram {
     lines: Vec<String>,
     progress_chars: f32,
@@ -1074,74 +1076,71 @@ impl canvas::Program<Message> for LyricSweepProgram {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let feather = (self.font_size * 0.53 * 2.4).max(18.0);
+        let pad_y = 8.0_f32;
+        let feather_chars = 2.4_f32;
         let mut consumed_chars = 0.0_f32;
+        let target = self.progress_chars.clamp(0.0, self.total_chars.max(1.0));
         for (line_idx, line) in self.lines.iter().enumerate() {
-            let y = line_idx as f32 * self.line_height;
-            let chars = line.chars().count().max(1) as f32;
-            let line_start = consumed_chars;
-            let line_end = consumed_chars + chars;
-            let target = self.progress_chars.clamp(0.0, self.total_chars.max(1.0));
-            let line_progress = ((target - line_start) / chars).clamp(0.0, 1.0);
-            let base_text = canvas::Text {
-                content: line.clone(),
-                position: iced::Point::new(0.0, y + self.font_size * 0.18),
-                max_width: bounds.width.max(1.0),
-                color: self.base,
-                size: iced::Pixels::from(self.font_size),
-                line_height: iced::widget::text::LineHeight::Absolute(iced::Pixels::from(self.line_height)),
-                font: self.font,
-                align_x: iced::alignment::Horizontal::Left.into(),
-                align_y: iced::alignment::Vertical::Top,
-                shaping: iced::widget::text::Shaping::Advanced,
-            };
-            frame.fill_text(base_text);
-            if line_progress > 0.0 {
-                let text_width = chars * self.char_width;
-                let sweep_x = line_progress * text_width;
-                let hi_text = |color: Color| canvas::Text {
-                    content: line.clone(),
-                    position: iced::Point::new(0.0, y + self.font_size * 0.18),
-                    max_width: bounds.width.max(1.0),
-                    color,
-                    size: iced::Pixels::from(self.font_size),
-                    line_height: iced::widget::text::LineHeight::Absolute(iced::Pixels::from(self.line_height)),
-                    font: self.font,
-                    align_x: iced::alignment::Horizontal::Left.into(),
-                    align_y: iced::alignment::Vertical::Top,
-                    shaping: iced::widget::text::Shaping::Advanced,
+            let baseline_y = pad_y + line_idx as f32 * self.line_height + self.font_size * 0.18;
+            let mut x = 0.0_f32;
+            for (idx, ch) in line.chars().enumerate() {
+                let advance = if ch.is_whitespace() {
+                    self.char_width * 0.9
+                } else if ch as u32 >= 0x2E80 {
+                    self.font_size * 0.96
+                } else {
+                    self.char_width
                 };
-                let solid_end = (sweep_x - feather).max(0.0);
-                if solid_end > 0.0 {
-                    let clip = iced::Rectangle::new(iced::Point::new(0.0, y), iced::Size::new(solid_end, self.line_height));
-                    frame.with_clip(clip, |f| { f.fill_text(hi_text(self.highlight)); });
-                }
-                if sweep_x > 0.0 {
-                    let start = solid_end;
-                    let end = sweep_x.min(bounds.width);
-                    let bands = 12;
-                    if end > start {
-                        let band_w = (end - start) / bands as f32;
-                        for band in 0..bands {
-                            let t = (band as f32 + 0.5) / bands as f32;
-                            let eased = t * t * (3.0 - 2.0 * t);
-                            let color = Color {
-                                r: self.accent.r * (1.0 - eased) + self.highlight.r * eased,
-                                g: self.accent.g * (1.0 - eased) + self.highlight.g * eased,
-                                b: self.accent.b * (1.0 - eased) + self.highlight.b * eased,
-                                a: self.accent.a * (1.0 - eased) + self.highlight.a * eased,
-                            };
-                            let band_x = start + band as f32 * band_w;
-                            let clip = iced::Rectangle::new(
-                                iced::Point::new(band_x, y),
-                                iced::Size::new(band_w + 0.6, self.line_height),
-                            );
-                            frame.with_clip(clip, |f| { f.fill_text(hi_text(color)); });
-                        }
+                let char_pos = consumed_chars + idx as f32;
+                let d = target - char_pos;
+                let t = (d / feather_chars).clamp(0.0, 1.0);
+                let eased = t * t * (3.0 - 2.0 * t);
+                // dim -> accent at the leading edge -> bright highlight behind it
+                let color = if eased < 0.5 {
+                    let k = eased / 0.5;
+                    Color {
+                        r: self.base.r * (1.0 - k) + self.accent.r * k,
+                        g: self.base.g * (1.0 - k) + self.accent.g * k,
+                        b: self.base.b * (1.0 - k) + self.accent.b * k,
+                        a: self.base.a * (1.0 - k) + self.accent.a * k,
                     }
+                } else {
+                    let k = (eased - 0.5) / 0.5;
+                    Color {
+                        r: self.accent.r * (1.0 - k) + self.highlight.r * k,
+                        g: self.accent.g * (1.0 - k) + self.highlight.g * k,
+                        b: self.accent.b * (1.0 - k) + self.highlight.b * k,
+                        a: self.accent.a * (1.0 - k) + self.highlight.a * k,
+                    }
+                };
+                // Smooth bell-curve lift + scale pop riding the sweep front.
+                let wave = (-((d - 0.35) / 1.35).powi(2)).exp();
+                let lift = if ch.is_whitespace() { 0.0 } else { -3.2 * wave };
+                let scale = if ch.is_whitespace() { 1.0 } else { 1.0 + 0.065 * wave };
+                if shy_is_non_space(ch) {
+                    let pivot_x = x + advance * 0.5;
+                    let pivot_y = baseline_y;
+                    frame.with_save(|f| {
+                        f.translate(iced::Vector::new(pivot_x, pivot_y + lift));
+                        f.scale(scale);
+                        f.translate(iced::Vector::new(-pivot_x, -pivot_y));
+                        f.fill_text(canvas::Text {
+                            content: ch.to_string(),
+                            position: iced::Point::new(x, baseline_y),
+                            max_width: bounds.width.max(1.0),
+                            color,
+                            size: iced::Pixels::from(self.font_size),
+                            line_height: iced::widget::text::LineHeight::Absolute(iced::Pixels::from(self.line_height)),
+                            font: self.font,
+                            align_x: iced::alignment::Horizontal::Left.into(),
+                            align_y: iced::alignment::Vertical::Top,
+                            shaping: iced::widget::text::Shaping::Advanced,
+                        });
+                    });
                 }
+                x += advance;
             }
-            consumed_chars = line_end;
+            consumed_chars += line.chars().count().max(1) as f32;
         }
         vec![frame.into_geometry()]
     }
