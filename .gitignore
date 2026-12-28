@@ -40,3 +40,4 @@ Thumbs.db
 # Rust & Tauri
 src-tauri/target/
 **/*.rs.bk
+aurora-native/target/

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="AuroraMP">
+  <defs>
+    <linearGradient id="aurora-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#45f58a"/>
+      <stop offset="0.55" stop-color="#2ee77a"/>
+      <stop offset="1" stop-color="#16c964"/>
+    </linearGradient>
+  </defs>
+  <rect x="56" y="56" width="912" height="912" rx="196" fill="#08110c"/>
+  <rect x="62" y="62" width="900" height="900" rx="190" fill="none" stroke="#16c964" stroke-opacity="0.38" stroke-width="12"/>
+  <path d="M270 612 L512 282 L754 612" fill="none" stroke="url(#aurora-grad)" stroke-width="78" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="384" y="568" width="68" height="124" rx="34" fill="url(#aurora-grad)"/>
+  <rect x="572" y="568" width="68" height="124" rx="34" fill="url(#aurora-grad)"/>
+  <rect x="475" y="500" width="74" height="250" rx="37" fill="url(#aurora-grad)"/>
+</svg>
