@@ -15,6 +15,7 @@ use crate::backend::audio_engine::{
 };
 use crate::backend::database::{Db, now_ms};
 use crate::backend::discord::{DiscordHandle, DiscordStatus};
+use crate::backend::jam::JamStore;
 use crate::backend::media::mime;
 use crate::backend::media::metadata::AudioQualityInfo;
 use crate::backend::media::{download, installer, ytdlp};
@@ -211,6 +212,12 @@ impl Default for OnboardingState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketplaceTab {
+    Plugins,
+    Themes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchMode {
     Music,
     External,
@@ -403,6 +410,14 @@ pub struct App {
     pub inspect_busy: bool,
     pub inspect_result: Option<Result<AudioQualityInfo, String>>,
     pub share_copied: bool,
+    pub marketplace_tab: MarketplaceTab,
+    pub jam: JamStore,
+    pub jam_session_id: Option<String>,
+    pub jam_is_host: bool,
+    pub jam_joined: bool,
+    pub jam_listeners: usize,
+    pub jam_notice: Option<String>,
+    pub jam_join_id: String,
     pub toasts: Vec<ToastItem>,
     pub toast_counter: u64,
 }
@@ -581,6 +596,13 @@ pub enum Message {
     QualityInspected(Result<AudioQualityInfo, String>),
     CopyShareLink,
     CopyShareReset,
+    MarketplaceTabChanged(MarketplaceTab),
+    OpenMarketplaceThemes,
+    OpenMarketplacePlugins,
+    JamCreate,
+    JamLeave,
+    JamJoinIdChanged(String),
+    JamJoin,
     // settings status and notifications
     RefreshYtdlpStatus,
     YtdlpStatusLoaded(YtDlpStatus),
@@ -737,6 +759,14 @@ impl App {
             inspect_busy: false,
             inspect_result: None,
             share_copied: false,
+            marketplace_tab: MarketplaceTab::Plugins,
+            jam: JamStore::default(),
+            jam_session_id: None,
+            jam_is_host: false,
+            jam_joined: false,
+            jam_listeners: 1,
+            jam_notice: None,
+            jam_join_id: String::new(),
             toasts: Vec::new(),
             toast_counter: 0,
         };
@@ -1355,6 +1385,19 @@ impl App {
                 Task::none()
             }
             Message::Tick => {
+                if self.jam_joined && self.jam_is_host {
+                    if let Some(id) = self.jam_session_id.clone() {
+                        if let Ok(count) = self.jam.publish(crate::backend::jam::PublishInput {
+                            session_id: id,
+                            track: self.current.clone(),
+                            is_playing: self.playback.is_playing,
+                            progress: self.playback.position,
+                            host_name: Some("Aurora Host".to_string()),
+                        }) {
+                            self.jam_listeners = count;
+                        }
+                    }
+                }
                 self.sync_discord_presence(false);
                 self.discord_status = self.discord.status();
                 if let Some(message) = self.toast.take() {
@@ -2655,6 +2698,80 @@ impl App {
                 self.share_copied = false;
                 Task::none()
             }
+            Message::MarketplaceTabChanged(tab) => {
+                self.marketplace_tab = tab;
+                Task::none()
+            }
+            Message::OpenMarketplaceThemes => {
+                self.route = Route::Marketplace;
+                self.marketplace_tab = MarketplaceTab::Themes;
+                Task::none()
+            }
+            Message::OpenMarketplacePlugins => {
+                self.route = Route::Marketplace;
+                self.marketplace_tab = MarketplaceTab::Plugins;
+                Task::none()
+            }
+            Message::JamCreate => {
+                if self.jam_session_id.is_none() {
+                    let id = format!("jam-{}", &generate_id()[..6]);
+                    let listeners = self
+                        .jam
+                        .publish(crate::backend::jam::PublishInput {
+                            session_id: id.clone(),
+                            track: self.current.clone(),
+                            is_playing: self.playback.is_playing,
+                            progress: self.playback.position,
+                            host_name: Some("Aurora Host".to_string()),
+                        })
+                        .map(|count| count)
+                        .unwrap_or(1);
+                    self.jam_session_id = Some(id.clone());
+                    self.jam_is_host = true;
+                    self.jam_joined = true;
+                    self.jam_listeners = listeners;
+                    self.jam_notice = Some(format!("Jam session created: {id}. Share this ID with listeners."));
+                    self.discord_sync_key = None;
+                }
+                Task::none()
+            }
+            Message::JamLeave => {
+                if let Some(id) = self.jam_session_id.take() {
+                    let _ = self.jam.leave(&id, "");
+                }
+                self.jam_is_host = false;
+                self.jam_joined = false;
+                self.jam_listeners = 1;
+                self.jam_notice = Some("Left Jam session.".to_string());
+                self.discord_sync_key = None;
+                Task::none()
+            }
+            Message::JamJoinIdChanged(value) => {
+                self.jam_join_id = value;
+                Task::none()
+            }
+            Message::JamJoin => {
+                let id = self.jam_join_id.trim().to_string();
+                if id.is_empty() {
+                    self.jam_notice = Some("Enter a Jam session ID to join.".to_string());
+                    return Task::none();
+                }
+                match self.jam.join(&id, "local-listener") {
+                    Ok(session) => {
+                        self.jam_session_id = Some(id.clone());
+                        self.jam_is_host = false;
+                        self.jam_joined = true;
+                        self.jam_listeners = session.listeners_count;
+                        self.jam_notice = Some(format!("Joined Jam session {id}."));
+                        self.jam_join_id.clear();
+                        self.discord_sync_key = None;
+                    }
+                    Err(error) => {
+                        self.jam_notice = Some(error.message);
+                    }
+                }
+                Task::none()
+            }
             Message::RefreshYtdlpStatus => self.refresh_ytdlp_status_internal(),
             Message::YtdlpStatusLoaded(status) => {
                 self.ytdlp_status = Some(status);
@@ -3255,12 +3372,13 @@ impl App {
         } else {
             track.duration as f64
         };
+        let session_id = self.jam_session_id.clone().unwrap_or_else(|| "live".to_string());
         let payload = serde_json::json!({
             "track": track,
             "isPlaying": self.playback.is_playing,
             "progress": self.playback.position.max(0.0),
             "duration": duration,
-            "sessionId": "live",
+            "sessionId": session_id,
             "appId": app_id,
         });
         self.discord.send_activity(payload);

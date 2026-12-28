@@ -80,13 +80,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
         small_button(
             app,
             if glass { "Open Themes" } else { "[ Open Themes ]" },
-            Message::Route(Route::Marketplace),
+            Message::OpenMarketplaceThemes,
             true
         ),
         small_button(
             app,
             if glass { "Manage Plugins" } else { "[ Manage Plugins ]" },
-            Message::Route(Route::Marketplace),
+            Message::OpenMarketplacePlugins,
             false
         ),
         small_button(

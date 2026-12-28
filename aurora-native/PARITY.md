@@ -12,8 +12,8 @@ All work is in `aurora-native/`; the Tauri app remains intact.
 | `/playlists` Playlists | `04 PLAYLISTS` ListMusic | partial | Exact header, import CSV, create/export row, 3-col card grid, active playlist header/rename/Play All, duplicate-safe `entryIds`, reorder/remove, Exportify CSV local matching; YT Music match/download pending so unmatched CSV rows are reported, not downloaded |
 | `/settings` Settings | `06 SETTINGS` Settings | partial | Exact Appearance & Plugins, Lyrics Display, Full Mode Visualization, Window Title Bar, Audio Output, Volume Normalization, Discord RPC, YouTube Downloader, Setup, Storage sections; real Audio Output, 10-band DSP EQ, normalization, visualization, titlebar mode wired; theme gallery + inline EQ added per turn request; Discord/yt-dlp transport pending |
 | `/search` Search | `02 SEARCH` Search | exact | Music Search (YouTube Music) + External yt-dlp modes, plugin-off panel, search bar, full-color result rows, download actions, notices, installer steering |
-| `/marketplace` Marketplace | `05 MARKETPLACE` Store | pending (exact header layout) | Honest “Not yet ported” state; plugin runtime/theme/CSS editor pending |
-| `/developers` Developers | footer `Dev Docs` / `[ DEV DOCS ]` | pending (exact header layout) | Honest “Not yet ported” state |
+| `/marketplace` Marketplace | `05 MARKETPLACE` Store | exact (native scope) | Plugins/Themes tabs, real built-in plugin toggles + yt-dlp status/installer/Equalizer links, Jam WIP session create/join/leave panel, theme gallery wired to native themes, honest Custom CSS + legacy iframe plugin boundary notice |
+| `/developers` Developers | footer `Dev Docs` / `[ DEV DOCS ]` | exact (native scope) | CSS token/class tables, built-in manifest schema, host API docs, local preference schema, honest native no-WebKit iframe plugin boundary and Discord submission link |
 | `/track/:id` Track details | Discord RPC deep link | exact | Track metadata card, Play Track, Copy Share Link, Audio Quality Inspector (codec/container/bitrate/sample rate/bit depth/channels/duration/size/class/notes) via managed media path |
 
 ## Shell, Modals & Overlays
@@ -62,7 +62,7 @@ Ported from `src/styles/globals.css` + `ThemeInjector.tsx` + `themes.ts` into `t
 | `media/{ytdlp,installer,download}.rs` | ported | yt-dlp/ffmpeg status + managed/pip/system installer with streaming progress, yt-dlp download into library |
 | `auth/*` + `commands/auth.rs` | pending | scrypt/TOTP/2FA/keyring not yet wired to UI |
 | `discord/mod.rs` | ported | Unix socket / Windows named-pipe Rich Presence worker, activity payload, probe/clear/status + settings wiring |
-| `jam/mod.rs` | pending | |
+| `jam/mod.rs` | ported | in-memory session store (publish/join/poll/leave/TTL) wired to Marketplace Jam panel + Discord session ID |
 | `marketplace/mod.rs` | pending | |
 | `plugins/mod.rs` | pending | |
 | `migrations/legacy.rs` | pending | Native migration imports WebKit localStorage directly instead |
