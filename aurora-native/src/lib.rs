@@ -1,8 +1,11 @@
 pub mod backend;
+pub mod changelog;
 pub mod icons;
+pub mod persistence;
+pub mod settings;
 pub mod state;
 pub mod theme;
-pub mod view;
+pub mod ui;
 
 pub use backend::{
     audio_analysis, audio_dsp, audio_engine, audio_normalization, database, error, media,
@@ -14,7 +17,10 @@ use state::{App, Message};
 
 pub const FONT_NAME: &str = "JetBrainsMonoNL Nerd Font";
 
-const FONT_BYTES: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Regular.ttf");
+const FONT_REGULAR: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Regular.ttf");
+const FONT_MEDIUM: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Medium.ttf");
+const FONT_SEMIBOLD: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-SemiBold.ttf");
+const FONT_BOLD: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Bold.ttf");
 const ICON_BYTES: &[u8] = include_bytes!("assets/icons/icon.png");
 
 pub fn run() -> iced::Result {
@@ -31,21 +37,20 @@ pub fn run() -> iced::Result {
     };
     settings.icon = window::icon::from_file_data(ICON_BYTES, None).ok();
 
-    iced::application(App::boot, App::update, view::view)
+    iced::application(App::boot, App::update, ui::view)
         .title(App::title)
         .theme(App::theme)
         .subscription(subscription)
         .window(settings)
-        .font(FONT_BYTES)
+        .font(FONT_REGULAR)
+        .font(FONT_MEDIUM)
+        .font(FONT_SEMIBOLD)
+        .font(FONT_BOLD)
         .default_font(Font::with_name(FONT_NAME))
         .antialiasing(true)
         .run()
 }
 
-fn subscription(app: &App) -> Subscription<Message> {
-    if app.current.is_some() {
-        iced::time::every(state::tick_duration()).map(|_| Message::Tick)
-    } else {
-        iced::time::every(state::tick_duration()).map(|_| Message::Tick)
-    }
+fn subscription(_app: &App) -> Subscription<Message> {
+    iced::time::every(state::tick_duration()).map(|_| Message::Tick)
 }

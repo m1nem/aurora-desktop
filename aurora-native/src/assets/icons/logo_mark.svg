@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="AuroraMP">
+  <path d="M270 612 L512 282 L754 612" fill="none" stroke="#ffffff" stroke-width="78" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="384" y="568" width="68" height="124" rx="34" fill="#ffffff"/>
+  <rect x="572" y="568" width="68" height="124" rx="34" fill="#ffffff"/>
+  <rect x="475" y="500" width="74" height="250" rx="37" fill="#ffffff"/>
+</svg>

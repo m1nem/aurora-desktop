@@ -3,67 +3,111 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iced::{Task, window};
 use iced::widget::image::Handle as ImageHandle;
-use iced::{Size, Task, window};
-use serde::{Deserialize, Serialize};
 
 use crate::backend::audio_engine::{
-    AudioEngineState, AudioPlaybackState, audio_get_state, audio_pause, audio_play, audio_resume,
-    audio_seek, audio_set_volume, audio_stop,
+    AudioEngineState, AudioOutputState, AudioPlaybackState, audio_get_state,
+    audio_list_output_devices, audio_pause, audio_play, audio_resume, audio_seek,
+    audio_set_equalizer, audio_set_normalization_enabled, audio_set_output_device,
+    audio_set_visualization_enabled, audio_set_volume, audio_stop,
 };
 use crate::backend::database::{Db, now_ms};
 use crate::backend::media::mime;
-use crate::backend::media::storage::resolve_track_path;
 use crate::backend::media_controls::{MediaControlsHandle, MediaEvent};
-use crate::backend::models::library::{LibraryPayload, Playlist};
+use crate::backend::models::library::{CsvPlaylistRow, Playlist};
 use crate::backend::models::track::Track;
 use crate::backend::storage::paths::AppPaths;
-use crate::theme::{
-    Palette, ThemeId, UiMode, blurred_cover,
+use crate::changelog::{ChangelogResult, compare_versions, fetch_changelog};
+use crate::persistence::{
+    LibraryStore, load_library, load_settings, migrate_legacy_sources, save_library, save_settings,
 };
+use crate::settings::{AppSettings, FLAT_EQUALIZER_GAINS};
+use crate::theme::{APP_VERSION, ThemeId, Tokens, UiMode};
 
-pub const APP_VERSION: &str = "1.6.0";
 pub const LOCAL_USER: &str = "native-local";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Home,
     Search,
     Library,
     Playlists,
+    Marketplace,
     Settings,
+    Developers,
+    Track(String),
 }
 
 impl Route {
-    pub const ALL: [Route; 5] = [
-        Route::Home,
-        Route::Search,
-        Route::Library,
-        Route::Playlists,
-        Route::Settings,
-    ];
-
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Route::Home => "Home",
-            Route::Search => "Search",
-            Route::Library => "Library",
-            Route::Playlists => "Playlists",
-            Route::Settings => "Settings",
+            Route::Home => "home".to_string(),
+            Route::Search => "search".to_string(),
+            Route::Library => "library".to_string(),
+            Route::Playlists => "playlists".to_string(),
+            Route::Marketplace => "marketplace".to_string(),
+            Route::Settings => "settings".to_string(),
+            Route::Developers => "developers".to_string(),
+            Route::Track(id) => format!("track/{id}"),
+        }
+    }
+
+    pub fn sidebar_index(&self) -> Option<usize> {
+        match self {
+            Route::Home => Some(0),
+            Route::Search => Some(1),
+            Route::Library => Some(2),
+            Route::Playlists => Some(3),
+            Route::Marketplace => Some(4),
+            Route::Settings => Some(5),
+            _ => None,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
+pub const NAV_ITEMS: [(&str, &str, &str, &str); 6] = [
+    ("01", "HOME", "Home", "house"),
+    ("02", "SEARCH", "Search", "search"),
+    ("03", "LIBRARY", "Library", "library"),
+    ("04", "PLAYLISTS", "Playlists", "list-music"),
+    ("05", "MARKETPLACE", "Marketplace", "store"),
+    ("06", "SETTINGS", "Settings", "settings"),
+];
+
+pub const NAV_ROUTES: [Route; 6] = [
+    Route::Home,
+    Route::Search,
+    Route::Library,
+    Route::Playlists,
+    Route::Marketplace,
+    Route::Settings,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepeatMode {
-    #[default]
     Off,
     All,
     One,
 }
 
 impl RepeatMode {
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "all" => RepeatMode::All,
+            "one" => RepeatMode::One,
+            _ => RepeatMode::Off,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RepeatMode::Off => "off",
+            RepeatMode::All => "all",
+            RepeatMode::One => "one",
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             RepeatMode::Off => RepeatMode::All,
@@ -71,68 +115,13 @@ impl RepeatMode {
             RepeatMode::One => RepeatMode::Off,
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            RepeatMode::Off => "OFF",
-            RepeatMode::All => "ALL",
-            RepeatMode::One => "ONE",
-        }
-    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NativePrefs {
-    pub ui_mode: UiMode,
-    pub theme: ThemeId,
-    pub volume: f32,
-    pub shuffle: bool,
-    pub repeat: RepeatMode,
-    pub scan_dir: String,
-}
-
-impl Default for NativePrefs {
-    fn default() -> Self {
-        Self {
-            ui_mode: UiMode::Glass,
-            theme: ThemeId::Green,
-            volume: 0.85,
-            shuffle: false,
-            repeat: RepeatMode::Off,
-            scan_dir: String::new(),
-        }
-    }
-}
-
-impl NativePrefs {
-    pub fn load(paths: &AppPaths) -> Self {
-        let file = paths.data_dir.join("native-preferences.json");
-        std::fs::read_to_string(file)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self, paths: &AppPaths) {
-        let file = paths.data_dir.join("native-preferences.json");
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(file, json);
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct BootData {
-    pub db: Db,
-    pub tracks: Vec<Track>,
-    pub playlists: Vec<Playlist>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ScanResult {
-    pub tracks: Vec<Track>,
-    pub message: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueEntry {
+    pub entry_id: String,
+    pub track_id: String,
+    pub playlist_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,22 +157,132 @@ impl From<AudioPlaybackState> for PlaybackSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportKind {
+    Files,
+    Folder,
+    Csv,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChangelogState {
+    pub open: bool,
+    pub unread: bool,
+    pub loading: bool,
+    pub result: Option<ChangelogResult>,
+    pub pending_version: Option<String>,
+    pub force: bool,
+}
+
+impl Default for ChangelogState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            unread: false,
+            loading: false,
+            result: None,
+            pending_version: None,
+            force: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OnboardingState {
+    pub step: usize,
+}
+
+impl Default for OnboardingState {
+    fn default() -> Self {
+        Self { step: 0 }
+    }
+}
+
+pub struct App {
+    pub window: Option<window::Id>,
+    pub maximized: bool,
+    pub route: Route,
+    pub paths: AppPaths,
+    pub audio: Arc<AudioEngineState>,
+    pub media: MediaControlsHandle,
+    pub db: Option<Db>,
+    pub settings: AppSettings,
+    pub tokens: Tokens,
+    pub aurora_backdrop: ImageHandle,
+    pub tracks: Vec<Track>,
+    pub playlists: Vec<Playlist>,
+    pub selected_playlist: Option<String>,
+    pub playlist_new_name: String,
+    pub playlist_renaming: Option<String>,
+    pub playlist_rename_value: String,
+    pub playlist_notice: Option<String>,
+    pub playlist_import_path: String,
+    pub playlist_import_status: Option<String>,
+    pub add_menu_track: Option<String>,
+    pub add_menu_new_name: String,
+    pub home_filter: String,
+    pub library_filter: String,
+    pub library_visible_count: usize,
+    pub playlist_visible_count: usize,
+    pub queue: Vec<QueueEntry>,
+    pub play_order: Vec<QueueEntry>,
+    pub queue_playlist_id: Option<String>,
+    pub current_entry_id: Option<String>,
+    pub current: Option<Track>,
+    pub playback: PlaybackSnapshot,
+    pub pending_seek: Option<f32>,
+    pub seeking: bool,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub volume: f32,
+    pub ended_handled: bool,
+    pub state_query_in_flight: bool,
+    pub booted: bool,
+    pub status: Option<String>,
+    pub toast: Option<String>,
+    pub cover: Option<ImageHandle>,
+    pub cover_track_id: Option<String>,
+    pub thumbnails: HashMap<String, ImageHandle>,
+    pub thumbnails_requested: HashSet<String>,
+    pub onboarding: Option<OnboardingState>,
+    pub changelog: ChangelogState,
+    pub equalizer_open: bool,
+    pub audio_output: Option<AudioOutputState>,
+    pub audio_output_error: Option<String>,
+    pub audio_output_busy: bool,
+    pub audio_output_message: Option<String>,
+    pub import_kind: Option<ImportKind>,
+    pub import_path_value: String,
+    pub import_status: Option<String>,
+    pub last_seen_version: Option<String>,
+    pub now_ms: i64,
+}
+
 #[derive(Clone)]
 pub enum Message {
     WindowReady(Option<window::Id>),
+    WindowMaximized(bool),
+    QueryMaximized,
     WindowDrag,
     WindowMinimize,
     WindowToggleMaximize,
     WindowClose,
     Route(Route),
-    SetMode(UiMode),
-    SetTheme(ThemeId),
-    CycleTheme,
-    ToggleMode,
-    FilterChanged(String),
-    ScanDirChanged(String),
-    ScanRequested,
+    OpenExternal(String),
+    Tick,
+    AudioStateLoaded(PlaybackSnapshot),
+    PlayStarted(Result<f64, String>),
+    Seeked(Result<f64, String>),
+    Bootstrapped(Box<BootData>),
+    ThumbnailsLoaded(Vec<(String, ImageHandle)>),
+    Toast(String),
+    ClearToast,
+    CoverReady(Option<ImageHandle>),
+    Noop,
+    // playback
     PlayTrack(String),
+    PlayPlaylistEntry { playlist_id: String, entry_id: String },
+    PlayPlaylist(String),
     PlayPause,
     Next,
     Previous,
@@ -192,45 +291,103 @@ pub enum Message {
     VolumeChanged(f32),
     ToggleShuffle,
     CycleRepeat,
-    Tick,
-    AudioStateLoaded(PlaybackSnapshot),
-    PlayStarted(Result<f64, String>),
-    Seeked(Result<f64, String>),
-    Bootstrapped(Box<BootData>),
-    Scanned(Result<ScanResult, String>),
-    CoverReady(Option<ImageHandle>),
-    MediaEvents(Vec<MediaEvent>),
-    Error(String),
-    ClearError,
+    // library
+    LibraryFilterChanged(String),
+    LibraryShowMore,
+    HomeFilterChanged(String),
+    ImportRequested(ImportKind),
+    ImportPathChanged(String),
+    ImportConfirm,
+    ImportCancel,
+    ImportFinished(Result<ImportOutcome, String>),
+    RecoverRequested,
+    RecoverFinished(Result<ImportOutcome, String>),
+    RemoveTrack(String),
+    // playlists
+    PlaylistNewNameChanged(String),
+    CreatePlaylist,
+    SelectPlaylist(Option<String>),
+    DeletePlaylist(String),
+    RenameStart(String),
+    RenameValueChanged(String),
+    RenameCommit,
+    RenameCancel,
+    AddMenuToggle(String),
+    AddMenuNewNameChanged(String),
+    AddTrackToPlaylist { playlist_id: String, track_id: String },
+    CreatePlaylistAndAdd(String),
+    RemovePlaylistEntry { playlist_id: String, entry_id: String },
+    MovePlaylistEntry { playlist_id: String, from: usize, to: usize },
+    PlaylistShowMore,
+    CsvPathChanged(String),
+    ImportCsv,
+    ExportCsv,
+    DismissPlaylistNotice,
+    // settings
+    SetUiMode(UiMode),
+    SetGlassEffects(bool),
+    SetTheme(ThemeId),
+    SetTitleBarMode(String),
+    SetLyricsMode(String),
+    SetVisualization(bool),
+    SetNormalization(bool),
+    SetEqualizerEnabled(bool),
+    SetEqualizerPreset(String),
+    SetEqualizerGain(usize, f32),
+    ResetEqualizer,
+    SetDiscordEnabled(bool),
+    SetDiscordMode(String),
+    SetDiscordCustomAppId(String),
+    TogglePlugin(PluginKind),
+    RefreshAudioDevices,
+    AudioDevicesLoaded(Result<AudioOutputState, String>),
+    SelectAudioDevice(String),
+    OpenEqualizer,
+    CloseEqualizer,
+    ResetSettings,
+    ClearLibrary,
+    ResetLibrary,
+    // onboarding
+    OpenOnboarding,
+    CloseOnboarding,
+    OnboardingNext,
+    OnboardingBack,
+    OnboardingSkip,
+    OnboardingFinish,
+    // changelog
+    OpenChangelog,
+    DismissChangelog,
+    ChangelogLoaded(ChangelogResult),
 }
 
-pub struct App {
-    pub window: Option<window::Id>,
-    pub prefs: NativePrefs,
-    pub route: Route,
-    pub paths: AppPaths,
-    pub audio: Arc<AudioEngineState>,
-    pub media: MediaControlsHandle,
-    pub db: Option<Db>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginKind {
+    LyricsOverlay,
+    Equalizer,
+    YtDlp,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportOutcome {
+    pub added: usize,
+    pub message: String,
     pub tracks: Vec<Track>,
-    pub playlists: Vec<Playlist>,
-    pub filter: String,
-    pub queue: Vec<String>,
-    pub current_index: Option<usize>,
-    pub current: Option<Track>,
-    pub playback: PlaybackSnapshot,
-    pub pending_seek: Option<f64>,
-    pub seeking: bool,
-    pub shuffle: bool,
-    pub repeat: RepeatMode,
-    pub ended_handled: bool,
-    pub state_query_in_flight: bool,
-    pub scanning: bool,
-    pub status: Option<String>,
-    pub cover: Option<ImageHandle>,
-    pub cover_track_id: Option<String>,
-    pub volume: f32,
-    pub booted: bool,
+}
+
+#[derive(Clone)]
+pub struct BootData {
+    pub db: Db,
+    pub settings: AppSettings,
+    pub library: LibraryStore,
+}
+
+fn tokens_for(settings: &AppSettings) -> Tokens {
+    Tokens::from_theme(
+        settings.theme,
+        Some(&settings.player_customization.background),
+        Some(&settings.player_customization.accent_color),
+        settings.player_customization.font_size,
+    )
 }
 
 impl App {
@@ -242,47 +399,83 @@ impl App {
                 std::process::exit(1);
             }
         };
-        let prefs = NativePrefs::load(&paths);
+        let settings = AppSettings::default();
+        let tokens = tokens_for(&settings);
+        let aurora_backdrop = crate::theme::aurora_backdrop(&tokens);
         let audio = Arc::new(AudioEngineState::new());
         let media = MediaControlsHandle::spawn(None);
-        let scan_dir = if prefs.scan_dir.trim().is_empty() {
-            dirs::audio_dir()
-                .map(|dir| dir.to_string_lossy().to_string())
-                .unwrap_or_default()
-        } else {
-            prefs.scan_dir.clone()
+        let start_route = match std::env::var("AURORA_START_ROUTE")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "search" => Route::Search,
+            "library" => Route::Library,
+            "playlists" => Route::Playlists,
+            "marketplace" => Route::Marketplace,
+            "settings" => Route::Settings,
+            "developers" => Route::Developers,
+            _ => Route::Home,
         };
 
         let app = Self {
             window: None,
-            filter: String::new(),
-            volume: prefs.volume.clamp(0.0, 1.0),
-            shuffle: prefs.shuffle,
-            repeat: prefs.repeat,
-            prefs: NativePrefs {
-                scan_dir: scan_dir.clone(),
-                ..prefs
-            },
-            route: Route::Library,
+            maximized: false,
+            route: start_route,
+            paths: paths.clone(),
             audio,
             media,
             db: None,
+            settings,
+            tokens,
+            aurora_backdrop,
             tracks: Vec::new(),
             playlists: Vec::new(),
-            paths: paths.clone(),
+            selected_playlist: None,
+            playlist_new_name: String::new(),
+            playlist_renaming: None,
+            playlist_rename_value: String::new(),
+            playlist_notice: None,
+            playlist_import_path: String::new(),
+            playlist_import_status: None,
+            add_menu_track: None,
+            add_menu_new_name: String::new(),
+            home_filter: String::new(),
+            library_filter: String::new(),
+            library_visible_count: 100,
+            playlist_visible_count: 100,
             queue: Vec::new(),
-            current_index: None,
+            play_order: Vec::new(),
+            queue_playlist_id: None,
+            current_entry_id: None,
             current: None,
             playback: PlaybackSnapshot::default(),
             pending_seek: None,
             seeking: false,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            volume: 0.8,
             ended_handled: false,
             state_query_in_flight: false,
-            scanning: false,
-            status: Some("Loading library...".to_string()),
+            booted: false,
+            status: None,
+            toast: None,
             cover: None,
             cover_track_id: None,
-            booted: false,
+            thumbnails: HashMap::new(),
+            thumbnails_requested: HashSet::new(),
+            onboarding: None,
+            changelog: ChangelogState::default(),
+            equalizer_open: false,
+            audio_output: None,
+            audio_output_error: None,
+            audio_output_busy: false,
+            audio_output_message: None,
+            import_kind: None,
+            import_path_value: String::new(),
+            import_status: None,
+            last_seen_version: None,
+            now_ms: now_ms(),
         };
 
         let task = Task::batch([
@@ -294,21 +487,25 @@ impl App {
         (app, task)
     }
 
-    pub fn palette(&self) -> Palette {
-        Palette::resolve(self.prefs.theme, self.prefs.ui_mode)
+    pub fn palette(&self) -> Tokens {
+        self.tokens
+    }
+
+    pub fn glass(&self) -> bool {
+        self.settings.ui_mode == UiMode::Glass
     }
 
     pub fn theme(&self) -> iced::Theme {
-        let pal = self.palette();
+        let t = self.tokens;
         iced::Theme::custom(
-            format!("Aurora {:?}", self.prefs.theme),
+            format!("Aurora {:?}", self.settings.theme),
             iced::theme::Palette {
-                background: pal.bg,
-                text: pal.text,
-                primary: pal.accent,
-                success: pal.accent,
+                background: t.bg.into_color(),
+                text: t.text.into_color(),
+                primary: t.accent.into_color(),
+                success: t.accent.into_color(),
                 warning: iced::Color::from_rgb8(245, 158, 11),
-                danger: pal.danger,
+                danger: t.danger.into_color(),
             },
         )
     }
@@ -322,8 +519,90 @@ impl App {
         format!("AuroraMP // {track}")
     }
 
-    fn persist(&self) {
-        self.prefs.save(&self.paths);
+    pub fn recompute_tokens(&mut self) {
+        self.tokens = tokens_for(&self.settings);
+        self.aurora_backdrop = crate::theme::aurora_backdrop(&self.tokens);
+    }
+
+    fn spawn_settings_save(&self) -> Task<Message> {
+        let Some(db) = self.db.clone() else {
+            return Task::none();
+        };
+        let settings = self.settings.clone();
+        Task::perform(
+            async move {
+                if let Err(error) = save_settings(&db, &settings).await {
+                    eprintln!("AuroraMP: could not save settings: {error}");
+                }
+            },
+            |_| Message::Noop,
+        )
+    }
+
+    fn spawn_library_save(&mut self) -> Task<Message> {
+        let Some(db) = self.db.clone() else {
+            return Task::none();
+        };
+        self.now_ms = now_ms();
+        let store = self.library_store();
+        Task::perform(
+            async move {
+                if let Err(error) = save_library(&db, &store).await {
+                    eprintln!("AuroraMP: could not save library: {error}");
+                }
+            },
+            |_| Message::Noop,
+        )
+    }
+
+    fn library_store(&self) -> LibraryStore {
+        LibraryStore {
+            tracks: self.tracks.clone(),
+            playlists: self.playlists.clone(),
+            current_track: self.current.clone(),
+            volume: self.volume,
+            shuffle: self.shuffle,
+            repeat_mode: self.repeat.as_str().to_string(),
+            owner_id: None,
+            library_updated_at: now_ms(),
+            queue_playlist_id: self.queue_playlist_id.clone(),
+            queue: self
+                .queue
+                .iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "entryId": e.entry_id,
+                        "trackId": e.track_id,
+                        "playlistId": e.playlist_id,
+                    })
+                })
+                .collect(),
+            play_order: self
+                .play_order
+                .iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "entryId": e.entry_id,
+                        "trackId": e.track_id,
+                        "playlistId": e.playlist_id,
+                    })
+                })
+                .collect(),
+            current_entry_id: self.current_entry_id.clone(),
+        }
+    }
+
+    fn apply_audio_settings(&self) {
+        let _ = audio_set_equalizer(
+            &self.audio,
+            self.settings.equalizer_enabled,
+            self.settings.equalizer_gains.clone(),
+        );
+        let _ = audio_set_normalization_enabled(
+            &self.audio,
+            self.settings.volume_normalization_enabled,
+        );
+        audio_set_visualization_enabled(&self.audio, self.settings.visualization_enabled);
     }
 
     fn apply_media(&mut self, event: MediaEvent) -> Task<Message> {
@@ -331,7 +610,7 @@ impl App {
             MediaEvent::Play => self.resume_playback(),
             MediaEvent::Pause => self.pause_playback(),
             MediaEvent::Toggle => self.toggle_playback(),
-            MediaEvent::Next => self.advance(true),
+            MediaEvent::Next => self.next_track(),
             MediaEvent::Previous => self.previous_track(),
             MediaEvent::Stop => self.stop_playback(),
             MediaEvent::SeekForward(secs) => self.seek_relative(secs),
@@ -344,18 +623,15 @@ impl App {
     }
 
     fn pause_playback(&mut self) -> Task<Message> {
-        let state = self.playback.position as f64;
         let _ = audio_pause(&self.audio);
         self.playback.is_playing = false;
-        self.media.set_playback("paused", state);
+        self.media.set_playback("paused", self.playback.position);
         Task::none()
     }
 
     fn resume_playback(&mut self) -> Task<Message> {
-        if let Some(track) = self.current.clone() {
-            if self.playback.ended {
-                return self.play_track_by_id(&track.id);
-            }
+        if self.current.is_some() && self.playback.ended {
+            return self.replay_current();
         }
         let _ = audio_resume(&self.audio);
         self.playback.is_playing = true;
@@ -365,9 +641,11 @@ impl App {
 
     fn toggle_playback(&mut self) -> Task<Message> {
         if self.current.is_none() {
-            let first = self.visible_tracks().into_iter().next().map(|t| t.id.clone());
-            if let Some(id) = first {
-                return self.play_track_by_id(&id);
+            if let Some(entry) = self.queue.first().cloned() {
+                return self.start_queue_entry(entry);
+            }
+            if let Some(track) = self.tracks.first().cloned() {
+                return self.play_track_by_id(&track.id);
             }
             return Task::none();
         }
@@ -388,8 +666,7 @@ impl App {
     }
 
     fn seek_relative(&mut self, delta: f64) -> Task<Message> {
-        let target = (self.playback.position + delta).max(0.0);
-        self.seek_absolute(target)
+        self.seek_absolute((self.playback.position + delta).max(0.0))
     }
 
     fn seek_absolute(&mut self, position: f64) -> Task<Message> {
@@ -410,87 +687,154 @@ impl App {
                     .await
                     .unwrap_or_else(|error| Err(error.to_string()))
             },
-            |result| match result {
-                Ok(landed) => Message::Seeked(Ok(landed)),
-                Err(error) => Message::Seeked(Err(error)),
-            },
+            Message::Seeked,
         )
     }
 
     fn set_volume(&mut self, volume: f32) -> Task<Message> {
         let volume = volume.clamp(0.0, 1.0);
         self.volume = volume;
-        self.prefs.volume = volume;
         let _ = audio_set_volume(&self.audio, volume);
         self.media.set_volume(volume as f64);
-        self.persist();
-        Task::none()
+        self.spawn_library_save()
     }
 
-    pub fn visible_tracks(&self) -> Vec<&Track> {
-        let needle = self.filter.trim().to_lowercase();
+    fn build_library_queue(&self) -> Vec<QueueEntry> {
         self.tracks
             .iter()
-            .filter(|track| {
-                if needle.is_empty() {
-                    return true;
-                }
-                track.title.to_lowercase().contains(&needle)
-                    || track.author.to_lowercase().contains(&needle)
-                    || track
-                        .album
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&needle)
-                    || track
-                        .file_path
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&needle)
+            .filter(|track| is_playable(track))
+            .map(|track| QueueEntry {
+                entry_id: format!("library:{}", track.id),
+                track_id: track.id.clone(),
+                playlist_id: None,
             })
             .collect()
     }
 
-    fn build_queue(&mut self) {
-        self.queue = self
-            .visible_tracks()
-            .into_iter()
-            .map(|track| track.id.clone())
+    fn build_playlist_queue(&self, playlist: &Playlist) -> Vec<QueueEntry> {
+        let by_id: HashMap<&str, &Track> = self
+            .tracks
+            .iter()
+            .map(|track| (track.id.as_str(), track))
             .collect();
-        if self.queue.is_empty() {
-            self.queue = self.tracks.iter().map(|track| track.id.clone()).collect();
-        }
+        playlist
+            .entry_ids
+            .iter()
+            .zip(playlist.track_ids.iter())
+            .filter(|(_, track_id)| {
+                by_id
+                    .get(track_id.as_str())
+                    .map(|track| is_playable(track))
+                    .unwrap_or(false)
+            })
+            .map(|(entry_id, track_id)| QueueEntry {
+                entry_id: entry_id.clone(),
+                track_id: track_id.clone(),
+                playlist_id: Some(playlist.id.clone()),
+            })
+            .collect()
     }
 
-    pub fn play_track_by_id(&mut self, id: &str) -> Task<Message> {
+    fn rebuild_play_order(&mut self) {
+        if !self.shuffle {
+            self.play_order = self.queue.clone();
+            return;
+        }
+        let current_id = self.current_entry_id.clone();
+        let mut rest: Vec<QueueEntry> = self
+            .queue
+            .iter()
+            .filter(|entry| Some(&entry.entry_id) != current_id.as_ref())
+            .cloned()
+            .collect();
+        use rand::seq::SliceRandom;
+        let mut rng = rand::thread_rng();
+        rest.shuffle(&mut rng);
+        let mut order = Vec::with_capacity(self.queue.len());
+        if let Some(current) = self
+            .queue
+            .iter()
+            .find(|entry| Some(&entry.entry_id) == current_id.as_ref())
+        {
+            order.push(current.clone());
+        }
+        order.extend(rest);
+        self.play_order = order;
+    }
+
+    pub fn visible_tracks(&self) -> Vec<&Track> {
+        let needle = self.library_filter.trim().to_lowercase();
+        self.tracks
+            .iter()
+            .filter(|track| {
+                needle.is_empty()
+                    || track.title.to_lowercase().contains(&needle)
+                    || track.author.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    fn play_track_by_id(&mut self, id: &str) -> Task<Message> {
         let Some(track) = self.tracks.iter().find(|track| track.id == id).cloned() else {
             return Task::none();
         };
-        let Some(path) = resolve_track_path(&self.paths, &track) else {
-            self.status = Some(format!("Audio file missing: {}", track.title));
+        let queue = self.build_library_queue();
+        let entry_id = format!("library:{id}");
+        self.queue = queue;
+        self.queue_playlist_id = None;
+        self.current_entry_id = Some(entry_id);
+        self.rebuild_play_order();
+        self.start_track(track)
+    }
+
+    fn replay_current(&mut self) -> Task<Message> {
+        if let Some(track) = self.current.clone() {
+            self.start_track(track)
+        } else {
+            Task::none()
+        }
+    }
+
+    fn start_queue_entry(&mut self, entry: QueueEntry) -> Task<Message> {
+        let Some(track) = self
+            .tracks
+            .iter()
+            .find(|track| track.id == entry.track_id)
+            .cloned()
+        else {
             return Task::none();
         };
+        self.current_entry_id = Some(entry.entry_id);
+        if self.shuffle {
+            self.rebuild_play_order();
+        }
+        self.start_track(track)
+    }
 
-        if self.queue.is_empty() || !self.queue.iter().any(|queued| queued == id) {
-            self.build_queue();
-        }
-        if !self.queue.iter().any(|queued| queued == id) {
-            self.build_queue();
-        }
-        self.current_index = self.queue.iter().position(|queued| queued == id);
+    fn start_track(&mut self, track: Track) -> Task<Message> {
+        let Some(path) = resolve_track_path(&self.paths, &track) else {
+            self.toast = Some(format!(
+                "Audio file is missing for \"{}\". Search YouTube to replace it.",
+                track.title
+            ));
+            return Task::none();
+        };
         self.current = Some(track.clone());
         self.playback.ended = false;
         self.ended_handled = false;
         self.seeking = false;
         self.pending_seek = None;
-        self.status = Some(format!("Playing {} — {}", track.title, track.author));
-
+        self.playback.position = 0.0;
+        self.playback.duration = track.duration as f64;
         self.media.set_metadata(
             &track.title,
             &track.author,
-            track.album.as_deref(),
+            track.album.as_deref().or(Some(match track.source.as_str() {
+                "youtube" => "YouTube Music",
+                "local" => "Local Library",
+                "imported" => "Imported Playlist",
+                _ => "AuroraMP Cloud",
+            })),
             Some(track.duration as f64),
             None,
         );
@@ -521,12 +865,12 @@ impl App {
             let track_id = track.id.clone();
             let source = path.clone();
             let cache = self.paths.data_dir.join("cover-cache");
-            let tint = self.palette().bg;
+            let tint = self.tokens.bg;
             Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
                         extract_cover(&source, &cache, &track_id)
-                            .and_then(|cover| blurred_cover(&cover, tint))
+                            .and_then(|cover| crate::theme::blurred_cover(&cover, tint.into_color()))
                     })
                     .await
                     .ok()
@@ -536,65 +880,64 @@ impl App {
             )
         };
 
-        Task::batch([play_task, cover_task])
+        let save_task = self.spawn_library_save();
+        Task::batch([play_task, cover_task, save_task])
     }
 
-    fn advance(&mut self, natural_end: bool) -> Task<Message> {
+    fn step_queue(&mut self, direction: isize, natural_end: bool) -> Task<Message> {
         if self.queue.is_empty() {
             return Task::none();
         }
         if natural_end && self.repeat == RepeatMode::One {
-            if let Some(track) = self.current.clone() {
-                return self.play_track_by_id(&track.id);
-            }
+            return self.replay_current();
         }
-        let len = self.queue.len();
-        let current = self.current_index.unwrap_or(0);
-        let next_index = if self.shuffle && len > 1 {
-            let mut next = current;
-            while next == current {
-                let seed = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos() as usize)
-                    .unwrap_or(0);
-                next = (seed + self.queue.len()) % len;
-            }
-            next
-        } else if current + 1 < len {
-            current + 1
-        } else if self.repeat == RepeatMode::All {
-            0
+        let order = if self.shuffle && !self.play_order.is_empty() {
+            &self.play_order
         } else {
-            self.playback.is_playing = false;
-            self.media.set_playback("stopped", 0.0);
-            return Task::none();
+            &self.queue
         };
-        let Some(id) = self.queue.get(next_index).cloned() else {
+        let len = order.len();
+        if len == 0 {
             return Task::none();
+        }
+        let current_index = self
+            .current_entry_id
+            .as_ref()
+            .and_then(|id| order.iter().position(|entry| &entry.entry_id == id));
+        let next_index = match (current_index, direction) {
+            (Some(index), 1) => {
+                if index + 1 < len {
+                    index + 1
+                } else if self.repeat == RepeatMode::All {
+                    0
+                } else {
+                    self.playback.is_playing = false;
+                    self.media.set_playback("stopped", 0.0);
+                    return Task::none();
+                }
+            }
+            (Some(index), -1) => index.saturating_sub(1),
+            (None, 1) => 0,
+            (None, _) => len - 1,
+            _ => 0,
         };
-        self.play_track_by_id(&id)
+        let entry = if self.shuffle && !self.play_order.is_empty() {
+            self.play_order[next_index].clone()
+        } else {
+            self.queue[next_index].clone()
+        };
+        self.start_queue_entry(entry)
+    }
+
+    fn next_track(&mut self) -> Task<Message> {
+        self.step_queue(1, false)
     }
 
     fn previous_track(&mut self) -> Task<Message> {
         if self.playback.position > 3.0 {
             return self.seek_absolute(0.0);
         }
-        if self.queue.is_empty() {
-            return Task::none();
-        }
-        let current = self.current_index.unwrap_or(0);
-        let prev = if current > 0 {
-            current - 1
-        } else if self.repeat == RepeatMode::All {
-            self.queue.len() - 1
-        } else {
-            0
-        };
-        if let Some(id) = self.queue.get(prev).cloned() {
-            self.play_track_by_id(&id)
-        } else {
-            Task::none()
-        }
+        self.step_queue(-1, false)
     }
 
     fn close_window(&mut self) -> Task<Message> {
@@ -606,12 +949,55 @@ impl App {
         }
     }
 
+    fn apply_settings_change(&mut self) -> Task<Message> {
+        self.recompute_tokens();
+        self.apply_audio_settings();
+        self.spawn_settings_save()
+    }
+
+    fn create_playlist_internal(&mut self, name: &str) -> String {
+        let id = format!("p{}", generate_id());
+        let playlist = Playlist {
+            id: id.clone(),
+            name: {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    "Untitled playlist".to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            },
+            track_ids: Vec::new(),
+            entry_ids: Vec::new(),
+            created_at: now_ms(),
+        };
+        self.playlists.push(playlist);
+        id
+    }
+
+    fn add_track_to_playlist_internal(&mut self, playlist_id: &str, track_id: &str) -> Option<String> {
+        let entry_id = format!("e-{}", generate_id());
+        let playlist = self.playlists.iter_mut().find(|p| p.id == playlist_id)?;
+        playlist.track_ids.push(track_id.to_string());
+        playlist.entry_ids.push(entry_id.clone());
+        playlist.normalize_entries();
+        Some(entry_id)
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::WindowReady(id) => {
                 self.window = id;
                 Task::none()
             }
+            Message::WindowMaximized(value) => {
+                self.maximized = value;
+                Task::none()
+            }
+            Message::QueryMaximized => self
+                .window
+                .map(|id| window::is_maximized(id).map(Message::WindowMaximized))
+                .unwrap_or_else(Task::none),
             Message::WindowDrag => self
                 .window
                 .map(window::drag)
@@ -620,92 +1006,29 @@ impl App {
                 .window
                 .map(|id| window::minimize(id, true))
                 .unwrap_or_else(Task::none),
-            Message::WindowToggleMaximize => self
-                .window
-                .map(window::toggle_maximize)
-                .unwrap_or_else(Task::none),
+            Message::WindowToggleMaximize => {
+                let Some(id) = self.window else {
+                    return Task::none();
+                };
+                Task::batch([
+                    window::toggle_maximize(id),
+                    Task::perform(
+                        async move {
+                            tokio::time::sleep(Duration::from_millis(140)).await;
+                            id
+                        },
+                        |_| Message::QueryMaximized,
+                    ),
+                ])
+            }
             Message::WindowClose => self.close_window(),
             Message::Route(route) => {
                 self.route = route;
+                self.add_menu_track = None;
                 Task::none()
             }
-            Message::SetMode(mode) => {
-                self.prefs.ui_mode = mode;
-                self.persist();
-                Task::none()
-            }
-            Message::ToggleMode => {
-                self.prefs.ui_mode = match self.prefs.ui_mode {
-                    UiMode::Glass => UiMode::Terminal,
-                    UiMode::Terminal => UiMode::Glass,
-                };
-                self.persist();
-                Task::none()
-            }
-            Message::SetTheme(theme) => {
-                self.prefs.theme = theme;
-                self.persist();
-                Task::none()
-            }
-            Message::CycleTheme => {
-                self.prefs.theme = self.prefs.theme.next();
-                self.persist();
-                Task::none()
-            }
-            Message::FilterChanged(value) => {
-                self.filter = value;
-                self.build_queue();
-                Task::none()
-            }
-            Message::ScanDirChanged(value) => {
-                self.prefs.scan_dir = value;
-                self.persist();
-                Task::none()
-            }
-            Message::ScanRequested => {
-                if self.scanning {
-                    return Task::none();
-                }
-                self.scanning = true;
-                self.status = Some("Scanning audio files...".to_string());
-                let dirs_to_scan = scan_roots(&self.paths, &self.prefs.scan_dir);
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || scan_folder(&dirs_to_scan))
-                            .await
-                            .map_err(|error| error.to_string())
-                    },
-                    |result| Message::Scanned(result),
-                )
-            }
-            Message::PlayTrack(id) => self.play_track_by_id(&id),
-            Message::PlayPause => self.toggle_playback(),
-            Message::Next => self.advance(false),
-            Message::Previous => self.previous_track(),
-            Message::SeekChanged(position) => {
-                self.seeking = true;
-                self.pending_seek = Some(position as f64);
-                self.playback.position = position as f64;
-                Task::none()
-            }
-            Message::SeekCommit => {
-                if let Some(position) = self.pending_seek.take() {
-                    return self.seek_absolute(position as f64);
-                }
-                self.seeking = false;
-                Task::none()
-            }
-            Message::VolumeChanged(volume) => self.set_volume(volume),
-            Message::ToggleShuffle => {
-                self.shuffle = !self.shuffle;
-                self.prefs.shuffle = self.shuffle;
-                self.persist();
-                Task::none()
-            }
-            Message::CycleRepeat => {
-                self.repeat = self.repeat.next();
-                self.prefs.repeat = self.repeat;
-                self.persist();
+            Message::OpenExternal(url) => {
+                let _ = std::process::Command::new("xdg-open").arg(url).spawn();
                 Task::none()
             }
             Message::Tick => {
@@ -727,7 +1050,7 @@ impl App {
                         },
                         |result| match result {
                             Ok(snapshot) => Message::AudioStateLoaded(snapshot),
-                            Err(error) => Message::Error(error),
+                            Err(error) => Message::Toast(error),
                         },
                     ));
                 }
@@ -738,10 +1061,8 @@ impl App {
                 if snapshot.duration > 0.0 {
                     self.playback.duration = snapshot.duration;
                 }
-                if snapshot.position > 0.0 || self.seeking {
-                    if !self.seeking {
-                        self.playback.position = snapshot.position;
-                    }
+                if !self.seeking && snapshot.position > 0.0 {
+                    self.playback.position = snapshot.position;
                 }
                 self.playback.is_playing = snapshot.is_playing;
                 if snapshot.ended && !snapshot.is_playing {
@@ -749,31 +1070,31 @@ impl App {
                     self.playback.position = self.playback.duration;
                 }
                 if let Some(error) = snapshot.error {
-                    self.playback.is_playing = false;
-                    self.status = Some(format!("Playback error: {error}"));
+                    self.toast = Some(format!("Playback error: {error}"));
                 }
                 if self.playback.ended && !self.ended_handled {
                     self.ended_handled = true;
-                    return self.advance(true);
+                    return self.step_queue(1, true);
                 }
                 Task::none()
             }
-            Message::PlayStarted(result) => match result {
-                Ok(duration) => {
-                    self.playback.is_playing = true;
-                    self.playback.ended = false;
-                    self.ended_handled = false;
-                    if duration > 0.0 {
-                        self.playback.duration = duration;
+            Message::PlayStarted(result) => {
+                match result {
+                    Ok(duration) => {
+                        self.playback.is_playing = true;
+                        self.playback.ended = false;
+                        self.ended_handled = false;
+                        if duration > 0.0 {
+                            self.playback.duration = duration;
+                        }
                     }
-                    Task::none()
+                    Err(error) => {
+                        self.playback.is_playing = false;
+                        self.toast = Some(format!("Playback error: {error}"));
+                    }
                 }
-                Err(error) => {
-                    self.playback.is_playing = false;
-                    self.status = Some(format!("Playback error: {error}"));
-                    Task::none()
-                }
-            },
+                Task::none()
+            }
             Message::Seeked(result) => {
                 match result {
                     Ok(position) => {
@@ -782,7 +1103,7 @@ impl App {
                     }
                     Err(error) => {
                         self.seeking = false;
-                        self.status = Some(format!("Seek error: {error}"));
+                        self.toast = Some(format!("Seek error: {error}"));
                     }
                 }
                 Task::none()
@@ -790,48 +1111,666 @@ impl App {
             Message::Bootstrapped(data) => {
                 let data = *data;
                 self.db = Some(data.db);
-                self.tracks = data.tracks;
-                self.playlists = data.playlists;
-                self.booted = true;
-                if let Some(error) = data.error {
-                    self.status = Some(error);
-                } else {
-                    self.status = Some(format!("Library ready: {} tracks", self.tracks.len()));
+                self.settings = data.settings;
+                self.last_seen_version = self.settings.last_seen_version.clone();
+                self.recompute_tokens();
+                self.tracks = data.library.tracks;
+                self.playlists = data.library.playlists;
+                self.volume = data.library.volume;
+                self.shuffle = data.library.shuffle;
+                self.repeat = RepeatMode::from_str(&data.library.repeat_mode);
+                self.queue_playlist_id = data.library.queue_playlist_id;
+                self.current_entry_id = data.library.current_entry_id;
+                self.current = data.library.current_track.filter(|t| is_playable(t));
+                if self.current.is_some() {
+                    self.playback.duration = self
+                        .current
+                        .as_ref()
+                        .map(|t| t.duration as f64)
+                        .unwrap_or(0.0);
                 }
-                self.build_queue();
+                self.queue = if let Some(pid) = &self.queue_playlist_id {
+                    self.playlists
+                        .iter()
+                        .find(|p| &p.id == pid)
+                        .map(|p| self.build_playlist_queue(p))
+                        .unwrap_or_default()
+                } else {
+                    self.build_library_queue()
+                };
+                if self.shuffle {
+                    self.play_order = self.queue.clone();
+                }
+                self.booted = true;
+                self.apply_audio_settings();
+                self.sync_changelog_auto();
+                if self.settings.onboarding_open()
+                    || std::env::var_os("AURORA_SHOW_ONBOARDING").is_some()
+                {
+                    self.onboarding = Some(OnboardingState::default());
+                }
+
+                let mut tasks = Vec::new();
+                tasks.push(self.refresh_audio_devices_internal());
+                // Apply saved output device after enumeration if present.
+                if let Some(device_id) = self.settings.audio_output_device_id.clone() {
+                    let audio = Arc::clone(&self.audio);
+                    tasks.push(Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                audio_set_output_device(&audio, Some(device_id))
+                            })
+                            .await
+                            .unwrap_or_else(|error| Err(error.to_string()))
+                        },
+                        Message::AudioDevicesLoaded,
+                    ));
+                }
+                tasks.push(self.fetch_thumbnails_task());
+                // Fetch changelog if auto-opened.
+                if self.changelog.open {
+                    tasks.push(self.fetch_changelog_task());
+                }
+                Task::batch(tasks)
+            }
+            Message::ThumbnailsLoaded(items) => {
+                for (id, handle) in items {
+                    self.thumbnails.insert(id, handle);
+                }
                 Task::none()
             }
-            Message::Scanned(result) => {
-                self.scanning = false;
-                match result {
-                    Ok(scan) => {
-                        let existing: HashMap<String, Track> = self
+            Message::Toast(message) => {
+                self.toast = Some(message);
+                Task::none()
+            }
+            Message::ClearToast => {
+                self.toast = None;
+                Task::none()
+            }
+            Message::PlayTrack(id) => self.play_track_by_id(&id),
+            Message::PlayPlaylistEntry {
+                playlist_id,
+                entry_id,
+            } => {
+                let Some(playlist) = self.playlists.iter().find(|p| p.id == playlist_id).cloned()
+                else {
+                    return Task::none();
+                };
+                let queue = self.build_playlist_queue(&playlist);
+                if queue.is_empty() {
+                    return Task::none();
+                }
+                let Some(entry) = queue
+                    .iter()
+                    .find(|entry| entry.entry_id == entry_id)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                self.queue = queue;
+                self.queue_playlist_id = Some(playlist_id);
+                self.rebuild_play_order();
+                self.start_queue_entry(entry)
+            }
+            Message::PlayPlaylist(playlist_id) => {
+                let Some(playlist) = self.playlists.iter().find(|p| p.id == playlist_id).cloned()
+                else {
+                    return Task::none();
+                };
+                let queue = self.build_playlist_queue(&playlist);
+                let Some(first) = queue.first().cloned() else {
+                    return Task::none();
+                };
+                self.queue = queue;
+                self.queue_playlist_id = Some(playlist_id);
+                self.rebuild_play_order();
+                self.start_queue_entry(first)
+            }
+            Message::PlayPause => self.toggle_playback(),
+            Message::Next => self.next_track(),
+            Message::Previous => self.previous_track(),
+            Message::SeekChanged(value) => {
+                self.seeking = true;
+                self.pending_seek = Some(value);
+                self.playback.position = value as f64;
+                Task::none()
+            }
+            Message::SeekCommit => {
+                if let Some(value) = self.pending_seek.take() {
+                    return self.seek_absolute(value as f64);
+                }
+                self.seeking = false;
+                Task::none()
+            }
+            Message::VolumeChanged(value) => self.set_volume(value),
+            Message::ToggleShuffle => {
+                self.shuffle = !self.shuffle;
+                self.rebuild_play_order();
+                let save = self.spawn_library_save();
+                save
+            }
+            Message::CycleRepeat => {
+                self.repeat = self.repeat.next();
+                self.spawn_library_save()
+            }
+            Message::LibraryFilterChanged(value) => {
+                self.library_filter = value;
+                self.library_visible_count = 100;
+                Task::none()
+            }
+            Message::LibraryShowMore => {
+                self.library_visible_count += 100;
+                Task::none()
+            }
+            Message::HomeFilterChanged(value) => {
+                self.home_filter = value;
+                Task::none()
+            }
+            Message::ImportRequested(kind) => {
+                self.import_kind = Some(kind);
+                self.import_path_value = if kind == ImportKind::Csv {
+                    self.playlist_import_path.clone()
+                } else {
+                    String::new()
+                };
+                Task::none()
+            }
+            Message::ImportPathChanged(value) => {
+                self.import_path_value = value;
+                Task::none()
+            }
+            Message::ImportCancel => {
+                self.import_kind = None;
+                Task::none()
+            }
+            Message::ImportConfirm => {
+                let Some(kind) = self.import_kind.take() else {
+                    return Task::none();
+                };
+                let raw = self.import_path_value.trim().to_string();
+                if raw.is_empty() {
+                    self.toast = Some("Enter a file or folder path.".to_string());
+                    return Task::none();
+                }
+                if kind == ImportKind::Csv {
+                    self.playlist_import_path = raw;
+                    return self.import_csv_internal();
+                }
+                let paths = self.paths.clone();
+                let existing: Vec<Track> = self.tracks.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            import_audio_path(&paths, &existing, &raw, kind)
+                        })
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string()))
+                    },
+                    |result| match result {
+                        Ok(outcome) => Message::ImportFinished(Ok(ImportOutcome {
+                            added: outcome.tracks.len(),
+                            message: outcome.message,
+                            tracks: outcome.tracks,
+                        })),
+                        Err(error) => Message::ImportFinished(Err(error)),
+                    },
+                )
+            }
+            Message::ImportFinished(result) => match result {
+                Ok(outcome) => {
+                    if !outcome.tracks.is_empty() {
+                        let mut existing: HashMap<String, Track> = self
                             .tracks
                             .iter()
                             .cloned()
-                            .map(|track| (track.id.clone(), track))
+                            .map(|t| (t.id.clone(), t))
                             .collect();
-                        let mut merged = existing;
-                        for track in scan.tracks {
-                            merged.insert(track.id.clone(), track);
+                        for track in outcome.tracks {
+                            existing.insert(track.id.clone(), track);
                         }
-                        let mut tracks: Vec<Track> = merged.into_values().collect();
-                        tracks.sort_by(|a, b| {
-                            a.title
-                                .to_lowercase()
-                                .cmp(&b.title.to_lowercase())
-                                .then_with(|| a.author.cmp(&b.author))
-                        });
-                        self.tracks = tracks;
-                        self.status = Some(scan.message);
-                        self.build_queue();
-                        self.persist_library()
-                    }
-                    Err(error) => {
-                        self.status = Some(format!("Scan failed: {error}"));
+                        self.tracks = existing.into_values().collect();
+                        self.now_ms = now_ms();
+                        self.toast = Some(outcome.message);
+                        let save = self.spawn_library_save();
+                        save
+                    } else {
+                        self.toast = Some(outcome.message);
                         Task::none()
                     }
                 }
+                Err(error) => {
+                    self.toast = Some(error);
+                    Task::none()
+                }
+            },
+            Message::RecoverRequested => {
+                let paths = self.paths.clone();
+                let existing = self.tracks.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || recover_media(&paths, &existing))
+                            .await
+                            .unwrap_or_else(|error| Err(error.to_string()))
+                    },
+                    |result| match result {
+                        Ok(outcome) => Message::RecoverFinished(Ok(ImportOutcome {
+                            added: outcome.tracks.len(),
+                            message: outcome.message,
+                            tracks: outcome.tracks,
+                        })),
+                        Err(error) => Message::RecoverFinished(Err(error)),
+                    },
+                )
+            }
+            Message::RecoverFinished(result) => match result {
+                Ok(outcome) => {
+                    if !outcome.tracks.is_empty() {
+                        let mut existing: HashMap<String, Track> = self
+                            .tracks
+                            .iter()
+                            .cloned()
+                            .map(|t| (t.id.clone(), t))
+                            .collect();
+                        for track in outcome.tracks {
+                            existing.insert(track.id.clone(), track);
+                        }
+                        self.tracks = existing.into_values().collect();
+                        self.now_ms = now_ms();
+                        let save = self.spawn_library_save();
+                        self.toast = Some(outcome.message);
+                        save
+                    } else {
+                        self.toast = Some(outcome.message);
+                        Task::none()
+                    }
+                }
+                Err(error) => {
+                    self.toast = Some(error);
+                    Task::none()
+                }
+            },
+            Message::RemoveTrack(id) => {
+                self.tracks.retain(|track| track.id != id);
+                for playlist in &mut self.playlists {
+                    playlist
+                        .track_ids
+                        .retain(|track_id| track_id != &id);
+                    playlist.normalize_entries();
+                }
+                if self.current.as_ref().map(|t| t.id.as_str()) == Some(id.as_str()) {
+                    let _ = audio_stop(&self.audio);
+                    self.current = None;
+                    self.playback.is_playing = false;
+                }
+                self.now_ms = now_ms();
+                self.spawn_library_save()
+            }
+            Message::PlaylistNewNameChanged(value) => {
+                self.playlist_new_name = value;
+                Task::none()
+            }
+            Message::CreatePlaylist => {
+                let name = self.playlist_new_name.trim().to_string();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                self.create_playlist_internal(&name);
+                self.playlist_new_name.clear();
+                self.now_ms = now_ms();
+                self.spawn_library_save()
+            }
+            Message::SelectPlaylist(id) => {
+                self.selected_playlist = id;
+                self.playlist_visible_count = 100;
+                self.playlist_renaming = None;
+                self.playlist_notice = None;
+                Task::none()
+            }
+            Message::DeletePlaylist(id) => {
+                self.playlists.retain(|p| p.id != id);
+                if self.selected_playlist.as_deref() == Some(id.as_str()) {
+                    self.selected_playlist = None;
+                }
+                if self.queue_playlist_id.as_deref() == Some(id.as_str()) {
+                    self.queue_playlist_id = None;
+                }
+                self.now_ms = now_ms();
+                self.spawn_library_save()
+            }
+            Message::RenameStart(id) => {
+                if let Some(playlist) = self.playlists.iter().find(|p| p.id == id) {
+                    self.playlist_rename_value = playlist.name.clone();
+                    self.playlist_renaming = Some(id);
+                }
+                Task::none()
+            }
+            Message::RenameValueChanged(value) => {
+                self.playlist_rename_value = value;
+                Task::none()
+            }
+            Message::RenameCommit => {
+                if let Some(id) = self.playlist_renaming.take() {
+                    let value = self.playlist_rename_value.trim().to_string();
+                    if !value.is_empty() {
+                        if let Some(playlist) = self.playlists.iter_mut().find(|p| p.id == id) {
+                            playlist.name = value;
+                        }
+                        self.now_ms = now_ms();
+                        return self.spawn_library_save();
+                    }
+                }
+                Task::none()
+            }
+            Message::RenameCancel => {
+                self.playlist_renaming = None;
+                Task::none()
+            }
+            Message::AddMenuToggle(track_id) => {
+                if self.add_menu_track.as_deref() == Some(track_id.as_str()) {
+                    self.add_menu_track = None;
+                } else {
+                    self.add_menu_track = Some(track_id);
+                    self.add_menu_new_name.clear();
+                }
+                Task::none()
+            }
+            Message::AddMenuNewNameChanged(value) => {
+                self.add_menu_new_name = value;
+                Task::none()
+            }
+            Message::AddTrackToPlaylist {
+                playlist_id,
+                track_id,
+            } => {
+                self.add_track_to_playlist_internal(&playlist_id, &track_id);
+                self.add_menu_track = None;
+                self.now_ms = now_ms();
+                self.spawn_library_save()
+            }
+            Message::CreatePlaylistAndAdd(track_id) => {
+                let name = self.add_menu_new_name.trim().to_string();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                let id = self.create_playlist_internal(&name);
+                self.add_track_to_playlist_internal(&id, &track_id);
+                self.add_menu_track = None;
+                self.add_menu_new_name.clear();
+                self.now_ms = now_ms();
+                self.spawn_library_save()
+            }
+            Message::RemovePlaylistEntry {
+                playlist_id,
+                entry_id,
+            } => {
+                if let Some(playlist) = self.playlists.iter_mut().find(|p| p.id == playlist_id) {
+                    playlist.normalize_entries();
+                    if let Some(index) = playlist.entry_ids.iter().position(|e| e == &entry_id) {
+                        playlist.track_ids.remove(index);
+                        playlist.entry_ids.remove(index);
+                    }
+                }
+                self.now_ms = now_ms();
+                self.spawn_library_save()
+            }
+            Message::MovePlaylistEntry {
+                playlist_id,
+                from,
+                to,
+            } => {
+                if let Some(playlist) = self.playlists.iter_mut().find(|p| p.id == playlist_id) {
+                    playlist.normalize_entries();
+                    let len = playlist.track_ids.len();
+                    if from < len && to < len {
+                        let track_id = playlist.track_ids.remove(from);
+                        let entry_id = playlist.entry_ids.remove(from);
+                        playlist.track_ids.insert(to, track_id);
+                        playlist.entry_ids.insert(to, entry_id);
+                    }
+                }
+                self.now_ms = now_ms();
+                self.spawn_library_save()
+            }
+            Message::PlaylistShowMore => {
+                self.playlist_visible_count += 100;
+                Task::none()
+            }
+            Message::CsvPathChanged(value) => {
+                self.playlist_import_path = value;
+                Task::none()
+            }
+            Message::ImportCsv => self.import_csv_internal(),
+            Message::ExportCsv => self.export_csv_internal(),
+            Message::DismissPlaylistNotice => {
+                self.playlist_notice = None;
+                self.playlist_import_status = None;
+                Task::none()
+            }
+            Message::SetUiMode(mode) => {
+                self.settings.set_ui_mode(mode);
+                self.apply_settings_change()
+            }
+            Message::SetGlassEffects(enabled) => {
+                self.settings.glass_effects = enabled;
+                self.apply_settings_change()
+            }
+            Message::SetTheme(theme) => {
+                self.settings.apply_theme(theme);
+                self.apply_settings_change()
+            }
+            Message::SetTitleBarMode(mode) => {
+                self.settings.title_bar_mode = mode;
+                let task = self.apply_settings_change();
+                let decor_task = if let Some(id) = self.window {
+                    if self.settings.title_bar_mode == "native" {
+                        window::toggle_decorations(id)
+                    } else {
+                        window::toggle_decorations(id)
+                    }
+                } else {
+                    Task::none()
+                };
+                Task::batch([task, decor_task])
+            }
+            Message::SetLyricsMode(mode) => {
+                self.settings.lyrics_display_mode = mode;
+                self.apply_settings_change()
+            }
+            Message::SetVisualization(enabled) => {
+                self.settings.visualization_enabled = enabled;
+                self.apply_settings_change()
+            }
+            Message::SetNormalization(enabled) => {
+                self.settings.volume_normalization_enabled = enabled;
+                self.apply_settings_change()
+            }
+            Message::SetEqualizerEnabled(enabled) => {
+                self.settings.equalizer_enabled = enabled;
+                self.settings.plugins.equalizer = enabled;
+                self.apply_settings_change()
+            }
+            Message::SetEqualizerPreset(id) => {
+                self.settings.set_equalizer_preset(&id);
+                self.apply_settings_change()
+            }
+            Message::SetEqualizerGain(band, gain) => {
+                self.settings.set_equalizer_gain(band, gain);
+                self.apply_settings_change()
+            }
+            Message::ResetEqualizer => {
+                self.settings.equalizer_gains = FLAT_EQUALIZER_GAINS.to_vec();
+                self.settings.equalizer_preset = "flat".to_string();
+                self.apply_settings_change()
+            }
+            Message::SetDiscordEnabled(enabled) => {
+                self.settings.discord_enabled = enabled;
+                self.apply_settings_change()
+            }
+            Message::SetDiscordMode(mode) => {
+                self.settings.discord_mode = mode;
+                self.apply_settings_change()
+            }
+            Message::SetDiscordCustomAppId(value) => {
+                self.settings.discord_custom_app_id = value.trim().to_string();
+                if self.settings.discord_mode == "custom" {
+                    self.settings.discord_app_id = if self.settings.discord_custom_app_id.is_empty() {
+                        crate::settings::DEFAULT_DISCORD_APP_ID.to_string()
+                    } else {
+                        self.settings.discord_custom_app_id.clone()
+                    };
+                }
+                self.apply_settings_change()
+            }
+            Message::TogglePlugin(kind) => {
+                match kind {
+                    PluginKind::LyricsOverlay => {
+                        self.settings.plugins.lyrics_overlay = !self.settings.plugins.lyrics_overlay;
+                    }
+                    PluginKind::Equalizer => {
+                        self.settings.plugins.equalizer = !self.settings.plugins.equalizer;
+                        self.settings.equalizer_enabled = self.settings.plugins.equalizer;
+                    }
+                    PluginKind::YtDlp => {
+                        self.settings.plugins.yt_dlp = !self.settings.plugins.yt_dlp;
+                    }
+                }
+                self.apply_settings_change()
+            }
+            Message::RefreshAudioDevices => self.refresh_audio_devices_internal(),
+            Message::AudioDevicesLoaded(result) => {
+                self.audio_output_busy = false;
+                match result {
+                    Ok(state) => {
+                        self.audio_output = Some(state);
+                        self.audio_output_error = None;
+                    }
+                    Err(error) => {
+                        self.audio_output_error = Some(error);
+                    }
+                }
+                Task::none()
+            }
+            Message::SelectAudioDevice(id) => {
+                let selected = if id == "__default__" { None } else { Some(id) };
+                if let Some(state) = &self.audio_output {
+                    if let Some(device) = state
+                        .devices
+                        .iter()
+                        .find(|d| Some(&d.id) == selected.as_ref())
+                    {
+                        self.settings.audio_output_device_id = Some(device.id.clone());
+                        self.settings.audio_output_device_name = Some(device.name.clone());
+                    } else if selected.is_none() {
+                        self.settings.audio_output_device_id = None;
+                        self.settings.audio_output_device_name = None;
+                    }
+                }
+                let save = self.spawn_settings_save();
+                let audio = Arc::clone(&self.audio);
+                let task = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            audio_set_output_device(&audio, selected)
+                        })
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string()))
+                    },
+                    Message::AudioDevicesLoaded,
+                );
+                Task::batch([save, task])
+            }
+            Message::OpenEqualizer => {
+                self.equalizer_open = true;
+                Task::none()
+            }
+            Message::CloseEqualizer => {
+                self.equalizer_open = false;
+                Task::none()
+            }
+            Message::ResetSettings => {
+                self.settings = AppSettings::default();
+                self.settings.last_seen_version = Some(APP_VERSION.to_string());
+                self.recompute_tokens();
+                self.apply_audio_settings();
+                self.spawn_settings_save()
+            }
+            Message::ClearLibrary | Message::ResetLibrary => {
+                self.tracks.clear();
+                self.playlists.clear();
+                self.selected_playlist = None;
+                self.queue.clear();
+                self.play_order.clear();
+                self.queue_playlist_id = None;
+                self.current_entry_id = None;
+                self.current = None;
+                let _ = audio_stop(&self.audio);
+                self.playback = PlaybackSnapshot::default();
+                self.now_ms = now_ms();
+                self.spawn_library_save()
+            }
+            Message::OpenOnboarding => {
+                self.onboarding = Some(OnboardingState::default());
+                Task::none()
+            }
+            Message::CloseOnboarding => {
+                self.onboarding = None;
+                Task::none()
+            }
+            Message::OnboardingNext => {
+                if let Some(state) = &mut self.onboarding {
+                    if state.step < 6 {
+                        state.step += 1;
+                    }
+                }
+                Task::none()
+            }
+            Message::OnboardingBack => {
+                if let Some(state) = &mut self.onboarding {
+                    state.step = state.step.saturating_sub(1);
+                }
+                Task::none()
+            }
+            Message::OnboardingSkip => {
+                self.settings.onboarding_completed = true;
+                self.onboarding = None;
+                self.toast = Some(
+                    "Setup skipped. You can revisit these preferences in Settings.".to_string(),
+                );
+                self.spawn_settings_save()
+            }
+            Message::OnboardingFinish => {
+                self.settings.onboarding_completed = true;
+                self.onboarding = None;
+                self.toast = Some(
+                    "Setup complete. You can revisit these preferences in Settings.".to_string(),
+                );
+                self.apply_settings_change()
+            }
+            Message::OpenChangelog => {
+                let force = self.changelog.open;
+                self.changelog.open = true;
+                self.changelog.loading = true;
+                self.changelog.result = None;
+                self.changelog.pending_version = self.compute_pending_version();
+                self.changelog.force = force;
+                self.fetch_changelog_task()
+            }
+            Message::DismissChangelog => {
+                self.changelog.open = false;
+                self.changelog.unread = false;
+                if let Some(pending) = self.changelog.pending_version.take() {
+                    if compare_versions(&pending, APP_VERSION) < 0 {
+                        self.settings.last_seen_version = Some(APP_VERSION.to_string());
+                        self.last_seen_version = Some(APP_VERSION.to_string());
+                        return self.spawn_settings_save();
+                    }
+                }
+                Task::none()
+            }
+            Message::ChangelogLoaded(result) => {
+                self.changelog.loading = false;
+                self.changelog.result = Some(result);
+                Task::none()
             }
             Message::CoverReady(handle) => {
                 self.cover = handle;
@@ -840,167 +1779,292 @@ impl App {
                 }
                 Task::none()
             }
-            Message::MediaEvents(events) => {
-                let mut tasks = Vec::new();
-                for event in events {
-                    tasks.push(self.apply_media(event));
-                }
-                Task::batch(tasks)
+            Message::Noop => Task::none(),
+        }
+    }
+
+    fn compute_pending_version(&self) -> Option<String> {
+        self.last_seen_version.clone().filter(|seen| {
+            !seen.trim().is_empty() && compare_versions(seen, APP_VERSION) < 0
+        })
+    }
+
+    fn sync_changelog_auto(&mut self) {
+        let Some(seen) = self.last_seen_version.clone() else {
+            // New install silently records current version once onboarding is done;
+            // keep onboarding behavior until then.
+            if !self.settings.onboarding_open() {
+                self.settings.last_seen_version = Some(APP_VERSION.to_string());
+                self.last_seen_version = Some(APP_VERSION.to_string());
+                let _ = self.spawn_settings_save();
             }
-            Message::Error(error) => {
-                if !error.is_empty() {
-                    self.status = Some(error);
-                }
-                Task::none()
-            }
-            Message::ClearError => {
-                self.status = None;
-                Task::none()
+            return;
+        };
+        if compare_versions(&seen, APP_VERSION) < 0 {
+            self.changelog.unread = true;
+            if !self.settings.onboarding_open() && !self.changelog.open {
+                self.changelog.open = true;
+                self.changelog.loading = true;
+                self.changelog.pending_version = Some(seen);
+                self.changelog.result = None;
             }
         }
     }
 
-    fn persist_library(&self) -> Task<Message> {
+    fn fetch_changelog_task(&mut self) -> Task<Message> {
+        let pending = self.changelog.pending_version.clone();
+        let force = self.changelog.force;
+        self.changelog.loading = true;
+        let db = self.db.clone();
+        Task::perform(
+            async move {
+                let cached = if !force {
+                    if let Some(db) = &db {
+                        crate::persistence::read_changelog_cache(db).await
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let result = fetch_changelog(pending, APP_VERSION, cached).await;
+                if let Some(db) = &db {
+                    let entry = serde_json::json!({ "result": result.clone(), "fetchedAt": now_ms() });
+                    crate::persistence::write_changelog_cache(db, &entry).await;
+                }
+                result
+            },
+            Message::ChangelogLoaded,
+        )
+    }
+
+    fn refresh_audio_devices_internal(&mut self) -> Task<Message> {
+        self.audio_output_busy = true;
+        let audio = Arc::clone(&self.audio);
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || audio_list_output_devices(&audio))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            Message::AudioDevicesLoaded,
+        )
+    }
+
+    fn fetch_thumbnails_task(&mut self) -> Task<Message> {
+        let recent: Vec<(String, String)> = self
+            .tracks
+            .iter()
+            .rev()
+            .filter(|t| !t.thumbnail.trim().is_empty() && t.thumbnail.starts_with("http"))
+            .take(12)
+            .chain(
+                self.tracks
+                    .iter()
+                    .filter(|t| !t.thumbnail.trim().is_empty() && t.thumbnail.starts_with("http"))
+                    .take(8),
+            )
+            .filter(|t| !self.thumbnails_requested.contains(&t.id))
+            .map(|t| (t.id.clone(), t.thumbnail.clone()))
+            .collect();
+        if recent.is_empty() {
+            return Task::none();
+        }
+        for (id, _) in &recent {
+            self.thumbnails_requested.insert(id.clone());
+        }
+        Task::perform(
+            async move {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(8))
+                    .build()
+                    .ok()?;
+                let mut results = Vec::new();
+                for (id, url) in recent {
+                    let bytes = match client.get(&url).send().await {
+                        Ok(resp) => match resp.error_for_status() {
+                            Ok(resp) => resp.bytes().await.unwrap_or_default(),
+                            Err(_) => continue,
+                        },
+                        Err(_) => continue,
+                    };
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    if let Ok(img) = image::load_from_memory(&bytes) {
+                        let img = img.thumbnail(128, 128).to_rgba8();
+                        let (w, h) = img.dimensions();
+                        results.push((id, ImageHandle::from_rgba(w, h, img.into_raw())));
+                    }
+                }
+                Some(results)
+            },
+            |results| Message::ThumbnailsLoaded(results.unwrap_or_default()),
+        )
+    }
+
+    fn import_csv_internal(&mut self) -> Task<Message> {
+        let raw_path = self.playlist_import_path.trim().to_string();
+        if raw_path.is_empty() {
+            self.playlist_notice = Some("Choose a CSV file exported from Exportify.".to_string());
+            return Task::none();
+        }
+        let path = PathBuf::from(&raw_path);
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) => {
+                self.playlist_notice = Some(format!("Could not read CSV file: {error}"));
+                return Task::none();
+            }
+        };
+        let name = playlist_name_from_file(
+            path.file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or("Imported Playlist.csv"),
+        );
+        let parsed = match parse_exportify_csv(&content) {
+            Ok(rows) => rows,
+            Err(error) => {
+                self.playlist_notice = Some(error);
+                return Task::none();
+            }
+        };
+        let playlist_id = self.create_playlist_internal(&name);
+        let mut added = 0usize;
+        let mut reused = 0usize;
+        let mut failed = 0usize;
+        for row in &parsed.rows {
+            if let Some(track) = find_reusable_track(&self.tracks, &row.title, &row.artist, row.duration) {
+                let track_id = track.id.clone();
+                self.add_track_to_playlist_internal(&playlist_id, &track_id);
+                added += 1;
+                reused += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        self.selected_playlist = Some(playlist_id);
+        self.playlist_import_status = Some(format!(
+            "{} — {added}/{} matched and appended in CSV order ({} reused from library), {} unmatched (YouTube downloader not yet ported in native build).",
+            name,
+            parsed.rows.len(),
+            reused,
+            failed
+        ));
+        self.playlist_notice = self.playlist_import_status.clone();
+        self.now_ms = now_ms();
+        self.spawn_library_save()
+    }
+
+    fn export_csv_internal(&mut self) -> Task<Message> {
         let Some(db) = self.db.clone() else {
             return Task::none();
         };
-        let tracks = self.tracks.clone();
         let playlists = self.playlists.clone();
-        let updated = now_ms();
+        let tracks = self.tracks.clone();
+        let paths = self.paths.clone();
         Task::perform(
             async move {
-                db.save_library(LOCAL_USER, &tracks, &playlists, updated)
-                    .await
-                    .map_err(|error| error.to_string())
+                let _ = db;
+                let target = paths.data_dir.join("playlists-export.csv");
+                let mut writer = csv::Writer::from_writer(Vec::new());
+                writer
+                    .write_record([
+                        "Playlist Name",
+                        "Track ID",
+                        "Track Name",
+                        "Artist Name(s)",
+                        "Album Name",
+                        "Duration (ms)",
+                    ])
+                    .ok();
+                for playlist in &playlists {
+                    for track_id in &playlist.track_ids {
+                        let track = tracks.iter().find(|t| &t.id == track_id);
+                        let duration_ms = track
+                            .map(|t| (t.duration * 1000).to_string())
+                            .unwrap_or_default();
+                        writer
+                            .write_record([
+                                playlist.name.as_str(),
+                                track_id.as_str(),
+                                track.map(|t| t.title.as_str()).unwrap_or(""),
+                                track.map(|t| t.author.as_str()).unwrap_or(""),
+                                track.and_then(|t| t.album.as_deref()).unwrap_or(""),
+                                duration_ms.as_str(),
+                            ])
+                            .ok();
+                    }
+                }
+                let bytes = writer.into_inner().unwrap_or_default();
+                std::fs::write(&target, bytes)
+                    .map(|_| format!("Exported playlists to {}", target.display()))
+                    .map_err(|error| format!("CSV export failed: {error}"))
             },
             |result| match result {
-                Ok(()) => Message::Error(String::new()),
-                Err(error) => Message::Error(error),
+                Ok(message) => Message::Toast(message),
+                Err(error) => Message::Toast(error),
             },
         )
     }
 }
 
-pub fn scan_roots(paths: &AppPaths, scan_dir: &str) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    let custom = scan_dir.trim();
-    if !custom.is_empty() {
-        roots.push(PathBuf::from(custom));
-    } else if let Some(music) = dirs::audio_dir() {
-        roots.push(music);
-    }
-    roots.push(paths.downloads_dir.clone());
-    roots.push(paths.uploads_dir.clone());
-    let mut seen = HashSet::new();
-    roots
-        .into_iter()
-        .filter(|path| path.is_dir() && seen.insert(path.clone()))
-        .collect()
+#[derive(Debug, Clone)]
+pub struct AudioImportOutcome {
+    pub tracks: Vec<Track>,
+    pub message: String,
 }
 
-pub fn scan_folder(roots: &[PathBuf]) -> ScanResult {
-    let mut tracks: Vec<Track> = Vec::new();
-    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
-    for root in roots {
-        for entry in walkdir::WalkDir::new(root)
-            .max_depth(5)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            if !mime::is_audio_file(path) {
-                continue;
-            }
-            let Ok(canonical) = path.canonicalize() else {
-                continue;
-            };
-            if !seen_paths.insert(canonical.clone()) {
-                continue;
-            }
-            if let Some(track) = track_from_path(&canonical) {
-                tracks.push(track);
-            }
+
+
+async fn bootstrap(paths: AppPaths) -> BootData {
+    let db = match Db::connect(&paths.db_file).await {
+        Ok(db) => db,
+        Err(error) => {
+            eprintln!("AuroraMP: database unavailable: {error}");
+            std::process::exit(1);
+        }
+    };
+    migrate_legacy_sources(&db, &paths).await;
+    let settings = load_settings(&db).await;
+    let library = load_library(&db).await;
+    BootData { db, settings, library }
+}
+
+pub fn is_playable(track: &Track) -> bool {
+    if track.source == "imported" {
+        return false;
+    }
+    let has_file = track
+        .file_path
+        .as_deref()
+        .map(|p| !p.trim().is_empty())
+        .unwrap_or(false);
+    has_file || (!track.url.is_empty() && track.url.starts_with("http"))
+}
+
+fn resolve_track_path(paths: &AppPaths, track: &Track) -> Option<PathBuf> {
+    if let Some(path) = track.file_path.as_deref() {
+        let candidate = PathBuf::from(path);
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
-    tracks.sort_by(|a, b| {
-        a.title
-            .to_lowercase()
-            .cmp(&b.title.to_lowercase())
-            .then_with(|| a.author.cmp(&b.author))
-    });
-    let message = format!(
-        "Scanned {} folder(s): {} tracks found",
-        roots.len(),
-        tracks.len()
-    );
-    ScanResult { tracks, message }
-}
-
-fn track_from_path(path: &Path) -> Option<Track> {
-    use lofty::file::{AudioFile, TaggedFileExt};
-    use lofty::tag::Accessor;
-
-    let metadata = std::fs::metadata(path).ok();
-    let file_stem = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("Unknown")
-        .to_string();
-    let mut title = file_stem.clone();
-    let mut author = "Unknown Artist".to_string();
-    let mut album = None;
-    let mut duration = 0u64;
-
-    if let Ok(tagged) = lofty::probe::read_from_path(path) {
-        duration = tagged.properties().duration().as_secs();
-        if let Some(tag) = tagged.tags().first() {
-            if let Some(value) = tag.title().filter(|v| !v.trim().is_empty()) {
-                title = value.to_string();
-            }
-            if let Some(value) = tag.artist().filter(|v| !v.trim().is_empty()) {
-                author = value.to_string();
-            }
-            album = tag
-                .album()
-                .filter(|v| !v.trim().is_empty())
-                .map(|v| v.to_string());
+    if let Some(path) = crate::backend::media::storage::resolve_track_path(paths, track) {
+        return Some(path);
+    }
+    if track.url.starts_with('/') {
+        let candidate = PathBuf::from(&track.url);
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
-
-    let id = stable_track_id(path);
-    let file_path = path.to_string_lossy().to_string();
-    Some(Track {
-        id,
-        title,
-        author,
-        album,
-        duration,
-        thumbnail: String::new(),
-        url: file_path.clone(),
-        file_path: Some(file_path),
-        source: "local".to_string(),
-        cloud_url: None,
-        external_uri: None,
-        file_size: metadata.map(|m| m.len()),
-        uploaded_at: Some(now_ms()),
-    })
-}
-
-fn stable_track_id(path: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(path.to_string_lossy().as_bytes());
-    let digest = hasher.finalize();
-    format!("local-{}", hex::encode(&digest[..10]))
+    None
 }
 
 fn extract_cover(source: &Path, cache_dir: &Path, track_id: &str) -> Option<PathBuf> {
-    let tagged = lofty::probe::read_from_path(source).ok()?;
     use lofty::file::TaggedFileExt;
+    let tagged = lofty::probe::read_from_path(source).ok()?;
     let picture = tagged.tags().first()?.pictures().first()?;
     let data = picture.data();
     if data.is_empty() {
@@ -1019,114 +2083,374 @@ fn extract_cover(source: &Path, cache_dir: &Path, track_id: &str) -> Option<Path
     Some(target)
 }
 
-async fn bootstrap(paths: AppPaths) -> BootData {
-    let db = match Db::connect(&paths.db_file).await {
-        Ok(db) => db,
-        Err(error) => {
-            let empty = Db::connect(&paths.data_dir.join("native-fallback.db"))
-                .await
-                .ok();
-            let tracks = Vec::new();
-            return BootData {
-                db: match empty {
-                    Some(fallback) => fallback,
-                    None => {
-                        eprintln!("AuroraMP: database unavailable: {error}");
-                        std::process::exit(1);
-                    }
-                },
-                tracks,
-                playlists: Vec::new(),
-                error: Some(format!("Database error: {error}")),
-            };
+fn generate_id() -> String {
+    use rand::distributions::{Alphanumeric, DistString};
+    Alphanumeric.sample_string(&mut rand::thread_rng(), 16).to_lowercase()
+}
+
+#[allow(dead_code)]
+fn stable_track_id(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(path.to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    format!("local-{}", hex::encode(&digest[..10]))
+}
+
+fn track_from_path(path: &Path) -> Option<Track> {
+    use lofty::file::{AudioFile, TaggedFileExt};
+    use lofty::tag::Accessor;
+    let metadata = std::fs::metadata(path).ok();
+    let base_name = path
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or("Unknown")
+        .to_string();
+    let mut title = base_name;
+    let mut author = "Local audio".to_string();
+    let mut album = None;
+    let mut duration = 0u64;
+    if let Ok(tagged) = lofty::probe::read_from_path(path) {
+        duration = tagged.properties().duration().as_secs();
+        if let Some(tag) = tagged.tags().first() {
+            if let Some(value) = tag.title().filter(|v| !v.trim().is_empty()) {
+                title = value.to_string();
+            }
+            if let Some(value) = tag.artist().filter(|v| !v.trim().is_empty()) {
+                author = value.to_string();
+            }
+            album = tag.album().filter(|v| !v.trim().is_empty()).map(|v| v.to_string());
         }
-    };
+    }
+    let absolute = path.canonicalize().ok()?;
+    let file_path = absolute.to_string_lossy().to_string();
+    Some(Track {
+        id: format!("upload-{}-{}", generate_id(), metadata.as_ref().map(|m| m.len()).unwrap_or(0)),
+        title,
+        author,
+        album,
+        duration,
+        thumbnail: String::new(),
+        url: file_path.clone(),
+        file_path: Some(file_path),
+        source: "local".to_string(),
+        cloud_url: None,
+        external_uri: None,
+        file_size: metadata.map(|m| m.len()),
+        uploaded_at: Some(now_ms()),
+    })
+}
 
-    // The native library uses a reserved local user row so the existing
-    // SQLite schema (with its libraries -> users foreign key) stays untouched.
-    let now = now_ms();
-    if let Err(error) = sqlx::query(
-        "INSERT OR IGNORE INTO users (id, email, username, password_hash, created_at, updated_at, preferences) VALUES (?, ?, ?, ?, ?, ?, '{}')",
-    )
-    .bind(LOCAL_USER)
-    .bind("native-local@aurora.local")
-    .bind("native-local")
-    .bind("!")
-    .bind(now)
-    .bind(now)
-    .execute(&db.pool)
-    .await
+fn collect_audio_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(6)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
     {
-        eprintln!("AuroraMP: could not ensure native local user: {error}");
+        if entry.file_type().is_file() && mime::is_audio_file(entry.path()) {
+            if let Ok(path) = entry.path().canonicalize() {
+                files.push(path);
+            }
+        }
     }
+    files.sort();
+    files
+}
 
-    let existing: LibraryPayload = db
-        .get_library(LOCAL_USER)
-        .await
-        .unwrap_or_else(|_| LibraryPayload {
-            tracks: Vec::new(),
-            playlists: Vec::new(),
-            updated_at: 0,
-        });
-
-    let scan_dir = NativePrefs::load(&paths).scan_dir;
-    let roots = scan_roots(&paths, &scan_dir);
-    let scanned = tokio::task::spawn_blocking(move || scan_folder(&roots))
-        .await
-        .map(|result| result.tracks)
-        .unwrap_or_default();
-
-    let mut merged: HashMap<String, Track> = existing
-        .tracks
-        .iter()
-        .cloned()
-        .map(|track| (track.id.clone(), track))
-        .collect();
-    for track in scanned {
-        merged.insert(track.id.clone(), track);
+fn import_audio_path(
+    paths: &AppPaths,
+    existing: &[Track],
+    raw: &str,
+    kind: ImportKind,
+) -> Result<AudioImportOutcome, String> {
+    let source = PathBuf::from(raw);
+    let files: Vec<PathBuf> = match kind {
+        ImportKind::Folder => {
+            if !source.is_dir() {
+                return Err(format!("Folder not found: {}", source.display()));
+            }
+            collect_audio_files(&source)
+        }
+        ImportKind::Files => {
+            if source.is_dir() {
+                collect_audio_files(&source)
+            } else if source.is_file() && mime::is_audio_file(&source) {
+                vec![source.canonicalize().unwrap_or(source)]
+            } else {
+                return Err(format!("Audio file not found: {}", source.display()));
+            }
+        }
+        ImportKind::Csv => return Err("CSV import is handled separately.".to_string()),
+    };
+    let mut tracks = Vec::new();
+    let mut seen: HashSet<String> = existing.iter().map(|t| t.url.clone()).collect();
+    for file in files {
+        let url = file.to_string_lossy().to_string();
+        if !seen.insert(url) {
+            continue;
+        }
+        let target_dir = if file.starts_with(paths.media_dir.canonicalize().unwrap_or(paths.media_dir.clone())) {
+            paths.uploads_dir.clone()
+        } else {
+            paths.uploads_dir.clone()
+        };
+        let _ = target_dir;
+        if let Some(mut track) = track_from_path(&file) {
+            track.url = file.to_string_lossy().to_string();
+            tracks.push(track);
+        }
     }
-    let mut tracks: Vec<Track> = merged.into_values().collect();
-    tracks.sort_by(|a, b| {
-        a.title
-            .to_lowercase()
-            .cmp(&b.title.to_lowercase())
-            .then_with(|| a.author.cmp(&b.author))
-    });
-
-    let playlists = existing.playlists;
-    let error = if tracks.is_empty() {
-        Some("No audio files found. Set a folder and press Scan.".to_string())
+    let message = if tracks.is_empty() {
+        "No new audio files were imported.".to_string()
     } else {
-        None
+        format!("Imported {} audio file(s).", tracks.len())
     };
+    Ok(AudioImportOutcome { tracks, message })
+}
 
-    if let Err(save_error) = db
-        .save_library(LOCAL_USER, &tracks, &playlists, now_ms())
-        .await
-    {
-        eprintln!("AuroraMP: could not persist library: {save_error}");
+fn recover_media(paths: &AppPaths, existing: &[Track]) -> Result<AudioImportOutcome, String> {
+    let mut seen: HashSet<String> = existing.iter().map(|t| t.url.clone()).collect();
+    let mut tracks = Vec::new();
+    for bucket in [&paths.downloads_dir, &paths.uploads_dir] {
+        if !bucket.is_dir() {
+            continue;
+        }
+        for file in collect_audio_files(bucket) {
+            let Some(file_name) = file.file_name().and_then(|v| v.to_str()) else {
+                continue;
+            };
+            let bucket_name = if file.starts_with(&paths.downloads_dir) {
+                "downloads"
+            } else {
+                "uploads"
+            };
+            let url = crate::backend::media::mime::legacy_track_url(bucket_name, file_name);
+            let absolute = file.to_string_lossy().to_string();
+            if !seen.insert(url.clone()) && !seen.insert(absolute.clone()) {
+                continue;
+            }
+            let base = file
+                .file_stem()
+                .and_then(|v| v.to_str())
+                .unwrap_or(file_name)
+                .to_string();
+            let duration = crate::backend::media::metadata::read_duration_seconds(&file);
+            let file_size = std::fs::metadata(&file).ok().map(|m| m.len());
+            let is_upload = bucket_name == "uploads";
+            let looks_like_yt_id = base.len() == 11
+                && base
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            let track = Track {
+                id: if looks_like_yt_id && !is_upload {
+                    base.clone()
+                } else {
+                    format!(
+                        "{}-{}-{}",
+                        if is_upload { "cloud" } else { "local" },
+                        now_ms(),
+                        generate_id()
+                    )
+                },
+                title: base,
+                author: if is_upload {
+                    "Uploaded audio".to_string()
+                } else {
+                    "YouTube".to_string()
+                },
+                album: None,
+                duration,
+                thumbnail: String::new(),
+                url,
+                file_path: Some(absolute),
+                source: if is_upload { "cloud" } else { "youtube" }.to_string(),
+                cloud_url: None,
+                external_uri: None,
+                file_size,
+                uploaded_at: Some(now_ms()),
+            };
+            tracks.push(track);
+        }
     }
+    let added = tracks.len();
+    let message = if added > 0 {
+        format!("Recovered {added} file(s). Library now has {} track(s).", existing.len() + added)
+    } else {
+        "No new audio files found. Everything is already indexed.".to_string()
+    };
+    Ok(AudioImportOutcome { tracks, message })
+}
 
-    BootData {
-        db,
-        tracks,
-        playlists,
-        error,
+// Extend ImportOutcome declared above with tracks field via private wrapper.
+fn playlist_name_from_file(file_name: &str) -> String {
+    let name = file_name
+        .trim_end_matches(".csv")
+        .trim_end_matches(".CSV")
+        .replace(['_', '-'], " ");
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        "Imported Playlist".to_string()
+    } else {
+        name
     }
+}
+
+struct ParsedCsv {
+    rows: Vec<CsvPlaylistRow>,
+}
+
+fn normalize_match_text(value: &str) -> String {
+    value
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn artist_compatible(left: &str, right: &str) -> bool {
+    let a = normalize_match_text(left);
+    let b = normalize_match_text(right);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b || a.contains(&b) || b.contains(&a) {
+        return true;
+    }
+    let left_tokens: HashSet<&str> = a.split(' ').collect();
+    let right_tokens: HashSet<&str> = b.split(' ').collect();
+    let shared = left_tokens.intersection(&right_tokens).count();
+    let smaller = left_tokens.len().min(right_tokens.len());
+    smaller > 0 && shared as f32 / smaller as f32 >= 0.6
+}
+
+fn find_reusable_track<'a>(
+    tracks: &'a [Track],
+    title: &str,
+    artist: &str,
+    duration: u64,
+) -> Option<&'a Track> {
+    let title_n = normalize_match_text(title);
+    if title_n.is_empty() {
+        return None;
+    }
+    tracks.iter().find(|track| {
+        if !is_playable(track) {
+            return false;
+        }
+        if normalize_match_text(&track.title) != title_n {
+            return false;
+        }
+        if !artist_compatible(&track.author, artist) {
+            return false;
+        }
+        if duration > 0 && track.duration > 0 && (duration as i64 - track.duration as i64).abs() > 5 {
+            return false;
+        }
+        true
+    })
+}
+
+fn parse_exportify_csv(content: &str) -> Result<ParsedCsv, String> {
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .trim(csv::Trim::All)
+        .from_reader(content.as_bytes());
+    let headers = reader
+        .headers()
+        .map_err(|error| format!("Could not parse the CSV file: {error}"))?
+        .clone();
+    let mut map: HashMap<String, usize> = HashMap::new();
+    for (index, header) in headers.iter().enumerate() {
+        let key: String = header
+            .trim_start_matches('\u{feff}')
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        map.entry(key).or_insert(index);
+    }
+    if !map.contains_key("trackname") && !map.contains_key("title") && !map.contains_key("name") {
+        return Err("This does not look like an Exportify CSV. Expected a \"Track Name\" column.".to_string());
+    }
+    let first = |record: &csv::StringRecord, keys: &[&str]| -> String {
+        for key in keys {
+            if let Some(index) = map.get(*key) {
+                if let Some(value) = record.get(*index) {
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        return trimmed.to_string();
+                    }
+                }
+            }
+        }
+        String::new()
+    };
+    let mut rows = Vec::new();
+    for (index, record) in reader.records().enumerate() {
+        let Ok(record) = record else { continue };
+        if rows.len() >= 5000 {
+            return Err("A playlist can contain at most 5000 tracks.".to_string());
+        }
+        let title = first(&record, &["trackname", "title", "name"]);
+        if title.is_empty() {
+            continue;
+        }
+        let raw_artists = first(&record, &["artistnames", "artists", "artistname", "artist"]);
+        let artists: Vec<String> = raw_artists
+            .split(';')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let artist = if raw_artists.is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            raw_artists.replace(';', ", ")
+        };
+        let album = first(&record, &["albumname", "album"]);
+        let duration = ["trackdurationms", "durationms"]
+            .iter()
+            .find_map(|key| {
+                map.get(*key)
+                    .and_then(|i| record.get(*i))
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+            })
+            .map(|ms| (ms / 1000.0).round().max(1.0) as u64)
+            .unwrap_or(0);
+        rows.push(CsvPlaylistRow {
+            index,
+            title,
+            artists,
+            artist,
+            album: if album.is_empty() { None } else { Some(album) },
+            duration,
+            track_uri: None,
+            isrc: None,
+        });
+    }
+    Ok(ParsedCsv { rows })
 }
 
 pub fn format_time(seconds: f64) -> String {
-    if !seconds.is_finite() || seconds < 0.0 {
+    if !seconds.is_finite() || seconds <= 0.0 {
         return "0:00".to_string();
     }
     let total = seconds.floor() as u64;
-    let minutes = total / 60;
-    let secs = total % 60;
-    format!("{minutes}:{secs:02}")
+    format!("{}:{:02}", total / 60, total % 60)
 }
 
-pub fn app_size() -> Size {
-    Size::new(1280.0, 860.0)
+pub fn format_duration(duration: u64) -> String {
+    if duration == 0 {
+        "--:--".to_string()
+    } else {
+        format_time(duration as f64)
+    }
 }
 
 pub fn tick_duration() -> Duration {
@@ -1138,69 +2462,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_track_times() {
-        assert_eq!(format_time(0.0), "0:00");
-        assert_eq!(format_time(65.9), "1:05");
-        assert_eq!(format_time(-4.0), "0:00");
-        assert_eq!(format_time(f64::NAN), "0:00");
+    fn parses_exportify_rows_and_times() {
+        let csv = "Track Name,Artist Name(s),Album Name,Duration (ms)\n\"Song, One\",\"Artist A;Artist B\",Album X,123456\n";
+        let parsed = parse_exportify_csv(csv).unwrap();
+        assert_eq!(parsed.rows.len(), 1);
+        assert_eq!(parsed.rows[0].title, "Song, One");
+        assert_eq!(parsed.rows[0].artist, "Artist A, Artist B");
+        assert_eq!(parsed.rows[0].duration, 123);
+        assert_eq!(playlist_name_from_file("My_Playlist-name.csv"), "My Playlist name");
+        assert_eq!(format_duration(0), "--:--");
+        assert_eq!(format_duration(65), "1:05");
     }
 
     #[test]
-    fn tracks_from_synthetic_wav_get_stable_ids_and_duration() {
-        use std::io::Write;
-        let root = std::env::temp_dir().join(format!(
-            "aurora-native-scan-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("Tone.wav");
-        let sample_rate = 44_100u32;
-        let channels = 2u16;
-        let bits = 16u16;
-        let data_size = sample_rate * u32::from(channels) * u32::from(bits / 8);
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(b"RIFF").unwrap();
-        file.write_all(&(36 + data_size).to_le_bytes()).unwrap();
-        file.write_all(b"WAVEfmt ").unwrap();
-        file.write_all(&16u32.to_le_bytes()).unwrap();
-        file.write_all(&1u16.to_le_bytes()).unwrap();
-        file.write_all(&channels.to_le_bytes()).unwrap();
-        file.write_all(&sample_rate.to_le_bytes()).unwrap();
-        file.write_all(&(sample_rate * 4).to_le_bytes()).unwrap();
-        file.write_all(&4u16.to_le_bytes()).unwrap();
-        file.write_all(&bits.to_le_bytes()).unwrap();
-        file.write_all(b"data").unwrap();
-        file.write_all(&data_size.to_le_bytes()).unwrap();
-        file.write_all(&vec![0u8; data_size as usize]).unwrap();
-
-        let result = scan_folder(&[root.clone()]);
-        assert_eq!(result.tracks.len(), 1);
-        assert_eq!(result.tracks[0].title, "Tone");
-        assert_eq!(result.tracks[0].duration, 1);
-        assert!(result.tracks[0].id.starts_with("local-"));
-        let again = scan_folder(&[root.clone()]);
-        assert_eq!(result.tracks[0].id, again.tracks[0].id);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn preferences_round_trip_through_disk() {
-        let root = std::env::temp_dir().join(format!(
-            "aurora-native-prefs-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let paths = AppPaths::from_root(root.clone()).unwrap();
-        let mut prefs = NativePrefs::default();
-        prefs.theme = ThemeId::Violet;
-        prefs.ui_mode = UiMode::Terminal;
-        prefs.repeat = RepeatMode::All;
-        prefs.volume = 0.42;
-        prefs.save(&paths);
-        let loaded = NativePrefs::load(&paths);
-        assert_eq!(loaded.theme, ThemeId::Violet);
-        assert_eq!(loaded.ui_mode, UiMode::Terminal);
-        assert_eq!(loaded.repeat, RepeatMode::All);
-        assert!((loaded.volume - 0.42).abs() < 0.001);
-        std::fs::remove_dir_all(root).unwrap();
+    fn csv_matching_reuses_library_tracks_and_keeps_duplicates_as_entries() {
+        let track = Track {
+            id: "t1".to_string(),
+            title: "Song One".to_string(),
+            author: "Artist A".to_string(),
+            album: None,
+            duration: 120,
+            thumbnail: String::new(),
+            url: "/tmp/song.mp3".to_string(),
+            file_path: Some("/tmp/song.mp3".to_string()),
+            source: "local".to_string(),
+            cloud_url: None,
+            external_uri: None,
+            file_size: None,
+            uploaded_at: None,
+        };
+        assert!(find_reusable_track(&[track.clone()], "Song One", "Artist A", 121).is_some());
+        assert!(find_reusable_track(&[track], "Song One", "Artist B", 121).is_none());
+        let mut playlist = Playlist {
+            id: "p1".to_string(),
+            name: "Test".to_string(),
+            track_ids: vec!["t1".to_string(), "t1".to_string()],
+            entry_ids: vec!["e1".to_string(), "e2".to_string()],
+            created_at: 0,
+        };
+        playlist.normalize_entries();
+        assert_eq!(playlist.entry_ids, vec!["e1".to_string(), "e2".to_string()]);
+        assert_eq!(RepeatMode::from_str("all").next(), RepeatMode::One);
+        assert_eq!(RepeatMode::from_str("one").next(), RepeatMode::Off);
     }
 }
