@@ -31,7 +31,7 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     if has_file { rows.push(item("Open File Location".into(), Message::ContextOpenLocation, false)); }
     rows.push(item("Copy Title – Artist".into(), Message::ContextCopyTitleArtist, false));
     let panel = container(column(rows).spacing(2).width(Fill)).width(Length::Fixed(236.0)).padding(if glass { 8.0 } else { 4.0 })
-        .style(move |_| { let mut s = panel_style(t, mode, false); if glass { s.background = Some(Background::Color(c(g.surface_solid))); s.border = Border { color: c(g.border_strong), width: 1.0, radius: 12.0.into() }; } else { s.border = Border { color: c(t.border_bright), width: 1.0, radius: 0.0.into() }; } s });
+        .style(move |_| { let mut s = panel_style(t, mode, false); if glass { s.background = Some(Background::Color(c(g.modal))); s.border = Border { color: c(g.border_strong), width: 1.0, radius: 12.0.into() }; } else { s.border = Border { color: c(t.border_bright), width: 1.0, radius: 0.0.into() }; } s });
     let backdrop = button(space()).width(Fill).height(Fill).on_press(Message::CloseContextMenu).style(|_, _| button::Style { background: None, text_color: Color::TRANSPARENT, border: Border::default(), shadow: Shadow::default(), snap: true });
     let layer = container(container(panel).width(Fill).height(Fill).padding(iced::Padding { top: menu.y, right: 0.0, bottom: 0.0, left: menu.x })).width(Fill).height(Fill);
     Some(stack(vec![backdrop.into(), layer.into()]).into())

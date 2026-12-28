@@ -136,7 +136,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         if glass {
             container::Style {
                 text_color: Some(c(g.text)),
-                background: Some(Background::Color(c(g.surface_solid))),
+                background: Some(Background::Color(c(g.modal))),
                 border: Border {
                     color: c(g.border),
                     width: 1.0,

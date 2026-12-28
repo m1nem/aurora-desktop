@@ -309,7 +309,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             if glass {
                 container::Style {
                     text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(g.surface_solid))),
+                    background: Some(Background::Color(c(g.modal))),
                     border: Border { color: c(g.modal_border), width: 1.0, radius: 20.0.into() },
                     shadow: Shadow { color: Color::from_rgba8(0, 0, 0, 0.4), offset: Vector::new(0.0, 18.0), blur_radius: 44.0 },
                     snap: true,

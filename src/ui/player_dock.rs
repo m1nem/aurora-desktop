@@ -267,12 +267,38 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
         .into()
     };
 
-    let lyrics_btn = if app.settings.plugins.lyrics_overlay {
-        pill("Lyrics", icons::MIC, Message::OpenLyrics, has_track)
-    } else {
-        Element::from(space().width(0))
+    let icon_pill = |icon_bytes: &'static [u8], msg: Message, enabled: bool| -> Element<'static, Message> {
+        button(icon(icon_bytes, 14.0, c(if enabled { g.text } else { g.text_muted })))
+            .width(32)
+            .height(32)
+            .padding(9)
+            .on_press_maybe(if enabled { Some(msg) } else { None })
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(c(if hovered && enabled { g.row_hover } else { g.row }))),
+                    text_color: c(if enabled { g.text } else { g.text_muted }),
+                    border: Border {
+                        color: c(if hovered && enabled { g.border_strong } else { g.border }),
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c(g.highlight),
+                        offset: Vector::new(0.0, 1.0),
+                        blur_radius: 0.0,
+                    },
+                    snap: true,
+                }
+            })
+            .into()
     };
-    let full_btn = pill("Full", icons::MAXIMIZE_2, Message::OpenFullMode, has_track);
+    let lyrics_btn: Element<'_, Message> = if app.settings.plugins.lyrics_overlay {
+        icon_pill(icons::MIC, Message::OpenLyrics, has_track)
+    } else {
+        space().width(0).into()
+    };
+    let full_btn: Element<'_, Message> = icon_pill(icons::MAXIMIZE_2, Message::OpenFullMode, has_track);
 
     let mute_icon = if app.volume > 0.0 {
         icons::VOLUME_2
@@ -299,14 +325,14 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
             slider(0.0..=1.0, app.volume, Message::VolumeChanged)
                 .step(0.01_f32)
                 .style(slider_style(t, UiMode::Glass))
-                .width(if app.window_size.width < 1160.0 { 46.0 } else { 86.0 }),
+                .width(if app.window_size.width < 1160.0 { 52.0 } else { 116.0 }),
             container(
                 iced::widget::text(format!("{}%", (app.volume * 100.0).round() as u32))
                     .size(10.0)
                     .font(regular())
                     .color(c(g.text_muted)),
             )
-            .width(if app.window_size.width < 1160.0 { 24.0 } else { 28.0 })
+            .width(if app.window_size.width < 1160.0 { 24.0 } else { 32.0 })
             .align_x(Alignment::End),
         ]
         .spacing(5)

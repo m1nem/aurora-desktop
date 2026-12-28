@@ -85,7 +85,12 @@ fn quota_card<'a>(
 
     button(content)
         .width(Fill)
-        .padding(t.s(1.0))
+        .padding(iced::Padding {
+            top: t.s(0.75),
+            right: t.s(0.85),
+            bottom: t.s(0.75),
+            left: t.s(0.85),
+        })
         .on_press(Message::Route(route))
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -163,7 +168,13 @@ fn glass_recent_row<'a>(app: &'a App, track_id: &str, index: usize) -> Element<'
         .width(28)
         .height(32)
         .center_x(Length::Fixed(28.0))
-        .center_y(Length::Fixed(32.0));
+        .center_y(Length::Fixed(32.0))
+        .style(|_| container::Style {
+            background: None,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            ..Default::default()
+        });
 
     let main = button(
         row![
@@ -415,11 +426,11 @@ fn glass_home(app: &App) -> Element<'_, Message> {
     .width(Fill);
 
     let wave = row(WAVE_BARS.into_iter().enumerate().map(|(i, h)| {
-        let opacity = if app.playback.is_playing { 0.85 } else { 0.32 + (i % 3) as f32 * 0.12 };
-        let color = g.accent.with_alpha(opacity);
+        let opacity = if app.playback.is_playing { 0.52 } else { 0.22 + (i % 3) as f32 * 0.10 };
+        let color = g.text_bright.mix(g.accent, 0.55).with_alpha(opacity);
         container(space())
-            .width(4)
-            .height(h)
+            .width(3)
+            .height(h * 0.72)
             .style(move |_: &iced::Theme| container::Style {
                 background: Some(Background::Color(c(color))),
                 border: Border {
@@ -443,7 +454,7 @@ fn glass_home(app: &App) -> Element<'_, Message> {
         .spacing(t.s(1.0))
         .align_y(Alignment::Center),
     )
-    .padding(t.s(1.75))
+    .padding(t.s(1.5))
     .width(Fill)
     .style(move |_| panel_style(t, UiMode::Glass, true));
 

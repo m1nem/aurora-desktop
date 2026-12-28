@@ -43,6 +43,8 @@ pub const SQUARE_TERMINAL: &[u8] = include_bytes!("assets/icons/lucide/square-te
 pub const TRIANGLE_ALERT: &[u8] = include_bytes!("assets/icons/lucide/triangle-alert.svg");
 pub const X: &[u8] = include_bytes!("assets/icons/lucide/x.svg");
 pub const HEART: &[u8] = include_bytes!("assets/icons/lucide/heart.svg");
+pub const CHEVRON_UP: &[u8] = include_bytes!("assets/icons/lucide/chevron-up.svg");
+pub const CHEVRON_DOWN: &[u8] = include_bytes!("assets/icons/lucide/chevron-down.svg");
 
 pub fn by_name(name: &str) -> Option<&'static [u8]> {
     Some(match name {
@@ -86,6 +88,8 @@ pub fn by_name(name: &str) -> Option<&'static [u8]> {
         "triangle-alert" => TRIANGLE_ALERT,
         "x" => X,
         "heart" => HEART,
+        "chevron-up" => CHEVRON_UP,
+        "chevron-down" => CHEVRON_DOWN,
         _ => return None,
     })
 }

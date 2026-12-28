@@ -781,7 +781,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .style(move |_| {
             if glass {
                 let mut s = panel_style(t, mode, false);
-                s.background = Some(Background::Color(c(g.surface_solid)));
+                s.background = Some(Background::Color(c(g.modal)));
                 s.border = Border {
                     color: c(g.modal_border),
                     width: 1.0,

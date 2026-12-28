@@ -176,34 +176,25 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill);
 
     let header: Element<'_, Message> = if glass {
-        container(
-            container(header_inner)
-                .width(Fill)
-                .padding([10, 16])
-                .style(move |_| container::Style {
-                    text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(g.surface))),
-                    border: Border {
-                        color: c(g.border),
-                        width: 1.0,
-                        radius: 18.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: c(g.highlight),
-                        offset: Vector::new(0.0, 1.0),
-                        blur_radius: 0.0,
-                    },
-                    snap: true,
-                }),
-        )
-        .width(Fill)
-        .padding(iced::Padding {
-            top: 12.0,
-            right: 16.0,
-            bottom: 0.0,
-            left: 16.0,
-        })
-        .into()
+        container(header_inner)
+            .width(Fill)
+            .padding(iced::Padding { top: 10.0, right: 16.0, bottom: 10.0, left: 16.0 })
+            .style(move |_| container::Style {
+                text_color: Some(c(g.text)),
+                background: Some(Background::Color(c(g.modal))),
+                border: Border {
+                    color: c(g.border),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                shadow: Shadow {
+                    color: c(g.highlight),
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 0.0,
+                },
+                snap: true,
+            })
+            .into()
     } else {
         container(header_inner)
             .width(Fill)
@@ -594,12 +585,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             } else {
                 crate::theme::hex(&app.settings.player_customization.accent_color)
             }),
-            artwork: RectF {
-                x: art_x,
-                y: start_y,
-                w: art_size,
-                h: art_size,
-            },
+            artwork: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
             controls: RectF {
                 x: 0.0,
                 y: controls_y,
@@ -621,7 +607,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             if glass {
                 container::Style {
                     text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(if glass_effects { t.bg.mix(g.accent, 0.24) } else { t.bg }))),
+                    background: None,
                     border: Border {
                         color: c(Rgba::rgba(0, 0, 0, 0.0)),
                         width: 0.0,
@@ -645,13 +631,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
             }
         });
 
-    let lyrics_panel = container(lyrics_view::view(app))
+    let lyrics_layers: Vec<Element<'_, Message>> = if glass_effects {
+        let glow = StageGlowProgram { glow: c(g.accent_glow), aurora: c(g.aurora_2), glass: true };
+        vec![
+            canvas(glow).width(Fill).height(Fill).into(),
+            lyrics_view::view(app),
+        ]
+    } else {
+        vec![lyrics_view::view(app)]
+    };
+    let lyrics_panel = container(stack(lyrics_layers))
         .width(Fill)
         .height(Fill)
         .padding(12)
-        .clip(true);
+        .clip(true)
+        .style(move |_| container::Style {
+            text_color: Some(c(g.text)),
+            background: Some(Background::Color(c(t.bg))),
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        });
 
-    let main: Element<'_, Message> = if landscape {
+    let main_inner: Element<'_, Message> = if landscape {
         row![
             container(stage).width(FillPortion(9)),
             container(lyrics_panel).width(FillPortion(11)),
@@ -670,6 +672,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Fill)
         .into()
     };
+    let main = container(main_inner)
+        .width(Fill)
+        .height(Fill)
+        .style(move |_| container::Style {
+            text_color: Some(c(g.text)),
+            background: if glass {
+                Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(0.0).add_stops([
+                        iced::gradient::ColorStop { offset: 0.0, color: c(if glass_effects { t.bg.mix(g.accent, 0.24) } else { t.bg }) },
+                        iced::gradient::ColorStop { offset: 0.46, color: c(if glass_effects { t.bg.mix(g.accent, 0.12) } else { t.bg }) },
+                        iced::gradient::ColorStop { offset: 0.62, color: c(t.bg) },
+                        iced::gradient::ColorStop { offset: 1.0, color: c(t.bg) },
+                    ]),
+                )))
+            } else {
+                None
+            },
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        });
 
     let content = column![header, main]
         .width(Fill)
@@ -711,22 +734,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Fill)
         .clip(true);
 
-    container(
-        container(overlay)
-            .width(Fill)
-            .height(Fill)
-            .padding(iced::Padding {
-                top: TITLEBAR_HEIGHT,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            })
-            .style(|_| container::Style {
-                background: None,
-                ..Default::default()
-            }),
-    )
-    .width(Fill)
-    .height(Fill)
-    .into()
+    container(overlay)
+        .width(Fill)
+        .height(Fill)
+        .padding(0)
+        .into()
 }

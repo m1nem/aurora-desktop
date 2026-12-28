@@ -45,7 +45,7 @@ pub fn track_art<'a>(app: &App, track_id: &str, size: f32, glass: bool) -> Eleme
                 border: Border {
                     color: c(t.glass.border_strong),
                     width: 1.0,
-                    radius: 12.0.into(),
+                    radius: 9.0.into(),
                 },
                 shadow: Shadow {
                     color: c(t.glass.highlight),

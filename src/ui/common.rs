@@ -144,7 +144,7 @@ pub fn panel_style(t: Tokens, mode: UiMode, hero: bool) -> container::Style {
                     iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
                         iced::gradient::ColorStop {
                             offset: 0.0,
-                            color: c(t.glass.aurora_2),
+                            color: c(t.glass.surface.mix(t.glass.text, 0.035)),
                         },
                         iced::gradient::ColorStop {
                             offset: 0.55,
@@ -152,10 +152,11 @@ pub fn panel_style(t: Tokens, mode: UiMode, hero: bool) -> container::Style {
                         },
                         iced::gradient::ColorStop {
                             offset: 1.0,
-                            color: c(t.glass.aurora_1),
+                            color: c(t.glass.surface.mix(t.bg, 0.15)),
                         },
                     ]),
                 )));
+                style.shadow = Shadow { color: c(t.glass.highlight), offset: Vector::new(0.0, 1.0), blur_radius: 0.0 };
             }
             style
         }
@@ -178,13 +179,13 @@ pub fn row_card_style(t: Tokens, mode: UiMode, active: bool) -> container::Style
         UiMode::Glass => container::Style {
             text_color: Some(c(t.glass.text)),
             background: Some(Background::Color(c(if active {
-                t.glass.accent_soft
+                t.glass.row_hover.mix(t.glass.accent, 0.10)
             } else {
                 t.glass.row
             }))),
             border: Border {
                 color: c(if active {
-                    t.glass.accent
+                    t.glass.accent.with_alpha(0.45)
                 } else {
                     t.glass.border
                 }),
@@ -192,11 +193,11 @@ pub fn row_card_style(t: Tokens, mode: UiMode, active: bool) -> container::Style
                 radius: 16.0.into(),
             },
             shadow: Shadow {
-                color: if active {
-                    c(t.glass.accent_glow)
+                color: c(if active {
+                    t.glass.accent.with_alpha(0.12)
                 } else {
-                    c(t.glass.highlight)
-                },
+                    t.glass.highlight
+                }),
                 offset: Vector::new(0.0, if active { 0.0 } else { 1.0 }),
                 blur_radius: if active { 10.0 } else { 0.0 },
             },
