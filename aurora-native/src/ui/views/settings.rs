@@ -459,11 +459,40 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .font(ui_regular(app.settings.ui_mode))
         .width(Fill)
         .style(input_style(t, mode, glass, !glass));
+    let discord_status_label = if !discord_enabled {
+        "Disabled".to_string()
+    } else if app.discord_status.ready {
+        "Connected".to_string()
+    } else if app.discord_status.error.is_some() {
+        "Discord offline".to_string()
+    } else {
+        "Connecting…".to_string()
+    };
+    let discord_status_line = if !discord_enabled {
+        "Discord Rich Presence is disabled. Enable it to show your current track on Discord.".to_string()
+    } else if app.discord_status.ready {
+        app.discord_status
+            .activity
+            .clone()
+            .map(|activity| format!("Discord IPC connected · {activity}"))
+            .unwrap_or_else(|| "Discord IPC connected. Start a track to publish activity.".to_string())
+    } else if let Some(error) = &app.discord_status.error {
+        error.clone()
+    } else {
+        "Probing Discord IPC socket…".to_string()
+    };
+    let probe_discord = button(iced::widget::text(if glass { "Re-check" } else { "[ RE-CHECK ]" })
+        .size(if glass { 11.0 } else { 10.0 })
+        .font(ui_regular(app.settings.ui_mode))
+        .color(c(if glass { g.text_muted } else { t.text_muted })))
+    .padding([5, 10])
+    .on_press(Message::DiscordProbe)
+    .style(move |_: &iced::Theme, status| btn_style(t, app.settings.ui_mode, ButtonKind::Subtle, status));
     sections.push(
         section_shell(
             app,
             "Discord Rich Presence",
-            Some("Native IPC pending".to_string()),
+            Some(discord_status_label),
             column![
                 discord_control,
                 iced::widget::text(
@@ -477,12 +506,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted })),
                 app_id_input,
-                iced::widget::text(
-                    "Not yet ported in native build — Discord IPC transport (Unix socket discord-ipc-*) arrives in the Discord RPC phase. Preferences are stored with the v1.6.0 schema."
-                )
-                .size(11.0)
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(if glass { g.text_muted } else { t.text_dim })),
+                row![
+                    iced::widget::text(discord_status_line)
+                        .size(11.0)
+                        .font(ui_regular(app.settings.ui_mode))
+                        .color(c(if glass { g.text_muted } else { t.text_dim })),
+                    space().width(Fill),
+                    probe_discord,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Fill),
             ]
             .spacing(t.s(0.75))
             .width(Fill)

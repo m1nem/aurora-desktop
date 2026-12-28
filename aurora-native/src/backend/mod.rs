@@ -3,6 +3,7 @@ pub mod audio_dsp;
 pub mod audio_engine;
 pub mod audio_normalization;
 pub mod database;
+pub mod discord;
 pub mod error;
 pub mod media;
 pub mod media_controls;

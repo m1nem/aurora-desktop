@@ -14,7 +14,9 @@ use crate::backend::audio_engine::{
     audio_set_output_device, audio_set_visualization_enabled, audio_set_volume, audio_stop,
 };
 use crate::backend::database::{Db, now_ms};
+use crate::backend::discord::{DiscordHandle, DiscordStatus};
 use crate::backend::media::mime;
+use crate::backend::media::metadata::AudioQualityInfo;
 use crate::backend::media::{download, installer, ytdlp};
 use crate::backend::media::ytdlp::YtDlpStatus;
 use crate::backend::media_controls::{MediaControlsHandle, MediaEvent};
@@ -393,6 +395,14 @@ pub struct App {
     pub installer: InstallerState,
     pub ytdlp_status: Option<YtDlpStatus>,
     pub ytdlp_status_loading: bool,
+    pub discord: DiscordHandle,
+    pub discord_status: DiscordStatus,
+    pub discord_sync_at: Option<Instant>,
+    pub discord_sync_key: Option<String>,
+    pub inspect_track_id: Option<String>,
+    pub inspect_busy: bool,
+    pub inspect_result: Option<Result<AudioQualityInfo, String>>,
+    pub share_copied: bool,
     pub toasts: Vec<ToastItem>,
     pub toast_counter: u64,
 }
@@ -563,6 +573,13 @@ pub enum Message {
     InstallerClearLogs,
     InstallerCopyCommands,
     InstallerCopyReset,
+    // discord, track inspector, share link
+    DiscordProbe,
+    DiscordStatusUpdated(DiscordStatus),
+    InspectQuality,
+    QualityInspected(Result<AudioQualityInfo, String>),
+    CopyShareLink,
+    CopyShareReset,
     // settings status and notifications
     RefreshYtdlpStatus,
     YtdlpStatusLoaded(YtDlpStatus),
@@ -613,6 +630,8 @@ impl App {
         let aurora_backdrop = crate::theme::aurora_backdrop(&tokens);
         let audio = Arc::new(AudioEngineState::new());
         let media = MediaControlsHandle::spawn(None);
+        let discord = DiscordHandle::spawn(paths.clone());
+        let discord_status = discord.status();
         let start_route = match std::env::var("AURORA_START_ROUTE")
             .unwrap_or_default()
             .to_ascii_lowercase()
@@ -709,6 +728,14 @@ impl App {
             installer: InstallerState::default(),
             ytdlp_status: None,
             ytdlp_status_loading: false,
+            discord,
+            discord_status,
+            discord_sync_at: None,
+            discord_sync_key: None,
+            inspect_track_id: None,
+            inspect_busy: false,
+            inspect_result: None,
+            share_copied: false,
             toasts: Vec::new(),
             toast_counter: 0,
         };
@@ -1192,6 +1219,7 @@ impl App {
     }
 
     fn close_window(&mut self) -> Task<Message> {
+        self.discord.shutdown();
         self.media.shutdown();
         if let Some(id) = self.window {
             window::close(id)
@@ -1287,9 +1315,18 @@ impl App {
             Message::WindowClose => self.close_window(),
             Message::Route(route) => {
                 let refresh_status = route == Route::Settings;
+                if let Route::Track(id) = &route {
+                    if self.inspect_track_id.as_deref() != Some(id.as_str()) {
+                        self.inspect_track_id = Some(id.clone());
+                        self.inspect_busy = false;
+                        self.inspect_result = None;
+                        self.share_copied = false;
+                    }
+                }
                 self.route = route;
                 self.add_menu_track = None;
                 if refresh_status {
+                    self.discord.probe(Some(&self.discord_app_id()));
                     self.refresh_ytdlp_status_internal()
                 } else {
                     Task::none()
@@ -1300,6 +1337,8 @@ impl App {
                 Task::none()
             }
             Message::Tick => {
+                self.sync_discord_presence(false);
+                self.discord_status = self.discord.status();
                 if let Some(message) = self.toast.take() {
                     self.push_toast(message);
                 }
@@ -1463,6 +1502,9 @@ impl App {
                     tasks.push(self.fetch_changelog_task());
                 }
                 tasks.push(self.refresh_ytdlp_status_internal());
+                if self.settings.discord_enabled {
+                    self.discord.probe(Some(&self.discord_app_id()));
+                }
                 if std::env::var_os("AURORA_SEARCH_EXTERNAL").is_some() {
                     self.route = Route::Search;
                     self.search_mode = SearchMode::External;
@@ -1948,21 +1990,29 @@ impl App {
             }
             Message::SetDiscordEnabled(enabled) => {
                 self.settings.discord_enabled = enabled;
+                self.discord_sync_key = None;
+                if enabled {
+                    self.discord.probe(Some(&self.discord_app_id()));
+                    self.sync_discord_presence(true);
+                } else {
+                    self.discord.clear();
+                    self.discord_status = self.discord.status();
+                }
                 self.apply_settings_change()
             }
             Message::SetDiscordMode(mode) => {
                 self.settings.discord_mode = mode;
+                self.discord_sync_key = None;
+                self.discord.probe(Some(&self.discord_app_id()));
+                self.sync_discord_presence(true);
                 self.apply_settings_change()
             }
             Message::SetDiscordCustomAppId(value) => {
                 self.settings.discord_custom_app_id = value.trim().to_string();
-                if self.settings.discord_mode == "custom" {
-                    self.settings.discord_app_id = if self.settings.discord_custom_app_id.is_empty() {
-                        crate::settings::DEFAULT_DISCORD_APP_ID.to_string()
-                    } else {
-                        self.settings.discord_custom_app_id.clone()
-                    };
+                if self.settings.discord_mode == "custom" && !self.settings.discord_custom_app_id.is_empty() {
+                    self.settings.discord_app_id = self.settings.discord_custom_app_id.clone();
                 }
+                self.discord_sync_key = None;
                 self.apply_settings_change()
             }
             Message::TogglePlugin(kind) => {
@@ -2507,6 +2557,81 @@ impl App {
             }
             Message::InstallerCopyReset => {
                 self.installer.copied = false;
+                Task::none()
+            }
+            Message::DiscordProbe => {
+                self.discord.probe(Some(&self.discord_app_id()));
+                Task::none()
+            }
+            Message::DiscordStatusUpdated(status) => {
+                self.discord_status = status;
+                Task::none()
+            }
+            Message::InspectQuality => {
+                let track_id = match &self.route {
+                    Route::Track(id) => id.clone(),
+                    _ => return Task::none(),
+                };
+                let Some(track) = self
+                    .tracks
+                    .iter()
+                    .find(|item| item.id == track_id)
+                    .or_else(|| self.current.as_ref().filter(|item| item.id == track_id))
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let Some(file_path) = track.file_path.clone() else {
+                    self.inspect_track_id = Some(track_id);
+                    self.inspect_result = Some(Err("No managed local audio file is available for this track.".to_string()));
+                    return Task::none();
+                };
+                let paths = self.paths.clone();
+                self.inspect_track_id = Some(track_id);
+                self.inspect_busy = true;
+                self.inspect_result = None;
+                Task::perform(
+                    async move {
+                        let media_root = paths
+                            .media_dir
+                            .canonicalize()
+                            .map_err(|error| format!("Could not access media storage: {error}"))?;
+                        let canonical = PathBuf::from(&file_path)
+                            .canonicalize()
+                            .map_err(|error| format!("Could not open audio file: {error}"))?;
+                        if !canonical.starts_with(&media_root) || !canonical.is_file() {
+                            return Err("Audio inspection is limited to files in Aurora's managed media library.".to_string());
+                        }
+                        tokio::task::spawn_blocking(move || {
+                            crate::backend::media::metadata::inspect_audio_file(&canonical)
+                        })
+                        .await
+                        .map_err(|error| format!("Could not inspect audio file: {error}"))?
+                    },
+                    Message::QualityInspected,
+                )
+            }
+            Message::QualityInspected(result) => {
+                self.inspect_busy = false;
+                self.inspect_result = Some(result);
+                Task::none()
+            }
+            Message::CopyShareLink => {
+                let link = match &self.route {
+                    Route::Track(id) => format!("https://auroramp.vercel.app/track/{}", urlencoding::encode(id)),
+                    _ => return Task::none(),
+                };
+                self.share_copied = true;
+                let reset = Task::perform(
+                    async {
+                        tokio::time::sleep(Duration::from_millis(2000)).await;
+                    },
+                    |_| Message::CopyShareReset,
+                );
+                Task::batch([iced::clipboard::write::<Message>(link), reset])
+            }
+            Message::CopyShareReset => {
+                self.share_copied = false;
                 Task::none()
             }
             Message::RefreshYtdlpStatus => self.refresh_ytdlp_status_internal(),
@@ -3062,6 +3187,63 @@ impl App {
         self.ytdlp_status_loading = true;
         let paths = self.paths.clone();
         Task::perform(async move { ytdlp::status(&paths).await }, Message::YtdlpStatusLoaded)
+    }
+
+    fn discord_app_id(&self) -> String {
+        if self.settings.discord_mode == "custom" {
+            let trimmed = self.settings.discord_custom_app_id.trim();
+            if trimmed.len() >= 17 && trimmed.len() <= 20 && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                return trimmed.to_string();
+            }
+        }
+        crate::backend::discord::DEFAULT_CLIENT_ID.to_string()
+    }
+
+    fn sync_discord_presence(&mut self, force: bool) {
+        if !self.settings.discord_enabled {
+            self.discord.clear();
+            self.discord_status = self.discord.status();
+            return;
+        }
+        let Some(track) = self.current.clone() else {
+            self.discord.clear();
+            self.discord_status = self.discord.status();
+            return;
+        };
+        let now = Instant::now();
+        let key = format!(
+            "{}|{}|{}",
+            track.id,
+            self.playback.is_playing,
+            if self.playback.is_playing { 0 } else { self.playback.position.round() as i64 }
+        );
+        let due = force
+            || self.discord_sync_key.as_deref() != Some(key.as_str())
+            || self
+                .discord_sync_at
+                .map(|at| now.saturating_duration_since(at) >= Duration::from_secs(20))
+                .unwrap_or(true);
+        if !due {
+            return;
+        }
+        self.discord_sync_key = Some(key);
+        self.discord_sync_at = Some(now);
+        let app_id = self.discord_app_id();
+        let duration = if self.playback.duration > 0.0 {
+            self.playback.duration
+        } else {
+            track.duration as f64
+        };
+        let payload = serde_json::json!({
+            "track": track,
+            "isPlaying": self.playback.is_playing,
+            "progress": self.playback.position.max(0.0),
+            "duration": duration,
+            "sessionId": "live",
+            "appId": app_id,
+        });
+        self.discord.send_activity(payload);
+        self.discord_status = self.discord.status();
     }
 
     fn compute_pending_version(&self) -> Option<String> {

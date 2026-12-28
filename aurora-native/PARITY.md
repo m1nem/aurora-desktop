@@ -14,13 +14,13 @@ All work is in `aurora-native/`; the Tauri app remains intact.
 | `/search` Search | `02 SEARCH` Search | exact | Music Search (YouTube Music) + External yt-dlp modes, plugin-off panel, search bar, full-color result rows, download actions, notices, installer steering |
 | `/marketplace` Marketplace | `05 MARKETPLACE` Store | pending (exact header layout) | Honest “Not yet ported” state; plugin runtime/theme/CSS editor pending |
 | `/developers` Developers | footer `Dev Docs` / `[ DEV DOCS ]` | pending (exact header layout) | Honest “Not yet ported” state |
-| `/track/:id` Track details | Discord RPC deep link | pending (exact header layout) | Audio quality inspector/share link pending |
+| `/track/:id` Track details | Discord RPC deep link | exact | Track metadata card, Play Track, Copy Share Link, Audio Quality Inspector (codec/container/bitrate/sample rate/bit depth/channels/duration/size/class/notes) via managed media path |
 
 ## Shell, Modals & Overlays
 
 | Component | v1.6.0 behavior | Status |
 | --- | --- | --- |
-| TitleBar | 36px-class custom bar, logo + `aurora / route`, Ko-fi pill, 24px min/max/close circles | exact (Glass + Terminal; drag/min/max/close wired) |
+| TitleBar | 36px-class custom bar, logo + `aurora / route`, Ko-fi pill, 24px min/max/close circles | exact (Glass + Terminal; drag, double-click maximize/restore, min/max/close wired) |
 | Sidebar | Order Home/Search/Library/Playlists/Marketplace/Settings; Glass brand/pill, floating 24px card, What's New + v1.6.0 + unread, active theme/customize/dev docs card; Terminal AURORA_MP/LOCAL, numbered `>` rows, wrapped footer links | exact (both modes; no unread counter because changelog auto-open marks seen) |
 | Player dock | Glass floating 28px 3-column dock with cover/title/artist, circular transport, seek timestamps, Lyrics/Full pills, volume pill; Terminal fixed bracket controls + `[ SHUF ]`, `[ PLAY ]`, repeat modes, progress, `[ FULL ]`, `[ LYRICS ]`, VOL box | exact layout & real playback; Lyrics and Full Mode open the ported views |
 | Onboarding | 7 steps: Welcome, Audio output, Equalizer, Appearance, Lyrics display, Music library, Ready; Glass stepper 1/7, Terminal step grid, Back/Skip/Continue/Finish | partial (full 7-step flow, settings wiring, audio/EQ/theme/titlebar/lyrics/library steps; native path prompt for import) |
@@ -58,9 +58,10 @@ Ported from `src/styles/globals.css` + `ThemeInjector.tsx` + `themes.ts` into `t
 | `media_controls.rs` | adapted | `souvlaki` MPRIS2 worker kept alive for full lifetime with event queue; Tauri emit/get_webview_window replaced by iced tasks |
 | `state.rs` | adapted | App state replaces Tauri managed state; `AppState` DB/session settings loading via meta |
 | `networking/*` (youtube/ytmusic/lyrics) | ported | LRCLIB + Lyrics.ovh fetch/cache/parse, YouTube Music search, yt-dlp fallback search, pure-Rust detection/romanization (pinyin + kana/Cyrillic/Hangul) |
+| `media/metadata.rs` quality inspector | wired | `inspect_audio_file` exposed through native Track route with managed-media path validation |
 | `media/{ytdlp,installer,download}.rs` | ported | yt-dlp/ffmpeg status + managed/pip/system installer with streaming progress, yt-dlp download into library |
 | `auth/*` + `commands/auth.rs` | pending | scrypt/TOTP/2FA/keyring not yet wired to UI |
-| `discord/mod.rs` | pending | Settings section exists, IPC transport pending |
+| `discord/mod.rs` | ported | Unix socket / Windows named-pipe Rich Presence worker, activity payload, probe/clear/status + settings wiring |
 | `jam/mod.rs` | pending | |
 | `marketplace/mod.rs` | pending | |
 | `plugins/mod.rs` | pending | |
@@ -75,4 +76,5 @@ Ported from `src/styles/globals.css` + `ThemeInjector.tsx` + `themes.ts` into `t
 - Incremented old invented 5-route sidebar to exact 6 nav items + Marketplace/Developers/Track routes, exact labels/casing/icons/active gradients/terminal brackets/footer.
 - Replaced invented palette/radii/font sizes with v1.6.0 ThemeInjector tokens and rem scaling (`fontSize: 18` reproduces reference dimensions).
 - Replaced invented player dock with exact 3-column Glass/Terminal dock including Lyrics/Full/Volume controls and real playback; removed fake Home stats/placeholder cards.
-- Added test-only env hooks `AURORA_START_ROUTE` and `AURORA_SHOW_ONBOARDING` for side-by-side smoke capture (no effect unless explicitly set).
+- Added frameless 8-direction edge/corner resize hit-zones (`window::drag_resize`) with cursor feedback, disabled while maximized or in Full Mode; titlebar drag + double-click maximize/restore.
+- Added test-only env hooks `AURORA_START_ROUTE`, `AURORA_SHOW_ONBOARDING`, `AURORA_PLAY`, `AURORA_SEARCH_QUERY`, `AURORA_SEARCH_EXTERNAL`, `AURORA_OPEN_LYRICS`, `AURORA_FULL_MODE`, `AURORA_SHOW_INSTALLER`, `AURORA_OPEN_SETTINGS`, `AURORA_OPEN_PLAYLISTS`, `AURORA_OPEN_MARKETPLACE`, `AURORA_OPEN_TRACK` for side-by-side smoke capture (no effect unless explicitly set).
