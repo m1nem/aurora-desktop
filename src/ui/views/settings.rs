@@ -1027,8 +1027,35 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
     .spacing(t.s(0.75))
     .width(Fill);
 
+    let animations_row = container(
+        row![
+            column![
+                iced::widget::text("Animations")
+                    .size(t.xs())
+                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
+                    .color(c(if glass { g.text } else { t.text_bright })),
+                iced::widget::text(
+                    "Route transitions, lyric lift/scale pop, and smooth easing. Disable for immediate crisp state changes."
+                )
+                .size(11.0)
+                .font(ui_regular(app.settings.ui_mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+            ]
+            .spacing(2)
+            .width(Fill),
+            if glass {
+                glass_toggle(app.settings.animations_enabled, Message::SetAnimations(!app.settings.animations_enabled), t)
+            } else {
+                terminal_toggle(app.settings.animations_enabled, Message::SetAnimations(!app.settings.animations_enabled), t)
+            },
+        ]
+        .spacing(t.s(0.5))
+        .align_y(Alignment::Center)
+        .padding(iced::Padding { top: t.s(0.75), right: 0.0, bottom: 0.0, left: 0.0 })
+        .width(Fill),
+    );
     if !glass {
-        return cards.into();
+        return column![cards, animations_row].spacing(t.s(0.75)).width(Fill).into();
     }
     let effects_row = container(
         row![
@@ -1063,7 +1090,7 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
         .width(Fill),
     );
 
-    column![cards, effects_row].spacing(t.s(0.75)).width(Fill).into()
+    column![cards, effects_row, animations_row].spacing(t.s(0.75)).width(Fill).into()
 }
 
 fn mode_preview<'a>(app: &'a App, mode: UiMode, background: &str, accent: &str) -> Element<'a, Message> {

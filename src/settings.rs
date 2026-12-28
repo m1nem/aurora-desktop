@@ -93,6 +93,8 @@ pub struct AppSettings {
     pub ui_mode: UiMode,
     #[serde(default = "default_true")]
     pub glass_effects: bool,
+    #[serde(default = "default_true")]
+    pub animations_enabled: bool,
     #[serde(default)]
     pub profile_hydrated_user_id: Option<String>,
     #[serde(default)]
@@ -159,6 +161,7 @@ impl Default for AppSettings {
             player_customization: default_customization(),
             ui_mode: UiMode::Glass,
             glass_effects: true,
+            animations_enabled: true,
             profile_hydrated_user_id: None,
             audio_output_device_id: None,
             audio_output_device_name: None,
