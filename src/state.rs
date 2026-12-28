@@ -336,6 +336,11 @@ pub struct App {
     pub shortcut_gate_bypass: bool,
     pub wheel_seek_accum: f32,
     pub wheel_volume_accum: f32,
+    pub route_anim_started: Option<Instant>,
+    pub lyrics_scroll_y: f32,
+    pub lyrics_scroll_target: f32,
+    pub lyrics_manual_until: Option<Instant>,
+    pub lyrics_last_scroll_sent: f32,
     pub maximized: bool,
     pub route: Route,
     pub paths: AppPaths,
@@ -521,6 +526,10 @@ pub enum Message {
     // settings
     SetUiMode(UiMode),
     SetGlassEffects(bool),
+    SetAnimations(bool),
+    RouteAnimTick,
+    LyricsScrolled(f32),
+    LyricsRecenter,
     SetTheme(ThemeId),
     SetTitleBarMode(String),
     SetLyricsMode(String),
@@ -720,6 +729,11 @@ impl App {
             shortcut_gate_bypass: false,
             wheel_seek_accum: 0.0,
             wheel_volume_accum: 0.0,
+            route_anim_started: None,
+            lyrics_scroll_y: 0.0,
+            lyrics_scroll_target: 0.0,
+            lyrics_manual_until: None,
+            lyrics_last_scroll_sent: 0.0,
             maximized: false,
             route: start_route,
             paths: paths.clone(),
@@ -1453,6 +1467,10 @@ impl App {
             }
             Message::WindowClose => self.close_window(),
             Message::Route(route) => {
+                let changed = self.route != route;
+                if changed && self.settings.animations_enabled {
+                    self.route_anim_started = Some(Instant::now());
+                }
                 let refresh_status = route == Route::Settings;
                 if let Route::Track(id) = &route {
                     if self.inspect_track_id.as_deref() != Some(id.as_str()) {
@@ -1510,20 +1528,7 @@ impl App {
                     tasks.push(self.apply_media(event));
                 }
                 if self.lyrics.open || self.full_mode_open {
-                    if let Some(parsed) = self.lyrics.parsed.as_ref() {
-                        if !parsed.lines.is_empty() {
-                            let active = crate::ui::lyrics_view::active_line_index(
-                                &parsed.lines,
-                                self.playback.position,
-                            );
-                            if active >= 0 && self.lyrics.last_scroll_line != Some(active as usize) {
-                                self.lyrics.last_scroll_line = Some(active as usize);
-                                let ratio = ((active as f32 + 0.5) / parsed.lines.len() as f32)
-                                    .clamp(0.0, 1.0);
-                                tasks.push(crate::ui::lyrics_view::scroll_to_task(ratio));
-                            }
-                        }
-                    }
+                    tasks.push(self.update_lyrics_scroll());
                 }
                 let poll_due = self.last_state_poll.map(|t| t.elapsed() >= Duration::from_millis(250)).unwrap_or(true);
                 if !self.state_query_in_flight && poll_due && self.current.is_some() {
@@ -2078,6 +2083,32 @@ impl App {
                 self.settings.glass_effects = enabled;
                 self.apply_settings_change()
             }
+            Message::SetAnimations(enabled) => {
+                self.settings.animations_enabled = enabled;
+                if !enabled { self.route_anim_started = None; self.lyrics_manual_until = None; }
+                self.apply_settings_change()
+            }
+            Message::RouteAnimTick => {
+                if let Some(start) = self.route_anim_started {
+                    if start.elapsed() >= Duration::from_millis(220) {
+                        self.route_anim_started = None;
+                    }
+                }
+                Task::none()
+            }
+            Message::LyricsScrolled(y) => {
+                if self.settings.animations_enabled {
+                    if (y - self.lyrics_scroll_y).abs() > 24.0 && (y - self.lyrics_last_scroll_sent).abs() > 24.0 {
+                        self.lyrics_manual_until = Some(Instant::now() + Duration::from_secs(3));
+                    }
+                }
+                Task::none()
+            }
+            Message::LyricsRecenter => {
+                self.lyrics_manual_until = None;
+                self.lyrics_last_scroll_sent = -1.0;
+                Task::none()
+            }
             Message::SetTheme(theme) => {
                 self.settings.apply_theme(theme);
                 self.apply_settings_change()
@@ -2391,6 +2422,12 @@ impl App {
             }
             Message::Frame => {
                 self.advance_playback_clock();
+                if self.lyrics.open || self.full_mode_open {
+                    let _ = self.update_lyrics_scroll();
+                }
+                if let Some(start) = self.route_anim_started {
+                    if start.elapsed() >= Duration::from_millis(220) { self.route_anim_started = None; }
+                }
                 if self.full_mode_open && self.settings.visualization_enabled {
                     let levels = audio_get_visualization(&self.audio);
                     self.visualizer
@@ -3555,6 +3592,55 @@ impl App {
         let paths=self.paths.clone(); let existing=self.tracks.clone();
         Task::perform(async move { tokio::task::spawn_blocking(move || import_audio_path(&paths,&existing,&raw,kind)).await.unwrap_or_else(|e| Err(e.to_string())) }, |result| match result { Ok(o)=>Message::ImportFinished(Ok(ImportOutcome{added:o.tracks.len(),message:o.message,tracks:o.tracks})), Err(e)=>Message::ImportFinished(Err(e)) })
     }
+    pub fn route_anim_progress(&self) -> f32 {
+        if !self.settings.animations_enabled { return 1.0; }
+        match self.route_anim_started {
+            Some(start) => (start.elapsed().as_secs_f32() / 0.2).clamp(0.0, 1.0),
+            None => 1.0,
+        }
+    }
+
+    pub fn animations_active(&self) -> bool {
+        self.route_anim_started.is_some()
+            || (self.settings.animations_enabled && (self.lyrics_scroll_y - self.lyrics_scroll_target).abs() > 0.5)
+    }
+
+    fn update_lyrics_scroll(&mut self) -> Task<Message> {
+        let active = if let Some(parsed) = self.lyrics.parsed.as_ref() {
+            crate::ui::lyrics_view::active_line_index(&parsed.lines, self.playback.position)
+        } else { -1 };
+        if active < 0 { return Task::none(); }
+        let viewport_h = if self.full_mode_open {
+            (self.window_size.height - 150.0).max(180.0)
+        } else {
+            (self.window_size.height - 190.0).max(180.0)
+        };
+        let line_h = crate::ui::lyrics_view::line_spacing(self);
+        let target = lyrics_scroll_target(active as usize, line_h, viewport_h);
+        if self.lyrics_manual_until.map(|until| Instant::now() < until).unwrap_or(false) {
+            return Task::none();
+        }
+        self.lyrics_scroll_target = target;
+        if !self.settings.animations_enabled {
+            self.lyrics_scroll_y = target;
+            self.lyrics_last_scroll_sent = target;
+            return crate::ui::lyrics_view::scroll_to_y_task(target);
+        }
+        // Smooth exponential approach; frames drive this to convergence.
+        let diff = target - self.lyrics_scroll_y;
+        if diff.abs() > 0.25 {
+            let step = diff * 0.12;
+            self.lyrics_scroll_y += step;
+            if (self.lyrics_scroll_y - self.lyrics_last_scroll_sent).abs() > 0.35 {
+                self.lyrics_last_scroll_sent = self.lyrics_scroll_y;
+                return crate::ui::lyrics_view::scroll_to_y_task(self.lyrics_scroll_y);
+            }
+        } else {
+            self.lyrics_scroll_y = target;
+        }
+        Task::none()
+    }
+
     fn compute_pending_version(&self) -> Option<String> {
         self.last_seen_version.clone().filter(|seen| {
             !seen.trim().is_empty() && compare_versions(seen, APP_VERSION) < 0
@@ -4311,9 +4397,32 @@ fn engine_sink_needs_load(current_id: Option<&str>, loaded_id: Option<&str>) -> 
     }
 }
 
+pub fn lyrics_scroll_target(active_index: usize, line_height: f32, viewport_height: f32) -> f32 {
+    let top_pad = 220.0_f32;
+    let center = top_pad + active_index as f32 * line_height + line_height * 0.5;
+    (center - viewport_height * 0.5).max(0.0)
+}
+
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centered_scroll_and_easing_math() {
+        assert_eq!(lyrics_scroll_target(0, 60.0, 600.0), 0.0);
+        let target = lyrics_scroll_target(10, 60.0, 600.0);
+        assert!(target > 0.0);
+        assert_eq!(lyrics_scroll_target(10, 60.0, 600.0), target);
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert!(ease_out_cubic(0.5) > 0.5);
+        assert_eq!(ease_out_cubic(5.0), 1.0);
+    }
 
     #[test]
     fn restored_track_requires_engine_load_until_sink_matches() {

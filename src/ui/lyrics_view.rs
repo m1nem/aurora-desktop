@@ -24,6 +24,22 @@ pub fn scroll_to_task(ratio: f32) -> iced::Task<Message> {
     )
 }
 
+pub fn scroll_to_y_task(y: f32) -> iced::Task<Message> {
+    iced::widget::operation::scroll_to::<Message>(
+        scroll_id(),
+        iced::widget::operation::AbsoluteOffset { x: None, y: Some(y.max(0.0)) },
+    )
+}
+
+pub fn line_spacing(app: &App) -> f32 {
+    let t = app.tokens;
+    if app.settings.ui_mode == UiMode::Glass {
+        t.lg() * 1.35 + t.s(0.625) * 2.0 + t.s(0.75)
+    } else {
+        t.xl() * 1.35 + t.s(0.375) * 2.0 + t.s(0.75)
+    }
+}
+
 pub fn active_line_index(lines: &[LyricLine], position: f64) -> i32 {
     let mut active: i32 = -1;
     for (index, line) in lines.iter().enumerate() {
@@ -338,6 +354,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if detection_available {
         meta_row.push(script_toggle(t, mode, is_original_displayed, show_romanized));
     }
+    if app.lyrics_manual_until.map(|until| std::time::Instant::now() < until).unwrap_or(false) {
+        meta_row.push(small_button(t, mode, if glass { "Sync" } else { "[ RECENTER ]" }, Message::LyricsRecenter, false));
+    }
 
     let mut meta_children: Vec<Element<'_, Message>> = Vec::new();
     meta_children.push(
@@ -454,12 +473,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ));
     }
 
-    let lines_column = column(line_elements)
+    let mut lines_with_spacers: Vec<Element<'_, Message>> = vec![space().height(220).into()];
+    lines_with_spacers.extend(line_elements);
+    lines_with_spacers.push(space().height(220).into());
+    let lines_column = column(lines_with_spacers)
         .spacing(if glass { t.s(0.75) } else { t.s(0.75) })
         .padding(iced::Padding {
             top: 0.0,
             right: 0.0,
-            bottom: t.s(6.0),
+            bottom: 0.0,
             left: 0.0,
         })
         .width(Fill);
@@ -487,6 +509,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .id(scroll_id())
         .height(Fill)
         .width(Fill)
+        .on_scroll(|viewport| Message::LyricsScrolled(viewport.absolute_offset().y))
         .style(scroll_style(t, mode));
 
     let wrapper = container(scroll)
@@ -977,6 +1000,7 @@ fn lyric_line<'a>(
         font_size: line_font_size,
         line_height,
         char_width,
+        animate: app.settings.animations_enabled,
     };
     let sweep = canvas(program).width(Fill).height(Length::Fixed(canvas_h));
     let timestamp_button = button(timestamp)
@@ -1062,6 +1086,7 @@ struct LyricSweepProgram {
     font_size: f32,
     line_height: f32,
     char_width: f32,
+    animate: bool,
 }
 
 impl canvas::Program<Message> for LyricSweepProgram {
@@ -1078,54 +1103,39 @@ impl canvas::Program<Message> for LyricSweepProgram {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let pad_y = 8.0_f32;
         let feather_chars = 2.4_f32;
-        let mut consumed_chars = 0.0_f32;
         let target = self.progress_chars.clamp(0.0, self.total_chars.max(1.0));
+        let mut consumed_chars = 0.0_f32;
         for (line_idx, line) in self.lines.iter().enumerate() {
             let baseline_y = pad_y + line_idx as f32 * self.line_height + self.font_size * 0.18;
             let mut x = 0.0_f32;
-            for (idx, ch) in line.chars().enumerate() {
-                let advance = if ch.is_whitespace() {
-                    self.char_width * 0.9
-                } else if ch as u32 >= 0x2E80 {
-                    self.font_size * 0.96
-                } else {
-                    self.char_width
-                };
-                let char_pos = consumed_chars + idx as f32;
-                let d = target - char_pos;
-                let t = (d / feather_chars).clamp(0.0, 1.0);
-                let eased = t * t * (3.0 - 2.0 * t);
-                // dim -> accent at the leading edge -> bright highlight behind it
-                let color = if eased < 0.5 {
-                    let k = eased / 0.5;
-                    Color {
-                        r: self.base.r * (1.0 - k) + self.accent.r * k,
-                        g: self.base.g * (1.0 - k) + self.accent.g * k,
-                        b: self.base.b * (1.0 - k) + self.accent.b * k,
-                        a: self.base.a * (1.0 - k) + self.accent.a * k,
-                    }
-                } else {
-                    let k = (eased - 0.5) / 0.5;
-                    Color {
-                        r: self.accent.r * (1.0 - k) + self.highlight.r * k,
-                        g: self.accent.g * (1.0 - k) + self.highlight.g * k,
-                        b: self.accent.b * (1.0 - k) + self.highlight.b * k,
-                        a: self.accent.a * (1.0 - k) + self.highlight.a * k,
-                    }
-                };
-                // Smooth bell-curve lift + scale pop riding the sweep front.
-                let wave = (-((d - 0.35) / 1.35).powi(2)).exp();
-                let lift = if ch.is_whitespace() { 0.0 } else { -3.2 * wave };
-                let scale = if ch.is_whitespace() { 1.0 } else { 1.0 + 0.065 * wave };
-                if shy_is_non_space(ch) {
-                    let pivot_x = x + advance * 0.5;
+            let mut char_offset = 0usize;
+            // Draw word-by-word with whole-word shaping so proportional glyphs
+            // (e.g. C+l) keep true kerning and never collide during lift/scale.
+            for token in line.split_inclusive(' ') {
+                let leading = token.trim_end_matches(' ').chars().count().max(1);
+                let has_trailing = token.ends_with(' ');
+                let word = token.trim_end_matches(' ');
+                let word_chars = word.chars().count().max(1);
+                let word_width = word.chars().map(|ch| {
+                    if ch as u32 >= 0x2E80 { self.font_size * 0.96 }
+                    else if ch.is_whitespace() { self.char_width * 0.9 }
+                    else { self.char_width }
+                }).sum::<f32>();
+                let space_width = if has_trailing { self.char_width * 0.9 } else { 0.0 };
+                let word_start = consumed_chars + char_offset as f32;
+                let word_center = word_start + word_chars as f32 * 0.5;
+                let d_center = target - word_center;
+                let wave = if self.animate {
+                    (-((d_center - 0.35) / 1.8).powi(2)).exp()
+                } else { 0.0 };
+                let lift = -3.0 * wave;
+                let scale = 1.0 + 0.06 * wave;
+                if !word.trim().is_empty() {
+                    let pivot_x = x + word_width * 0.5;
                     let pivot_y = baseline_y;
-                    frame.with_save(|f| {
-                        f.translate(iced::Vector::new(pivot_x, pivot_y + lift));
-                        f.scale(scale);
-                        f.translate(iced::Vector::new(-pivot_x, -pivot_y));
+                    let draw_text = |f: &mut canvas::Frame, color: Color| {
                         f.fill_text(canvas::Text {
-                            content: ch.to_string(),
+                            content: word.to_string(),
                             position: iced::Point::new(x, baseline_y),
                             max_width: bounds.width.max(1.0),
                             color,
@@ -1136,9 +1146,46 @@ impl canvas::Program<Message> for LyricSweepProgram {
                             align_y: iced::alignment::Vertical::Top,
                             shaping: iced::widget::text::Shaping::Advanced,
                         });
+                    };
+                    frame.with_save(|f| {
+                        f.translate(iced::Vector::new(pivot_x, pivot_y + lift));
+                        f.scale(scale);
+                        f.translate(iced::Vector::new(-pivot_x, -pivot_y));
+                        draw_text(f, self.base);
+                        let word_progress = ((target - word_start) / word_chars as f32).clamp(0.0, 1.0);
+                        if word_progress > 0.0 {
+                            let sweep_x = word_progress * word_width;
+                            let feather_w = (feather_chars * self.char_width).max(18.0);
+                            let solid_end = (sweep_x - feather_w).max(0.0);
+                            if solid_end > 0.0 {
+                                let clip = iced::Rectangle::new(iced::Point::new(x, baseline_y - 16.0), iced::Size::new(solid_end, self.line_height + 16.0));
+                                f.with_clip(clip, |cf| draw_text(cf, self.highlight));
+                            }
+                            let start = solid_end;
+                            let end = sweep_x.min(word_width);
+                            if end > start {
+                                let bands = 12;
+                                let band_w = (end - start) / bands as f32;
+                                for band in 0..bands {
+                                    let t = (band as f32 + 0.5) / bands as f32;
+                                    let eased = t * t * (3.0 - 2.0 * t);
+                                    let color = Color {
+                                        r: self.accent.r * (1.0 - eased) + self.highlight.r * eased,
+                                        g: self.accent.g * (1.0 - eased) + self.highlight.g * eased,
+                                        b: self.accent.b * (1.0 - eased) + self.highlight.b * eased,
+                                        a: self.accent.a * (1.0 - eased) + self.highlight.a * eased,
+                                    };
+                                    let band_x = x + start + band as f32 * band_w;
+                                    let clip = iced::Rectangle::new(iced::Point::new(band_x, baseline_y - 16.0), iced::Size::new(band_w + 0.6, self.line_height + 16.0));
+                                    f.with_clip(clip, |cf| draw_text(cf, color));
+                                }
+                            }
+                        }
                     });
                 }
-                x += advance;
+                let _ = leading;
+                x += word_width + space_width;
+                char_offset += token.chars().count();
             }
             consumed_chars += line.chars().count().max(1) as f32;
         }
