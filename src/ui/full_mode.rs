@@ -737,6 +737,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     container(overlay)
         .width(Fill)
         .height(Fill)
-        .padding(0)
+        .padding(iced::Padding { top: TITLEBAR_HEIGHT, right: 0.0, bottom: 0.0, left: 0.0 })
         .into()
 }
