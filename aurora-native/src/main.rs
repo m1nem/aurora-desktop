@@ -1,3 +1,3 @@
-fn main() {
-    println!("AuroraMP native scaffold");
+fn main() -> iced::Result {
+    aurora_native::run()
 }
