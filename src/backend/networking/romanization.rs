@@ -43,6 +43,7 @@ fn is_cyrillic(ch: char) -> bool { ('\u{0400}'..='\u{04FF}').contains(&ch) }
 fn is_hiragana(ch: char) -> bool { ('\u{3040}'..='\u{309F}').contains(&ch) }
 fn is_katakana(ch: char) -> bool { ('\u{30A0}'..='\u{30FF}').contains(&ch) || ('\u{31F0}'..='\u{31FF}').contains(&ch) }
 fn is_han(ch: char) -> bool { ('\u{4E00}'..='\u{9FFF}').contains(&ch) || ('\u{3400}'..='\u{4DBF}').contains(&ch) || ('\u{20000}'..='\u{2A6DF}').contains(&ch) }
+fn is_japanese_marker(ch: char) -> bool { matches!(ch, '々' | '〆' | 'ヶ' | 'ヵ' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ') }
 fn is_hangul(ch: char) -> bool { ('\u{AC00}'..='\u{D7AF}').contains(&ch) || ('\u{1100}'..='\u{11FF}').contains(&ch) || ('\u{3130}'..='\u{318F}').contains(&ch) }
 
 fn language_from_hint(hint: &str) -> Option<&'static str> {
@@ -144,8 +145,9 @@ pub fn detect(lyrics: &str, language_hint: Option<&str>) -> Detection {
     if counts.hangul >= 1 {
         romanizers.push(Romanizer { kind: "korean".to_string(), language: "kor".to_string() });
     }
-    if counts.han > 0 || kana_count > 0 {
-        if kana_count >= 1 || hint.as_deref() == Some("jpn") {
+    let marker_count = text.chars().filter(|ch| is_japanese_marker(*ch)).count();
+    if counts.han > 0 || kana_count > 0 || marker_count > 0 {
+        if kana_count >= 1 || marker_count >= 1 || hint.as_deref() == Some("jpn") {
             romanizers.push(Romanizer { kind: "japanese".to_string(), language: "jpn".to_string() });
         } else if hint.as_deref() == Some("cmn") || counts.han >= 1 {
             romanizers.push(Romanizer { kind: "chinese".to_string(), language: "cmn".to_string() });
@@ -279,50 +281,18 @@ fn romanize_kana_run(text: &str) -> String {
 fn has_japanese_script(ch: char) -> bool { is_han(ch) || is_hiragana(ch) || is_katakana(ch) }
 
 fn romanize_japanese(text: &str) -> (String, bool) {
-    use pinyin::{Pinyin, ToPinyin};
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::new();
-    let mut kana = String::new();
-    let mut incomplete = false;
-    let flush_kana = |out: &mut String, kana: &mut String| {
-        if kana.is_empty() { return; }
-        let converted = romanize_kana_run(kana);
-        if !out.is_empty() && !out.ends_with(' ') && !converted.starts_with(' ') {
-            let last = out.chars().last().unwrap_or(' ');
-            let first = converted.chars().next().unwrap_or(' ');
-            if last.is_ascii_alphanumeric() && first.is_ascii_alphanumeric() { out.push(' '); }
-        }
-        out.push_str(&converted);
-        kana.clear();
-    };
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if is_hiragana(ch) || is_katakana(ch) {
-            kana.push(ch); i += 1; continue;
-        }
-        flush_kana(&mut out, &mut kana);
-        if is_han(ch) {
-            if let Some(p) = ch.to_pinyin() {
-                let reading = p.with_tone();
-                if !out.is_empty() { let last = out.chars().last().unwrap_or(' '); if last.is_ascii_alphanumeric() { out.push(' '); } }
-                out.push_str(reading);
-            } else {
-                incomplete = true;
-                out.push(ch);
-            }
-            i += 1; continue;
-        }
-        if ch.is_ascii_punctuation() || ch.is_whitespace() || "。、，．！？…・「」『』（）".contains(ch) {
-            if !out.is_empty() && ch.is_whitespace() && !out.ends_with(' ') { out.push(' '); }
-            else { out.push(ch); }
-        } else {
-            out.push(ch);
-        }
-        i += 1;
-    }
-    flush_kana(&mut out, &mut kana);
-    let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ").replace(" ,", ",").replace(" .", ".").replace(" !", "!").replace(" ?", "?");
+    // Offline pure-Rust morphological reading: yomikata -> Lindera + embedded IPADIC.
+    // No Mandarin pinyin fallback is ever used for Japanese.
+    let converted = yomikata::romaji(text);
+    let cleaned = converted
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" ,", ",")
+        .replace(" .", ".")
+        .replace(" !", "!")
+        .replace(" ?", "?");
+    let incomplete = cleaned.chars().any(|c| has_japanese_script(c) || is_japanese_marker(c));
     (cleaned, incomplete)
 }
 
@@ -531,6 +501,27 @@ mod tests {
         assert!(!result.lines[0].chars().any(|c| is_han(c) || is_hiragana(c) || is_katakana(c)), "kanji line must be romanized: {}", result.lines[0]);
         assert!(!result.lines[0].trim().is_empty());
         assert!(result.lines[1].contains("mata"));
+    }
+
+    #[test]
+    fn japanese_song_kanji_uses_japanese_readings_not_pinyin() {
+        let lyrics = "一二三四五分\n時々本当に寝たい\n僕の名前は\n人々\n日々\n東京\nHello 東京";
+        let detection = detect(lyrics, None);
+        assert_eq!(detection.romanizers[0].kind, "japanese");
+        let lines: Vec<String> = lyrics.lines().map(str::to_string).collect();
+        let result = romanize_lines(&lines, &detection);
+        let all = result.lines.join("\n");
+        for bad in ["ī", "è", "ā", "ì", "ǔ", "ē", "í", "ě", "ǐ", "qǐn", "yī", "shí", "々"] {
+            assert!(!all.contains(bad), "Japanese output must not contain {bad}: {all}");
+        }
+        assert!(result.lines[0].contains("ichi") && result.lines[0].contains("go") && result.lines[0].contains("fun"), "count line: {}", result.lines[0]);
+        assert!(result.lines[1].contains("tokidoki") || result.lines[1].contains("toki doki"), "tokidoki: {}", result.lines[1]);
+        assert!(result.lines[1].contains("netai"), "netai: {}", result.lines[1]);
+        assert!(result.lines[2].contains("boku") && result.lines[2].contains("namae"), "name: {}", result.lines[2]);
+        assert!(result.lines[3].contains("hitobito"), "hitobito: {}", result.lines[3]);
+        assert!(result.lines[4].contains("hibi"), "hibi: {}", result.lines[4]);
+        assert!(result.lines[5].contains("toukyou") || result.lines[5].contains("tokyo"), "tokyo: {}", result.lines[5]);
+        assert!(result.lines[6].contains("Hello"), "mixed Latin kept: {}", result.lines[6]);
     }
 
     #[test]
