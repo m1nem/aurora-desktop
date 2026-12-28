@@ -67,6 +67,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
+    let glass_effects = glass && app.settings.glass_effects;
     let g = t.glass;
 
     let title = app
@@ -523,6 +524,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         container(volume_inner).padding([4, 0]).into()
     };
 
+    let seek_row = iced::widget::mouse_area(seek_row).on_scroll(Message::TimelineScrolled);
+    let volume = iced::widget::mouse_area(volume).on_scroll(Message::VolumeScrolled);
     let controls = container(
         column![transport, seek_row, volume]
             .spacing(8)
@@ -574,7 +577,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     // Build the stage with embedded, clipped canvas behind controls.
     let mut stage_layers: Vec<Element<'_, Message>> = Vec::new();
-    if glass {
+    if glass_effects {
         let glow_program = StageGlowProgram {
             glow: c(g.accent_glow),
             aurora: c(g.aurora_2),
@@ -618,7 +621,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             if glass {
                 container::Style {
                     text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(t.bg.mix(g.accent, 0.24)))),
+                    background: Some(Background::Color(c(if glass_effects { t.bg.mix(g.accent, 0.24) } else { t.bg }))),
                     border: Border {
                         color: c(Rgba::rgba(0, 0, 0, 0.0)),
                         width: 0.0,
@@ -682,7 +685,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             })
             .into(),
     ];
-    if glass {
+    if glass_effects {
         bg_layers.push(
             image(app.aurora_backdrop.clone())
                 .width(Fill)
@@ -691,6 +694,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .opacity(0.35_f32)
                 .into(),
         );
+        if let Some(cover) = &app.cover {
+            bg_layers.push(
+                image(cover.clone())
+                    .width(Fill)
+                    .height(Fill)
+                    .content_fit(ContentFit::Cover)
+                    .opacity(0.22_f32)
+                    .into(),
+            );
+        }
     }
     bg_layers.push(content.into());
     let overlay = container(stack(bg_layers))

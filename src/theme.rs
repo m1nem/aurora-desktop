@@ -428,6 +428,37 @@ impl Tokens {
         }
     }
 
+    /// Converts the Glass token set to crisp opaque matte surfaces with zero
+    /// blur/glow alpha for the `Glass Effects` OFF state.
+    pub fn solid_glass(mut self) -> Self {
+        let base = self.glass.surface_solid;
+        let panel_mix = self.bg.mix(self.text, if self.dark { 0.085 } else { 0.03 });
+        let row_mix = self.bg.mix(self.text, if self.dark { 0.11 } else { 0.04 });
+        let row_hover = self.bg.mix(self.text, if self.dark { 0.17 } else { 0.06 });
+        let input = self.input;
+        self.glass.surface = panel_mix;
+        self.glass.surface_strong = panel_mix;
+        self.glass.surface_solid = base.mix(panel_mix, 0.35);
+        self.glass.input = input;
+        self.glass.row = row_mix;
+        self.glass.row_hover = row_hover;
+        self.glass.highlight = Rgba::rgba(255, 255, 255, 0.04);
+        self.glass.shadow = Rgba::rgba(0, 0, 0, if self.dark { 0.35 } else { 0.12 });
+        self.glass.text = self.text;
+        self.glass.text_bright = self.text_bright;
+        self.glass.text_muted = self.text_muted;
+        self.glass.text_dim = self.text_dim;
+        self.glass.accent_soft = panel_mix.mix(self.accent, 0.18);
+        self.glass.accent_glow = self.accent.with_alpha(0.0);
+        self.glass.aurora_1 = self.bg.with_alpha(0.0);
+        self.glass.aurora_2 = self.bg.with_alpha(0.0);
+        self.glass.aurora_3 = self.bg.with_alpha(0.0);
+        self.glass.modal = self.glass.surface_solid;
+        self.glass.scrim = Rgba::rgba(0, 0, 0, 0.72);
+        self.glass.modal_border = self.glass.border_strong;
+        self
+    }
+
     pub fn from_theme(theme: ThemeId, background: Option<&str>, accent: Option<&str>, font_size: u32) -> Self {
         let preset = theme.preset();
         Self::from_palette(

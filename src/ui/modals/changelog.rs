@@ -92,10 +92,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             left: t.s(1.5),
         })
         .width(Fill)
-        .style(move |_| container::Style {
-            border: Border { color: c(g.border), width: 1.0, radius: 0.0.into() },
-            ..Default::default()
-        })
+        .style(move |_| container::Style { border: Border::default(), ..Default::default() })
     } else {
         container(
             row![
@@ -120,10 +117,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         )
         .padding(t.s(1.25))
         .width(Fill)
-        .style(move |_| container::Style {
-            border: Border { color: c(t.border), width: 1.0, radius: 0.0.into() },
-            ..Default::default()
-        })
+        .style(move |_| container::Style { border: Border::default(), ..Default::default() })
     };
 
     let mut body_children: Vec<Element<'_, Message>> = Vec::new();
@@ -285,7 +279,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         background: Some(Background::Color(c(g.accent))),
                         text_color: c(g.accent_contrast),
                         border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() },
-                        shadow: Shadow { color: c(g.accent_glow), offset: Vector::new(0.0, 8.0), blur_radius: 28.0 },
+                        shadow: Shadow { color: c(g.accent_glow).scale_alpha(0.35), offset: Vector::new(0.0, 3.0), blur_radius: 10.0 },
                         snap: true,
                     }),
                 )
@@ -304,10 +298,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Fill),
     )
     .width(Fill)
-    .style(move |_| container::Style {
-        border: Border { color: c(if glass { g.border } else { t.border }), width: 1.0, radius: 0.0.into() },
-        ..Default::default()
-    });
+    .style(move |_| container::Style { border: Border::default(), ..Default::default() });
 
     let panel_col = column![header, body, footer]
         .width(Length::Fixed(640.0));
@@ -318,7 +309,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             if glass {
                 container::Style {
                     text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(g.modal))),
+                    background: Some(Background::Color(c(g.surface_solid))),
                     border: Border { color: c(g.modal_border), width: 1.0, radius: 20.0.into() },
                     shadow: Shadow { color: Color::from_rgba8(0, 0, 0, 0.4), offset: Vector::new(0.0, 18.0), blur_radius: 44.0 },
                     snap: true,
@@ -342,9 +333,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding(24)
         .style(move |_| container::Style {
             background: Some(Background::Color(if glass {
-                c(g.scrim)
+                Color::from_rgba(2.0 / 255.0, 5.0 / 255.0, 10.0 / 255.0, 0.84)
             } else {
-                Color::from_rgba8(0, 0, 0, 0.75)
+                Color::from_rgba8(0, 0, 0, 0.78)
             })),
             ..Default::default()
         })
@@ -355,7 +346,7 @@ fn close_button<'a>(app: &'a App, glass: bool) -> Element<'a, Message> {
     let t = app.tokens;
     let g = t.glass;
     let content: Element<'a, Message> = if glass {
-        icon(icons::X, 16.0, c(g.text_muted))
+        icon(icons::X, 12.0, c(g.text_muted))
     } else {
         iced::widget::text("[ CLOSE ]")
             .size(10.0)
@@ -365,7 +356,7 @@ fn close_button<'a>(app: &'a App, glass: bool) -> Element<'a, Message> {
     };
     let mut b = button(content).on_press(Message::DismissChangelog);
     if glass {
-        return b.width(34).height(34).padding(0).style(move |_, status| {
+        return b.width(26).height(26).padding(7).style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: Some(Background::Color(c(g.row))),

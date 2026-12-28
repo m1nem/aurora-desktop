@@ -216,7 +216,7 @@ pub fn add_to_playlist_panel<'a>(app: &'a App, track_id: &str) -> Element<'a, Me
         .into();
         list = list.push(item);
     }
-    let input = text_input("New playlist name...", &app.add_menu_new_name)
+    let input = text_input("New playlist name...", &app.add_menu_new_name).id("aurora-add-menu-new")
         .on_input(Message::AddMenuNewNameChanged)
         .on_submit(Message::CreatePlaylistAndAdd(track_id.to_string()))
         .padding(iced::Padding {

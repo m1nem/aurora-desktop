@@ -506,7 +506,7 @@ fn glass_home(app: &App) -> Element<'_, Message> {
         })
         .collect();
 
-    let filter_input = text_input("Filter title or artist...", &app.home_filter)
+    let filter_input = text_input("Filter title or artist...", &app.home_filter).id("aurora-home-filter")
         .on_input(Message::HomeFilterChanged)
         .padding(0)
         .size(12.0)
@@ -870,7 +870,7 @@ fn terminal_home(app: &App) -> Element<'_, Message> {
                 list_col = list_col.push(add_to_playlist_panel(app, &track.id));
             }
         }
-        let filter_input = text_input("Filter title or artist...", &app.home_filter)
+        let filter_input = text_input("Filter title or artist...", &app.home_filter).id("aurora-home-filter")
             .on_input(Message::HomeFilterChanged)
             .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
             .size(t.xs())

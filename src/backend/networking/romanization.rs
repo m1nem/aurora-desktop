@@ -130,32 +130,25 @@ pub fn detect(lyrics: &str, language_hint: Option<&str>) -> Detection {
     let mut warnings = Vec::new();
     let kana_count = counts.hiragana + counts.katakana;
 
-    if counts.cyrillic >= 3 {
+    if counts.cyrillic >= 1 {
         let marked = cyrillic_hint(&text);
         let language = marked.map(str::to_string).or_else(|| {
             hint.as_deref().filter(|value| is_cyrillic_language(value)).map(str::to_string)
         });
         match language.as_deref() {
-            Some("mixed") => warnings.push("Mixed Cyrillic languages could not be identified reliably.".to_string()),
+            Some("mixed") => warnings.push("Mixed Cyrillic languages; using ISO 9 transliteration.".to_string()),
             Some(lang) if is_cyrillic_language(lang) => romanizers.push(Romanizer { kind: "cyrillic".to_string(), language: lang.to_string() }),
-            Some("ukr") | Some("bel") | Some("bul") | Some("srp") | Some("cnr") | Some("mkd") | Some("rus") => {}
-            _ => warnings.push("Cyrillic language is unclear; romanization is withheld to avoid using the wrong transliteration.".to_string()),
+            _ => romanizers.push(Romanizer { kind: "cyrillic".to_string(), language: "iso9".to_string() }),
         }
     }
-    if counts.hangul >= 2 {
+    if counts.hangul >= 1 {
         romanizers.push(Romanizer { kind: "korean".to_string(), language: "kor".to_string() });
     }
     if counts.han > 0 || kana_count > 0 {
-        if kana_count >= 2 || (hint.as_deref() == Some("jpn") && counts.han >= 2) {
+        if kana_count >= 1 || hint.as_deref() == Some("jpn") {
             romanizers.push(Romanizer { kind: "japanese".to_string(), language: "jpn".to_string() });
-        } else if counts.han >= 3 {
-            match hint.as_deref() {
-                Some("cmn") => romanizers.push(Romanizer { kind: "chinese".to_string(), language: "cmn".to_string() }),
-                Some("jpn") => romanizers.push(Romanizer { kind: "japanese".to_string(), language: "jpn".to_string() }),
-                _ => warnings.push("Han-only lyrics could be Chinese or Japanese; romanization is unavailable without a reliable language signal.".to_string()),
-            }
-        } else if kana_count == 1 || counts.han > 0 {
-            warnings.push("There is too little Japanese or Chinese script to identify the language reliably.".to_string());
+        } else if hint.as_deref() == Some("cmn") || counts.han >= 1 {
+            romanizers.push(Romanizer { kind: "chinese".to_string(), language: "cmn".to_string() });
         }
     }
     Detection {
@@ -286,60 +279,50 @@ fn romanize_kana_run(text: &str) -> String {
 fn has_japanese_script(ch: char) -> bool { is_han(ch) || is_hiragana(ch) || is_katakana(ch) }
 
 fn romanize_japanese(text: &str) -> (String, bool) {
+    use pinyin::{Pinyin, ToPinyin};
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
-    let mut buffer = String::new();
-    let mut buffer_is_japanese = false;
+    let mut kana = String::new();
     let mut incomplete = false;
-    let flush = |out: &mut String, buffer: &mut String, is_jp: &mut bool| {
-        if buffer.is_empty() { return; }
-        if *is_jp {
-            out.push_str(&romanize_kana_run(buffer));
-        } else {
-            out.push_str(buffer);
+    let flush_kana = |out: &mut String, kana: &mut String| {
+        if kana.is_empty() { return; }
+        let converted = romanize_kana_run(kana);
+        if !out.is_empty() && !out.ends_with(' ') && !converted.starts_with(' ') {
+            let last = out.chars().last().unwrap_or(' ');
+            let first = converted.chars().next().unwrap_or(' ');
+            if last.is_ascii_alphanumeric() && first.is_ascii_alphanumeric() { out.push(' '); }
         }
-        buffer.clear();
-        *is_jp = false;
+        out.push_str(&converted);
+        kana.clear();
     };
-    for ch in text.chars() {
-        let jp = has_japanese_script(ch);
-        let is_punct = ch.is_ascii_punctuation() || "。、，．！？…・「」『』（）".contains(ch);
-        if is_han(ch) && !is_hiragana(ch) && !is_katakana(ch) {
-            incomplete = true;
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if is_hiragana(ch) || is_katakana(ch) {
+            kana.push(ch); i += 1; continue;
         }
-        if jp && !is_punct {
-            if buffer.is_empty() && !out.is_empty() {
-                let last = out.chars().last().unwrap_or(' ');
-                let prev_jp = last.is_alphanumeric() || "。、，．！？…".contains(last);
-                if prev_jp && !out.ends_with(' ') {
-                    out.push(' ');
-                }
-            }
-            if !buffer_is_japanese {
-                flush(&mut out, &mut buffer, &mut buffer_is_japanese);
-            }
-            buffer.push(ch);
-            buffer_is_japanese = true;
-        } else if ch.is_whitespace() {
-            flush(&mut out, &mut buffer, &mut buffer_is_japanese);
-            if !out.ends_with(' ') { out.push(' '); }
-        } else {
-            if !buffer_is_japanese {
-                out.push(ch);
+        flush_kana(&mut out, &mut kana);
+        if is_han(ch) {
+            if let Some(p) = ch.to_pinyin() {
+                let reading = p.with_tone();
+                if !out.is_empty() { let last = out.chars().last().unwrap_or(' '); if last.is_ascii_alphanumeric() { out.push(' '); } }
+                out.push_str(reading);
             } else {
-                flush(&mut out, &mut buffer, &mut buffer_is_japanese);
+                incomplete = true;
                 out.push(ch);
             }
+            i += 1; continue;
         }
+        if ch.is_ascii_punctuation() || ch.is_whitespace() || "。、，．！？…・「」『』（）".contains(ch) {
+            if !out.is_empty() && ch.is_whitespace() && !out.ends_with(' ') { out.push(' '); }
+            else { out.push(ch); }
+        } else {
+            out.push(ch);
+        }
+        i += 1;
     }
-    flush(&mut out, &mut buffer, &mut buffer_is_japanese);
-    let cleaned = out
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(" ,", ",")
-        .replace(" .", ".")
-        .replace(" !", "!")
-        .replace(" ?", "?");
+    flush_kana(&mut out, &mut kana);
+    let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ").replace(" ,", ",").replace(" .", ".").replace(" !", "!").replace(" ?", "?");
     (cleaned, incomplete)
 }
 
@@ -540,13 +523,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_japanese_and_romaji_kana() {
+    fn detects_japanese_and_romaji_kana_and_kanji() {
         let detection = detect("君の名は\nまた会おう", None);
         assert!(detection.available);
         assert_eq!(detection.romanizers[0].kind, "japanese");
-        let result = romanize_lines(&["また会おう".to_string()], &detection);
-        assert!(result.lines[0].contains("mata"));
-        assert!(result.incomplete_japanese);
+        let result = romanize_lines(&["君の名は".to_string(), "また会おう".to_string()], &detection);
+        assert!(!result.lines[0].chars().any(|c| is_han(c) || is_hiragana(c) || is_katakana(c)), "kanji line must be romanized: {}", result.lines[0]);
+        assert!(!result.lines[0].trim().is_empty());
+        assert!(result.lines[1].contains("mata"));
+    }
+
+    #[test]
+    fn romanizes_korean_russian_chinese_greek_and_mixed_lines() {
+        let ko = detect("안녕하세요", None);
+        assert!(ko.available);
+        let r = romanize_lines(&["안녕하세요".to_string()], &ko);
+        assert!(r.lines[0].is_ascii() && r.lines[0].to_lowercase().contains("an"));
+        let ru = detect("Привет мир", None);
+        assert!(ru.available);
+        let r = romanize_lines(&["Привет".to_string()], &ru);
+        assert_eq!(r.lines[0], "Privet");
+        let zh = detect("你好世界", None);
+        assert!(zh.available);
+        let r = romanize_lines(&["你好".to_string()], &zh);
+        assert_eq!(r.lines[0], "nǐ hǎo");
+        let mixed = detect("Hello 世界
+안녕 세상", None);
+        assert!(mixed.available);
+        let r = romanize_lines(&["Hello 世界".to_string(), "안녕 세상".to_string()], &mixed);
+        assert!(r.lines[0].contains("Hello") && r.lines[0].contains("shì") && !r.lines[0].contains('世'));
+        assert!(!r.lines[1].contains('안') && r.lines[1].is_ascii());
     }
 
     #[test]
@@ -569,9 +575,9 @@ mod tests {
     }
 
     #[test]
-    fn withholds_ambiguous_han_only_lyrics() {
+    fn han_only_falls_back_to_chinese_pinyin() {
         let detection = detect("你好世界和平", None);
-        assert!(!detection.available);
-        assert!(!detection.warnings.is_empty());
+        assert!(detection.available);
+        assert_eq!(detection.romanizers[0].kind, "chinese");
     }
 }

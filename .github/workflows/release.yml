@@ -1,0 +1,159 @@
+name: Release Pure-Rust Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libdbus-1-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libfontconfig1-dev libfreetype-dev libssl-dev libsqlite3-dev libvulkan-dev \
+            libgtk-3-bin desktop-file-utils file wget rpm ruby ruby-dev && sudo gem install --no-document fpm
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Package Linux artifacts
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p dist/auroramp-linux-x86_64
+          cp target/release/aurora-native dist/auroramp-linux-x86_64/auroramp
+          cp -r src/assets dist/auroramp-linux-x86_64/assets
+          cp LICENSE README.md dist/auroramp-linux-x86_64/
+          tar -C dist -czf "dist/auroramp-${VER}-linux-x86_64.tar.gz" auroramp-linux-x86_64
+          mkdir -p dist/deb/DEBIAN dist/deb/usr/bin dist/deb/usr/share/applications \
+            dist/deb/usr/share/icons/hicolor/scalable/apps dist/deb/usr/share/pixmaps dist/deb/usr/share/doc/auroramp
+          cp target/release/aurora-native dist/deb/usr/bin/auroramp
+          cp src/assets/icons/logo.svg dist/deb/usr/share/icons/hicolor/scalable/apps/auroramp.svg
+          cp src/assets/icons/icon.png dist/deb/usr/share/pixmaps/auroramp.png
+          cp README.md LICENSE dist/deb/usr/share/doc/auroramp/
+          cat > dist/deb/usr/share/applications/auroramp.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=AuroraMP
+          GenericName=Music Player
+          Comment=Native pure-Rust desktop music player
+          Exec=auroramp %U
+          Icon=auroramp
+          Terminal=false
+          Categories=AudioVideo;Audio;Player;
+          MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/mp4;audio/aac;audio/opus;audio/webm;
+          StartupWMClass=auroramp
+          DESKTOP
+          cat > dist/deb/DEBIAN/control <<EOF
+          Package: auroramp
+          Version: ${VER}
+          Architecture: amd64
+          Maintainer: m1nem
+          Depends: libc6, libasound2t64 | libasound2, libdbus-1-3, libxkbcommon0, libwayland-client0, libx11-6, libfontconfig1, libfreetype6, libssl3t64 | libssl3, libsqlite3-0, xdg-utils
+          Description: Native pure-Rust desktop music player with synced lyrics and visualizer
+          EOF
+          dpkg-deb --build dist/deb "dist/auroramp_${VER}_amd64.deb"
+          mkdir -p dist/rpmroot/usr/bin dist/rpmroot/usr/share/applications dist/rpmroot/usr/share/icons/hicolor/scalable/apps
+          cp target/release/aurora-native dist/rpmroot/usr/bin/auroramp
+          cp src/assets/icons/logo.svg dist/rpmroot/usr/share/icons/hicolor/scalable/apps/auroramp.svg
+          cp dist/deb/usr/share/applications/auroramp.desktop dist/rpmroot/usr/share/applications/
+          fpm -s dir -t rpm -n auroramp -v "${VER}" -C dist/rpmroot --depends alsa-lib --depends dbus-libs --depends libxkbcommon --depends wayland --depends libX11 --depends fontconfig --depends freetype --depends openssl --depends sqlite --depends xdg-utils usr && mv auroramp-*.rpm dist/ || true
+      - name: Build AppImage
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p dist/AppDir/usr/bin dist/AppDir/usr/share/applications dist/AppDir/usr/share/icons/hicolor/scalable/apps
+          cp target/release/aurora-native dist/AppDir/usr/bin/auroramp
+          cp src/assets/icons/logo.svg dist/AppDir/usr/share/icons/hicolor/scalable/apps/auroramp.svg
+          cp dist/deb/usr/share/applications/auroramp.desktop dist/AppDir/usr/share/applications/
+          cp dist/AppDir/usr/share/applications/auroramp.desktop dist/AppDir/auroramp.desktop
+          cp src/assets/icons/logo.svg dist/AppDir/auroramp.svg
+          cat > dist/AppDir/AppRun <<'APPRUN'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/auroramp" "$@"
+          APPRUN
+          chmod +x dist/AppDir/AppRun
+          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -O /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          /tmp/appimagetool --appimage-extract-and-run dist/AppDir "dist/auroramp-${VER}-x86_64.AppImage" || echo "AppImage tool unavailable; tar.gz/deb artifacts still produced"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+
+  windows-x86_64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Windows release
+        run: cargo build --release --locked
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          New-Item -ItemType Directory -Force dist\auroramp | Out-Null
+          Copy-Item target\release\aurora-native.exe dist\auroramp\auroramp.exe
+          Copy-Item LICENSE, README.md dist\auroramp\
+          Compress-Archive -Path dist\auroramp -DestinationPath "dist\auroramp-$ver-windows-x86_64.zip"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+
+  macos:
+    strategy:
+      matrix:
+        include:
+          - runs-on: macos-14
+            target: aarch64-apple-darwin
+            arch: aarch64
+          - runs-on: macos-13
+            target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build macOS release
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Bundle .app
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          APP="dist/AuroraMP.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/aurora-native" "$APP/Contents/MacOS/auroramp"
+          cp src/assets/icons/icon.png "$APP/Contents/Resources/auroramp.png"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>AuroraMP</string>
+            <key>CFBundleDisplayName</key><string>AuroraMP</string>
+            <key>CFBundleIdentifier</key><string>app.auroramp.desktop</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>auroramp</string>
+            <key>CFBundleIconFile</key><string>auroramp.png</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          EOF
+          hdiutil create -volname "AuroraMP" -srcfolder "$APP" -ov -format UDZO "dist/AuroraMP-${VER}-${{ matrix.arch }}.dmg"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.dmg

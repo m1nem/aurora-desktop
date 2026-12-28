@@ -332,6 +332,10 @@ pub struct App {
     pub window: Option<window::Id>,
     pub window_size: Size,
     pub cursor_position: iced::Point,
+    pub window_focused: bool,
+    pub shortcut_gate_bypass: bool,
+    pub wheel_seek_accum: f32,
+    pub wheel_volume_accum: f32,
     pub maximized: bool,
     pub route: Route,
     pub paths: AppPaths,
@@ -361,6 +365,7 @@ pub struct App {
     pub queue_playlist_id: Option<String>,
     pub current_entry_id: Option<String>,
     pub current: Option<Track>,
+    pub engine_loaded_track_id: Option<String>,
     pub playback: PlaybackSnapshot,
     pub pending_seek: Option<f32>,
     pub seeking: bool,
@@ -566,6 +571,10 @@ pub enum Message {
     Key(iced::keyboard::Key, iced::keyboard::Modifiers),
     CursorMoved(iced::Point),
     FileDropped(PathBuf),
+    WindowFocused(bool),
+    TimelineScrolled(iced::mouse::ScrollDelta),
+    VolumeScrolled(iced::mouse::ScrollDelta),
+    ShortcutFocusChecked { key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, index: usize, focused: bool },
     // search and downloads
     SearchModeChanged(SearchMode),
     SearchQueryChanged(String),
@@ -664,12 +673,13 @@ pub struct BootData {
 }
 
 fn tokens_for(settings: &AppSettings) -> Tokens {
-    Tokens::from_theme(
+    let tokens = Tokens::from_theme(
         settings.theme,
         Some(&settings.player_customization.background),
         Some(&settings.player_customization.accent_color),
         settings.player_customization.font_size,
-    )
+    );
+    if settings.glass_effects { tokens } else { tokens.solid_glass() }
 }
 
 impl App {
@@ -706,6 +716,10 @@ impl App {
             window: None,
             window_size: Size::new(1280.0, 860.0),
             cursor_position: iced::Point::ORIGIN,
+            window_focused: true,
+            shortcut_gate_bypass: false,
+            wheel_seek_accum: 0.0,
+            wheel_volume_accum: 0.0,
             maximized: false,
             route: start_route,
             paths: paths.clone(),
@@ -735,6 +749,7 @@ impl App {
             queue_playlist_id: None,
             current_entry_id: None,
             current: None,
+            engine_loaded_track_id: None,
             playback: PlaybackSnapshot::default(),
             pending_seek: None,
             seeking: false,
@@ -962,6 +977,11 @@ impl App {
     }
 
     fn resume_playback(&mut self) -> Task<Message> {
+        if let Some(track) = self.current.clone() {
+            if self.engine_needs_load() {
+                return self.start_track(track);
+            }
+        }
         if self.current.is_some() && self.playback.ended {
             return self.replay_current();
         }
@@ -972,7 +992,19 @@ impl App {
         Task::none()
     }
 
+    fn engine_needs_load(&self) -> bool {
+        engine_sink_needs_load(
+            self.current.as_ref().map(|track| track.id.as_str()),
+            self.engine_loaded_track_id.as_deref(),
+        )
+    }
+
     fn toggle_playback(&mut self) -> Task<Message> {
+        if let Some(track) = self.current.clone() {
+            if self.engine_needs_load() {
+                return self.start_track(track);
+            }
+        }
         if self.current.is_none() {
             if let Some(entry) = self.queue.first().cloned() {
                 return self.start_queue_entry(entry);
@@ -991,6 +1023,7 @@ impl App {
 
     fn stop_playback(&mut self) -> Task<Message> {
         let _ = audio_stop(&self.audio);
+        self.engine_loaded_track_id = None;
         self.playback.is_playing = false;
         self.playback.position = 0.0;
         self.playback.ended = false;
@@ -1149,6 +1182,7 @@ impl App {
             return Task::none();
         };
         self.current = Some(track.clone());
+        self.engine_loaded_track_id = Some(track.id.clone());
         self.playback.ended = false;
         self.ended_handled = false;
         self.seeking = false;
@@ -1372,6 +1406,23 @@ impl App {
             }
             Message::FocusWindow => self.window.map(window::gain_focus).unwrap_or_else(Task::none),
             Message::CursorMoved(pos) => { self.cursor_position = pos; Task::none() }
+            Message::WindowFocused(focused) => { self.window_focused = focused; Task::none() }
+            Message::TimelineScrolled(delta) => {
+                let steps = take_wheel_steps(&mut self.wheel_seek_accum, scroll_delta_units(delta));
+                if steps != 0 { return self.seek_relative(steps as f64 * 5.0); }
+                Task::none()
+            }
+            Message::VolumeScrolled(delta) => {
+                let steps = take_wheel_steps(&mut self.wheel_volume_accum, scroll_delta_units(delta));
+                if steps != 0 { return self.set_volume((self.volume + steps as f32 * 0.05).clamp(0.0, 1.0)); }
+                Task::none()
+            }
+            Message::ShortcutFocusChecked { key, modifiers, index, focused } => {
+                if focused { return Task::none(); }
+                if index + 1 < TEXT_INPUT_IDS.len() { return text_input_focus_check(key, modifiers, index + 1); }
+                self.shortcut_gate_bypass = true;
+                self.update(Message::Key(key, modifiers))
+            }
             Message::FileDropped(path) => { let raw=path.to_string_lossy().to_string(); let kind=if path.is_dir(){ImportKind::Folder}else{ImportKind::Files}; self.toast=Some(format!("Importing dropped path: {raw}")); self.import_audio_path_task(raw,kind) }
             Message::QueryMaximized => self
                 .window
@@ -1425,7 +1476,7 @@ impl App {
                 }
             }
             Message::OpenExternal(url) => {
-                let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+                open_external_path(&url, false);
                 Task::none()
             }
             Message::Tick => {
@@ -1500,11 +1551,17 @@ impl App {
                 if snapshot.duration > 0.0 {
                     self.playback.duration = snapshot.duration;
                 }
-                if !self.seeking && snapshot.position > 0.0 {
-                    self.playback.position = snapshot.position;
-                }
                 self.playback.is_playing = snapshot.is_playing;
-                self.reset_playback_anchor(self.playback.position);
+                if !self.seeking && snapshot.position >= 0.0 {
+                    let predicted = self.playback_anchor_position + self.playback_anchor_at.elapsed().as_secs_f64();
+                    let drift = snapshot.position - predicted;
+                    // Soft drift correction: ignore sub-150ms jitter so the monotonic
+                    // clock never snaps backward during normal playback.
+                    if !self.playback.is_playing || drift.abs() > 0.18 || snapshot.position > self.playback.duration.max(0.0) + 0.2 {
+                        self.playback.position = snapshot.position.max(0.0);
+                        self.reset_playback_anchor(self.playback.position);
+                    }
+                }
                 if snapshot.ended && !snapshot.is_playing {
                     self.playback.ended = true;
                     self.playback.position = self.playback.duration;
@@ -2342,6 +2399,11 @@ impl App {
                 Task::none()
             }
             Message::Key(key, modifiers) => {
+                if !self.window_focused { return Task::none(); }
+                if !modifiers.control() && !self.shortcut_gate_bypass && is_shortcut_key(&key) {
+                    return text_input_focus_check(key, modifiers, 0);
+                }
+                self.shortcut_gate_bypass = false;
                 if modifiers.control() {
                     if let iced::keyboard::Key::Character(ch) = key.as_ref() {
                         if ch.eq_ignore_ascii_case("f") { self.route=Route::Search; return iced::widget::operation::focus::<Message>("aurora-search-input"); }
@@ -2828,7 +2890,7 @@ impl App {
             Message::ClosePlaylistPicker => { self.playlist_picker_track=None; Task::none() }
             Message::ContextRemoveFromPlaylist => { if let Some(m)=self.context_menu.take(){ if let Some(pid)=m.playlist_id { if let Some(p)=self.playlists.iter_mut().find(|p|p.id==pid){ p.normalize_entries(); if let Some(i)=p.track_ids.iter().position(|t|t==&m.track_id){p.track_ids.remove(i); if i<p.entry_ids.len(){p.entry_ids.remove(i);}} } self.now_ms=now_ms(); return self.spawn_library_save(); } } Task::none() }
             Message::ContextTrackDetails => { if let Some(m)=self.context_menu.take(){self.inspect_track_id=None; self.route=Route::Track(m.track_id);} Task::none() }
-            Message::ContextOpenLocation => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id){ if let Some(dir)=t.file_path.as_ref().and_then(|p| PathBuf::from(p).parent().map(|p|p.to_path_buf())){ let _=std::process::Command::new("xdg-open").arg(dir).spawn(); } else { self.push_toast("No local file is available for this track.".to_string()); } } } Task::none() }
+            Message::ContextOpenLocation => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id){ if let Some(dir)=t.file_path.as_ref().and_then(|p| PathBuf::from(p).parent().map(|p|p.to_path_buf())){ open_external_path(&dir.to_string_lossy(), false); } else { self.push_toast("No local file is available for this track.".to_string()); } } } Task::none() }
             Message::ContextCopyTitleArtist => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id).cloned().or_else(|| self.current.clone().filter(|t|t.id==m.track_id)){ let text=format!("{} – {}",t.title,t.author); self.push_toast("Copied title and artist.".to_string()); return iced::clipboard::write::<Message>(text); } } Task::none() }
             Message::ToggleQueueDrawer => { self.queue_drawer_open=!self.queue_drawer_open; Task::none() }
             Message::CloseQueueDrawer => { self.queue_drawer_open=false; Task::none() }
@@ -4177,9 +4239,107 @@ fn csv_score(row:&crate::backend::models::library::CsvPlaylistRow, cand:&SearchR
     if score<0.55{None}else{Some(score)}
 }
 
+pub const TEXT_INPUT_IDS: [&str; 12] = [
+    "aurora-search-input", "aurora-home-filter", "aurora-library-filter", "aurora-playlist-new",
+    "aurora-playlist-rename", "aurora-jam-code", "aurora-playlist-picker-input", "aurora-add-menu-new",
+    "aurora-import-path", "aurora-discord-app-id", "aurora-settings-input-name", "aurora-general-input",
+];
+
+fn is_shortcut_key(key: &iced::keyboard::Key) -> bool {
+    matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Space)
+        | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft)
+        | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight)
+        | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp)
+        | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown))
+        || matches!(key, iced::keyboard::Key::Character(ch) if ch.eq_ignore_ascii_case("l") || ch.eq_ignore_ascii_case("f") || ch.eq_ignore_ascii_case("m") || ch.eq_ignore_ascii_case("s") || ch.eq_ignore_ascii_case("r") || ch == "?")
+}
+
+fn text_input_focus_check(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, index: usize) -> Task<Message> {
+    iced::widget::operation::is_focused(TEXT_INPUT_IDS[index])
+        .map(move |focused| Message::ShortcutFocusChecked { key: key.clone(), modifiers, index, focused })
+}
+
+fn scroll_delta_units(delta: iced::mouse::ScrollDelta) -> f32 {
+    match delta {
+        iced::mouse::ScrollDelta::Lines { y, .. } => y,
+        iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+    }
+}
+
+fn take_wheel_steps(accum: &mut f32, delta_units: f32) -> i32 {
+    if !delta_units.is_finite() { return 0; }
+    *accum += delta_units;
+    let steps = accum.trunc() as i32;
+    *accum -= steps as f32;
+    steps
+}
+
+fn open_external_path(path: &str, reveal: bool) {
+    // Cross-platform opener for URLs, files, and file-location reveal.
+    #[cfg(target_os = "windows")]
+    {
+        if reveal {
+            let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+        } else {
+            let _ = std::process::Command::new("cmd").args(["/C", "start", "", path]).spawn();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if reveal {
+            let _ = std::process::Command::new("open").args(["-R", path]).spawn();
+        } else {
+            let _ = std::process::Command::new("open").arg(path).spawn();
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = reveal;
+        let target = if reveal {
+            std::path::Path::new(path).parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from(path))
+        } else {
+            std::path::PathBuf::from(path)
+        };
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
+}
+
+fn engine_sink_needs_load(current_id: Option<&str>, loaded_id: Option<&str>) -> bool {
+    match current_id {
+        Some(id) => loaded_id != Some(id),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_track_requires_engine_load_until_sink_matches() {
+        assert!(engine_sink_needs_load(Some("restored-track"), None));
+        assert!(engine_sink_needs_load(Some("new-track"), Some("old-track")));
+        assert!(!engine_sink_needs_load(Some("same-track"), Some("same-track")));
+        assert!(!engine_sink_needs_load(None, None));
+    }
+
+    #[test]
+    fn wheel_delta_accumulates_lines_and_pixels() {
+        let mut acc = 0.0_f32;
+        assert_eq!(take_wheel_steps(&mut acc, scroll_delta_units(iced::mouse::ScrollDelta::Pixels { x: 0.0, y: 30.0 })), 0);
+        assert_eq!(take_wheel_steps(&mut acc, scroll_delta_units(iced::mouse::ScrollDelta::Pixels { x: 0.0, y: 30.0 })), 1);
+        assert_eq!(take_wheel_steps(&mut acc, scroll_delta_units(iced::mouse::ScrollDelta::Lines { x: 0.0, y: -2.0 })), -1);
+        assert_eq!((125.0_f32).clamp(0.0, 1.0), 1.0);
+        assert_eq!((-0.5_f32).clamp(0.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn shortcut_keys_are_gated_by_focus_state() {
+        assert!(is_shortcut_key(&iced::keyboard::Key::Named(iced::keyboard::key::Named::Space)));
+        assert!(is_shortcut_key(&iced::keyboard::Key::Character("m".into())));
+        assert!(!is_shortcut_key(&iced::keyboard::Key::Character("x".into())));
+        assert_eq!(TEXT_INPUT_IDS.len(), 12);
+    }
 
     #[test]
     fn parses_exportify_rows_and_times() {

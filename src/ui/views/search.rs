@@ -239,7 +239,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else {
         "Search tracks and artists on YouTube Music..."
     };
-    let input = text_input(placeholder, &app.search_query)
+    let input = text_input(placeholder, &app.search_query).id("aurora-search-input")
         .on_input(Message::SearchQueryChanged)
         .on_submit(Message::SearchSubmit)
         .padding(if glass {

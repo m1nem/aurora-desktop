@@ -77,6 +77,8 @@ fn subscription(app: &App) -> Subscription<Message> {
         iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => Some(Message::Key(key, modifiers)),
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::CursorMoved(position)),
         iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+        iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused(true)),
+        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowFocused(false)),
         _ => None,
     });
     let mut subscriptions = vec![
@@ -84,6 +86,6 @@ fn subscription(app: &App) -> Subscription<Message> {
         event_sub,
         iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size)),
     ];
-    if app.full_mode_open || app.lyrics.open { subscriptions.push(iced::window::frames().map(|_| Message::Frame)); }
+    if app.playback.is_playing && (app.full_mode_open || app.lyrics.open || app.settings.visualization_enabled && app.full_mode_open) { subscriptions.push(iced::window::frames().map(|_| Message::Frame)); }
     Subscription::batch(subscriptions)
 }

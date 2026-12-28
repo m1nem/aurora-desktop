@@ -31,7 +31,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ),
     };
 
-    let input = text_input(placeholder, &app.import_path_value)
+    let input = text_input(placeholder, &app.import_path_value).id("aurora-import-path")
         .on_input(Message::ImportPathChanged)
         .on_submit(Message::ImportConfirm)
         .padding(iced::Padding {

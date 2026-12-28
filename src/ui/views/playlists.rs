@@ -162,7 +162,7 @@ fn no_selection(app: &App) -> Element<'_, Message> {
     let glass = mode == UiMode::Glass;
     let g = t.glass;
 
-    let new_input = text_input("New playlist name...", &app.playlist_new_name)
+    let new_input = text_input("New playlist name...", &app.playlist_new_name).id("aurora-playlist-new")
         .on_input(Message::PlaylistNewNameChanged)
         .on_submit(Message::CreatePlaylist)
         .padding(iced::Padding {
@@ -617,7 +617,7 @@ fn selected_playlist_view<'a>(
         space().width(0).into()
     };
     let name_widget: Element<'_, Message> = if app.playlist_renaming.as_deref() == Some(playlist.id.as_str()) {
-        let input = text_input("", &app.playlist_rename_value)
+        let input = text_input("", &app.playlist_rename_value).id("aurora-playlist-rename")
             .on_input(Message::RenameValueChanged)
             .on_submit(Message::RenameCommit)
             .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })

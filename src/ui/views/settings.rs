@@ -452,7 +452,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .into()
     };
-    let app_id_input = text_input(DEFAULT_DISCORD_APP_ID, &app.settings.discord_custom_app_id)
+    let app_id_input = text_input(DEFAULT_DISCORD_APP_ID, &app.settings.discord_custom_app_id).id("aurora-discord-app-id")
         .on_input(Message::SetDiscordCustomAppId)
         .padding(iced::Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 })
         .size(t.xs())

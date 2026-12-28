@@ -360,7 +360,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             app.jam_listeners,
             if app.jam_listeners == 1 { "" } else { "s" }
         );
-        let jam_input = text_input("jam-abc123", &app.jam_join_id)
+        let jam_input = text_input("jam-abc123", &app.jam_join_id).id("aurora-jam-code")
             .on_input(Message::JamJoinIdChanged)
             .on_submit(Message::JamJoin)
             .padding(if glass { [8, 12] } else { [6, 9] })

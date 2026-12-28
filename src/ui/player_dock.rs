@@ -219,6 +219,7 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .width(Fill);
 
+    let progress = iced::widget::mouse_area(progress).on_scroll(Message::TimelineScrolled);
     let center: Element<'_, Message> = container(
         column![transport, progress]
             .spacing(t.s(0.375))
@@ -336,7 +337,7 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     let volume_el: Element<'_, Message> = if compact_dock {
         space().width(0).into()
     } else {
-        volume_box.into()
+        iced::widget::mouse_area(volume_box).on_scroll(Message::VolumeScrolled).into()
     };
     let liked = app.current.as_ref().map(|tr| app.is_track_liked(&tr.id)).unwrap_or(false);
     let queue_btn = icon_btn(icons::LIST_MUSIC, 14.0, app.queue_drawer_open, Message::ToggleQueueDrawer);
@@ -568,6 +569,7 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .width(Fill);
 
+    let progress = iced::widget::mouse_area(progress).on_scroll(Message::TimelineScrolled);
     let center = column![transport, progress]
         .spacing(t.s(0.375))
         .align_x(Alignment::Center)
@@ -674,6 +676,7 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
     let term_liked = app.current.as_ref().map(|tr| app.is_track_liked(&tr.id)).unwrap_or(false);
     let term_queue = term_btn("[ Q ]", Message::ToggleQueueDrawer, true);
     let term_like: Element<'static, Message> = if let Some(tr) = app.current.clone() { term_btn(if term_liked { "[ ♥ ]" } else { "[ ♡ ]" }, Message::ToggleLikeTrack(tr.id), true) } else { space().width(0).into() };
+    let volume_box = iced::widget::mouse_area(volume_box).on_scroll(Message::VolumeScrolled);
     let right = row![space().width(Fill), term_queue, term_like, full_btn, lyrics_btn, volume_box]
         .spacing(t.s(0.375))
         .align_y(Alignment::Center)

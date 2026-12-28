@@ -212,7 +212,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
     };
 
     let filter: Element<'_, Message> = if glass {
-        let input = text_input("Filter title or artist...", &app.library_filter)
+        let input = text_input("Filter title or artist...", &app.library_filter).id("aurora-library-filter")
             .on_input(Message::LibraryFilterChanged)
             .padding(iced::Padding {
                 top: t.s(0.375),
@@ -248,7 +248,7 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
         })
         .into()
     } else {
-        let input = text_input("Filter title or artist...", &app.library_filter)
+        let input = text_input("Filter title or artist...", &app.library_filter).id("aurora-library-filter")
             .on_input(Message::LibraryFilterChanged)
             .padding(iced::Padding {
                 top: t.s(0.25),

@@ -42,7 +42,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .on_press(Message::FocusWindow)
         .into(),
     );
-    if glass {
+    if glass && app.settings.glass_effects {
         layers.push(
             image(app.aurora_backdrop.clone())
                 .width(Fill)

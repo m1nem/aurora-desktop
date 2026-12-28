@@ -28,6 +28,22 @@ pub struct ChangelogResult {
     pub fetched_at: i64,
 }
 
+
+pub fn builtin_release_notes(version: &str) -> Option<Vec<String>> {
+    if normalize_version(version) != "1.7.0" { return None; }
+    Some(vec![
+        "Rebuilt AuroraMP as a single native pure-Rust iced/wgpu desktop app; removed the Tauri/React/Vite stack.".to_string(),
+        "Glass and Audio Terminal modes now share one native renderer with crisp opaque Glass Effects OFF mode and rich frosted ON mode.".to_string(),
+        "Performance and log-spam overhaul: throttled/deduplicated MPRIS updates, lazy audio device initialization, cached SVG handles, and quiet dependency logging.".to_string(),
+        "Removed all account, login, 2FA, email, and keyring code; local SQLite libraries remain compatible without migration prompts.".to_string(),
+        "Added right-click track context menus with Like/Unlike and automatic Liked playlist management, Play Next, Add to Queue, Add to Playlist, and Track Details.".to_string(),
+        "Added Up Next queue drawer with reorder/remove/clear, Sleep Timer (15/30/45/60 min or end of track), and keyboard shortcuts overlay (? or Ctrl+/).".to_string(),
+        "Added drag-and-drop audio import, library sorting and Liked filter, mouse-wheel seek/volume, and focused-window keyboard shortcuts.".to_string(),
+        "Completed Exportify CSV remote YouTube Music matching and yt-dlp download queue with variant protection and live progress.".to_string(),
+        "Fixed restored-track Play startup, silky continuous gradient lyric sweep with pure-Rust romanization, and Linux desktop integration.".to_string(),
+    ])
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -91,13 +107,7 @@ fn unique_bullets(items: Vec<String>) -> Vec<String> {
             continue;
         }
         if seen.insert(text.to_lowercase()) {
-            let clipped = if text.chars().count() > 240 {
-                let prefix: String = text.chars().take(237).collect();
-                format!("{prefix}…")
-            } else {
-                text
-            };
-            out.push(clipped);
+            out.push(text);
             if out.len() >= MAX_BULLETS {
                 break;
             }
@@ -419,12 +429,36 @@ pub async fn fetch_changelog(
             let fetched_at = entry.get("fetchedAt").and_then(Value::as_i64).unwrap_or(0);
             let result_value = entry.get("result").unwrap_or(entry);
             if let Ok(result) = serde_json::from_value::<ChangelogResult>(result_value.clone()) {
+                let stale_builtin = normalize_version(&curr) == "1.7.0" && (
+                    !result.ok
+                    || result.bullets.iter().any(|b| b.contains("data-ui-mode") || b.contains("currentColor") || b.contains("webkit") || b.contains("Tauri"))
+                    || result.bullets.len() < 6
+                );
                 let ttl = if result.ok { SUCCESS_TTL_MS } else { FAILURE_TTL_MS };
-                if now_ms() - fetched_at < ttl {
+                if !stale_builtin && now_ms() - fetched_at < ttl {
                     return result;
                 }
             }
         }
+    }
+
+    if let Some(notes) = builtin_release_notes(&curr) {
+        let to = format!("v{}", normalize_version(&curr));
+        let from = prev_version.as_deref().map(|p| format!("v{}", normalize_version(p)));
+        let range_label = from.as_ref().map(|f| format!("{f} → {to}")).unwrap_or_else(|| "Latest release notes".to_string());
+        let compare_url = from.as_ref().map(|f| format!("{GITHUB_URL}/compare/{f}...{to}")).unwrap_or_else(|| format!("{RELEASES_URL}/tag/{to}"));
+        return ChangelogResult {
+            ok: true,
+            bullets: notes,
+            source: Some("builtin".to_string()),
+            from_tag: from,
+            to_tag: to.clone(),
+            range_label,
+            url: compare_url.clone(),
+            compare_url,
+            failure: None,
+            fetched_at: now_ms(),
+        };
     }
 
     let client = match reqwest::Client::builder()

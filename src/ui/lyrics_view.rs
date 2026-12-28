@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, row, scrollable, space};
+use iced::widget::{button, canvas, column, container, row, scrollable, space};
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Font, Length, Shadow, Theme, Vector,
 };
@@ -441,6 +441,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         };
         let is_active = line_idx as i32 == active_line;
         let is_past = active_line != -1 && (line_idx as i32) < active_line;
+        let next_start = lines.get(line_idx + 1).map(|next| next.time);
         line_elements.push(lyric_line(
             app,
             line,
@@ -449,6 +450,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             is_active,
             is_past,
             app.playback.position,
+            next_start,
         ));
     }
 
@@ -865,6 +867,7 @@ fn lyric_line<'a>(
     is_active: bool,
     is_past: bool,
     position: f64,
+    next_line_start: Option<f64>,
 ) -> Element<'a, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
@@ -885,34 +888,21 @@ fn lyric_line<'a>(
         if glass { ui_weight(mode, iced::font::Weight::Semibold) } else { regular() },
     );
 
-    if !is_active || words.is_empty() {
-        let text_color = if is_active {
-            if glass { g.text_bright } else { t.border_bright }
-        } else if is_past {
+    if !is_active {
+        let text_color = if is_past {
             if glass { alpha(g.text_dim, 0.70) } else { alpha(t.text_muted, 0.55) }
         } else if glass {
             alpha(g.text_muted, 0.85)
         } else {
             alpha(t.text_dim, 0.75)
         };
-        let font = if is_active {
-            ui_weight(mode, iced::font::Weight::Bold)
-        } else {
-            ui_regular(mode)
-        };
         let content = row![
             timestamp,
-            txt(
-                display_text.to_string(),
-                if glass { t.lg() } else { t.xl() },
-                text_color,
-                font,
-            ),
+            txt(display_text.to_string(), if glass { t.lg() } else { t.xl() }, text_color, ui_regular(mode)),
         ]
         .spacing(t.s(0.75))
         .align_y(Alignment::Center)
         .width(Fill);
-        let msg = Message::SeekTo(line.time);
         return button(content)
             .padding(iced::Padding {
                 top: if glass { t.s(0.625) } else { t.s(0.375) },
@@ -921,87 +911,74 @@ fn lyric_line<'a>(
                 left: if glass { t.s(1.0) } else { t.s(0.75) },
             })
             .width(Fill)
-            .on_press(msg)
+            .on_press(Message::SeekTo(line.time))
             .style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                line_style(t, mode, is_active, hovered)
+                line_style(t, mode, false, hovered)
             })
             .into();
     }
 
     let line_font_size = if glass { t.lg() } else { t.xl() };
-    let mut word_elements: Vec<Element<'_, Message>> = Vec::new();
-    for word in words {
-        let word_dur = (word.end - word.start).max(0.05);
-        let raw = ((position - word.start) / word_dur) as f32;
-        let is_word_sung = raw >= 1.0;
-        let is_word_active = raw >= 0.0 && raw < 1.0;
-        let eased = vocal_ease(raw);
-        let chars: Vec<char> = word.text.chars().collect();
-        let active_char_idx = if is_word_active {
-            ((eased * chars.len() as f32).floor() as i32)
-                .clamp(0, chars.len().saturating_sub(1) as i32) as usize
-        } else {
-            usize::MAX
-        };
-        let mut char_elements: Vec<Element<'_, Message>> = Vec::new();
-        for (c_idx, ch) in chars.iter().enumerate() {
-            let threshold = (c_idx as f32 + 0.45) / chars.len().max(1) as f32;
-            let is_char_sung = is_word_sung || (is_word_active && eased >= threshold);
-            let is_current = is_word_active && c_idx == active_char_idx;
-            let color = if is_current {
-                if glass { g.accent } else { t.border_bright }
-            } else if is_char_sung {
-                if glass { g.text_bright } else { t.text_bright }
-            } else if glass {
-                alpha(g.text_muted, 0.65)
-            } else {
-                alpha(t.text_muted, 0.65)
-            };
-            let font = if is_current {
-                ui_weight(mode, iced::font::Weight::ExtraBold)
-            } else if is_char_sung {
-                ui_weight(mode, iced::font::Weight::Semibold)
-            } else {
-                ui_regular(mode)
-            };
-            char_elements.push(txt(ch.to_string(), line_font_size, color, font));
+    let span_end = if line.end_time > line.time + 0.08 {
+        line.end_time
+    } else {
+        next_line_start.unwrap_or(line.time + 6.0)
+    };
+    let span = (span_end - line.time).clamp(0.8, 12.0).max(0.8);
+    let line_progress = ((position - line.time) / span).clamp(0.0, 1.0) as f32;
+    let total_chars: usize = words
+        .iter()
+        .map(|w| w.text.chars().count() + w.trailing_space.chars().count())
+        .sum::<usize>()
+        .max(display_text.chars().count())
+        .max(1);
+    let progress_chars: f32 = if words.is_empty() {
+        line_progress * total_chars as f32
+    } else {
+        let mut acc = 0usize;
+        let mut result = total_chars as f32;
+        for word in words {
+            let wc = word.text.chars().count();
+            let trail = word.trailing_space.chars().count();
+            let dur = (word.end - word.start).max(0.03);
+            if position < word.start {
+                result = acc as f32;
+                break;
+            }
+            if position <= word.end {
+                let f = ((position - word.start) / dur).clamp(0.0, 1.0) as f32;
+                result = acc as f32 + f * wc as f32;
+                break;
+            }
+            acc += wc + trail;
         }
-        let mut word_row: Vec<Element<'_, Message>> = vec![row(char_elements)
-            .spacing(0.0)
-            .align_y(Alignment::Center)
-            .into()];
-        if !word.trailing_space.is_empty() {
-            word_row.push(txt(
-                word.trailing_space.clone(),
-                line_font_size,
-                if glass { g.text_bright } else { t.text_bright },
-                ui_regular(mode),
-            ));
-        }
-        let word_content = row(word_row)
-            .spacing(0.0)
-            .align_y(Alignment::Center);
-        let start = word.start;
-        word_elements.push(
-            button(word_content)
-                .padding(0)
-                .on_press(Message::SeekTo(start))
-                .style(move |_, _| button::Style {
-                    background: if is_word_active {
-                        Some(Background::Color(c(if glass { g.row } else { t.hover })))
-                    } else {
-                        None
-                    },
-                    text_color: c(if glass { g.text_bright } else { t.text_bright }),
-                    border: Border::default(),
-                    shadow: Shadow::default(),
-                    snap: true,
-                })
-                .into(),
-        );
-    }
+        result.min(total_chars as f32)
+    };
 
+    let avail_width: f32 = if app.full_mode_open {
+        (app.window_size.width * 0.55 - 88.0).max(220.0)
+    } else {
+        (520.0_f32 - 96.0).max(220.0)
+    };
+    let char_width = line_font_size * if glass { 0.53 } else { 0.60 };
+    let max_chars = ((avail_width / char_width).floor() as usize).max(12);
+    let visual_lines = wrap_visual_lines(display_text, max_chars);
+    let line_height = line_font_size * 1.55;
+    let canvas_h = visual_lines.len() as f32 * line_height + 2.0;
+    let program = LyricSweepProgram {
+        lines: visual_lines,
+        progress_chars,
+        total_chars: total_chars as f32,
+        base: c(if glass { alpha(g.text_muted, 0.62) } else { alpha(t.text_dim, 0.75) }),
+        highlight: c(if glass { g.text_bright } else { t.text_bright }),
+        accent: c(if glass { g.accent } else { t.border_bright }),
+        font: ui_weight(mode, iced::font::Weight::Semibold),
+        font_size: line_font_size,
+        line_height,
+        char_width,
+    };
+    let sweep = canvas(program).width(Fill).height(Length::Fixed(canvas_h));
     let timestamp_button = button(timestamp)
         .padding(0)
         .on_press(Message::SeekTo(line.time))
@@ -1012,9 +989,8 @@ fn lyric_line<'a>(
             shadow: Shadow::default(),
             snap: true,
         });
-
     let content = container(
-        row![timestamp_button, row(word_elements).spacing(0.0).align_y(Alignment::Center)]
+        row![timestamp_button, sweep]
             .spacing(t.s(0.75))
             .align_y(Alignment::Center)
             .width(Fill),
@@ -1027,7 +1003,7 @@ fn lyric_line<'a>(
     })
     .width(Fill)
     .style(move |_| {
-        let style = line_style(t, mode, is_active, false);
+        let style = line_style(t, mode, true, false);
         container::Style {
             text_color: Some(style.text_color),
             background: style.background,
@@ -1036,5 +1012,137 @@ fn lyric_line<'a>(
             snap: style.snap,
         }
     });
-    content.into()
+    iced::widget::mouse_area(content).on_press(Message::SeekTo(line.time)).into()
+}
+
+fn wrap_visual_lines(text: &str, max_chars: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut count = 0usize;
+    for word in text.split(' ') {
+        let wlen = word.chars().count();
+        if count > 0 && count + 1 + wlen > max_chars {
+            lines.push(std::mem::take(&mut current));
+            count = 0;
+        }
+        if count > 0 {
+            current.push(' ');
+            count += 1;
+        }
+        if wlen > max_chars && count == 0 {
+            for ch in word.chars() {
+                if count >= max_chars {
+                    lines.push(std::mem::take(&mut current));
+                    count = 0;
+                }
+                current.push(ch);
+                count += 1;
+            }
+        } else {
+            current.push_str(word);
+            count += wlen;
+        }
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+struct LyricSweepProgram {
+    lines: Vec<String>,
+    progress_chars: f32,
+    total_chars: f32,
+    base: Color,
+    highlight: Color,
+    accent: Color,
+    font: Font,
+    font_size: f32,
+    line_height: f32,
+    char_width: f32,
+}
+
+impl canvas::Program<Message> for LyricSweepProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let feather = (self.font_size * 0.53 * 2.4).max(18.0);
+        let mut consumed_chars = 0.0_f32;
+        for (line_idx, line) in self.lines.iter().enumerate() {
+            let y = line_idx as f32 * self.line_height;
+            let chars = line.chars().count().max(1) as f32;
+            let line_start = consumed_chars;
+            let line_end = consumed_chars + chars;
+            let target = self.progress_chars.clamp(0.0, self.total_chars.max(1.0));
+            let line_progress = ((target - line_start) / chars).clamp(0.0, 1.0);
+            let base_text = canvas::Text {
+                content: line.clone(),
+                position: iced::Point::new(0.0, y + self.font_size * 0.18),
+                max_width: bounds.width.max(1.0),
+                color: self.base,
+                size: iced::Pixels::from(self.font_size),
+                line_height: iced::widget::text::LineHeight::Absolute(iced::Pixels::from(self.line_height)),
+                font: self.font,
+                align_x: iced::alignment::Horizontal::Left.into(),
+                align_y: iced::alignment::Vertical::Top,
+                shaping: iced::widget::text::Shaping::Advanced,
+            };
+            frame.fill_text(base_text);
+            if line_progress > 0.0 {
+                let text_width = chars * self.char_width;
+                let sweep_x = line_progress * text_width;
+                let hi_text = |color: Color| canvas::Text {
+                    content: line.clone(),
+                    position: iced::Point::new(0.0, y + self.font_size * 0.18),
+                    max_width: bounds.width.max(1.0),
+                    color,
+                    size: iced::Pixels::from(self.font_size),
+                    line_height: iced::widget::text::LineHeight::Absolute(iced::Pixels::from(self.line_height)),
+                    font: self.font,
+                    align_x: iced::alignment::Horizontal::Left.into(),
+                    align_y: iced::alignment::Vertical::Top,
+                    shaping: iced::widget::text::Shaping::Advanced,
+                };
+                let solid_end = (sweep_x - feather).max(0.0);
+                if solid_end > 0.0 {
+                    let clip = iced::Rectangle::new(iced::Point::new(0.0, y), iced::Size::new(solid_end, self.line_height));
+                    frame.with_clip(clip, |f| { f.fill_text(hi_text(self.highlight)); });
+                }
+                if sweep_x > 0.0 {
+                    let start = solid_end;
+                    let end = sweep_x.min(bounds.width);
+                    let bands = 12;
+                    if end > start {
+                        let band_w = (end - start) / bands as f32;
+                        for band in 0..bands {
+                            let t = (band as f32 + 0.5) / bands as f32;
+                            let eased = t * t * (3.0 - 2.0 * t);
+                            let color = Color {
+                                r: self.accent.r * (1.0 - eased) + self.highlight.r * eased,
+                                g: self.accent.g * (1.0 - eased) + self.highlight.g * eased,
+                                b: self.accent.b * (1.0 - eased) + self.highlight.b * eased,
+                                a: self.accent.a * (1.0 - eased) + self.highlight.a * eased,
+                            };
+                            let band_x = start + band as f32 * band_w;
+                            let clip = iced::Rectangle::new(
+                                iced::Point::new(band_x, y),
+                                iced::Size::new(band_w + 0.6, self.line_height),
+                            );
+                            frame.with_clip(clip, |f| { f.fill_text(hi_text(color)); });
+                        }
+                    }
+                }
+            }
+            consumed_chars = line_end;
+        }
+        vec![frame.into_geometry()]
+    }
 }
