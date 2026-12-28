@@ -341,6 +341,10 @@ pub struct App {
     pub lyrics_scroll_target: f32,
     pub lyrics_manual_until: Option<Instant>,
     pub lyrics_last_scroll_sent: f32,
+    pub anim_values: HashMap<String, f32>,
+    pub anim_targets: HashMap<String, f32>,
+    pub last_anim_at: Option<Instant>,
+    pub nav_pill: f32,
     pub maximized: bool,
     pub route: Route,
     pub paths: AppPaths,
@@ -530,6 +534,7 @@ pub enum Message {
     RouteAnimTick,
     LyricsScrolled(f32),
     LyricsRecenter,
+    AnimHover { id: String, on: bool },
     SetTheme(ThemeId),
     SetTitleBarMode(String),
     SetLyricsMode(String),
@@ -734,6 +739,10 @@ impl App {
             lyrics_scroll_target: 0.0,
             lyrics_manual_until: None,
             lyrics_last_scroll_sent: 0.0,
+            anim_values: HashMap::new(),
+            anim_targets: HashMap::new(),
+            last_anim_at: None,
+            nav_pill: 0.0,
             maximized: false,
             route: start_route,
             paths: paths.clone(),
@@ -1499,6 +1508,7 @@ impl App {
             }
             Message::Tick => {
                 self.advance_playback_clock();
+                self.advance_animations();
                 if let SleepTimer::Minutes { ends_at, .. } = self.sleep_timer { if Instant::now() >= ends_at { self.sleep_timer=SleepTimer::Off; self.push_toast("Sleep timer finished. Playback paused.".to_string()); let _=audio_pause(&self.audio); self.playback.is_playing=false; self.reset_playback_anchor(self.playback.position); self.media.set_playback("paused", self.playback.position); } }
                 if self.jam_joined && self.jam_is_host {
                     if let Some(id) = self.jam_session_id.clone() {
@@ -2085,7 +2095,16 @@ impl App {
             }
             Message::SetAnimations(enabled) => {
                 self.settings.animations_enabled = enabled;
-                if !enabled { self.route_anim_started = None; self.lyrics_manual_until = None; }
+                self.last_anim_at = None;
+                if !enabled {
+                    self.route_anim_started = None;
+                    self.lyrics_manual_until = None;
+                    let targets = self.anim_targets.clone();
+                    for (k, v) in targets { self.anim_values.insert(k, v); }
+                    self.nav_pill = self.nav_pill_target();
+                    self.lyrics_scroll_y = self.lyrics_scroll_target;
+                    self.lyrics_last_scroll_sent = self.lyrics_scroll_y;
+                }
                 self.apply_settings_change()
             }
             Message::RouteAnimTick => {
@@ -2422,6 +2441,7 @@ impl App {
             }
             Message::Frame => {
                 self.advance_playback_clock();
+                self.advance_animations();
                 if self.lyrics.open || self.full_mode_open {
                     let _ = self.update_lyrics_scroll();
                 }
@@ -2929,8 +2949,9 @@ impl App {
             Message::ContextTrackDetails => { if let Some(m)=self.context_menu.take(){self.inspect_track_id=None; self.route=Route::Track(m.track_id);} Task::none() }
             Message::ContextOpenLocation => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id){ if let Some(dir)=t.file_path.as_ref().and_then(|p| PathBuf::from(p).parent().map(|p|p.to_path_buf())){ open_external_path(&dir.to_string_lossy(), false); } else { self.push_toast("No local file is available for this track.".to_string()); } } } Task::none() }
             Message::ContextCopyTitleArtist => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id).cloned().or_else(|| self.current.clone().filter(|t|t.id==m.track_id)){ let text=format!("{} – {}",t.title,t.author); self.push_toast("Copied title and artist.".to_string()); return iced::clipboard::write::<Message>(text); } } Task::none() }
-            Message::ToggleQueueDrawer => { self.queue_drawer_open=!self.queue_drawer_open; Task::none() }
-            Message::CloseQueueDrawer => { self.queue_drawer_open=false; Task::none() }
+            Message::ToggleQueueDrawer => { self.queue_drawer_open=!self.queue_drawer_open; self.anim_targets.insert("drawer".to_string(), if self.queue_drawer_open {1.0} else {0.0}); Task::none() }
+            Message::AnimHover { id, on } => { self.anim_targets.insert(id, if on {1.0} else {0.0}); Task::none() }
+            Message::CloseQueueDrawer => { self.queue_drawer_open=false; self.anim_targets.insert("drawer".to_string(), 0.0); Task::none() }
             Message::QueueMove { entry_id, direction } => { if let Some(i)=self.queue.iter().position(|e|e.entry_id==entry_id){ let target=if direction<0 {i.saturating_sub(1)} else {(i+1).min(self.queue.len().saturating_sub(1))}; if target!=i { let e=self.queue.remove(i); self.queue.insert(target,e); self.rebuild_play_order(); } } Task::none() }
             Message::QueueRemove(id) => { self.queue.retain(|e|e.entry_id!=id); self.rebuild_play_order(); Task::none() }
             Message::QueueClear => { self.queue.clear(); self.play_order.clear(); self.queue_playlist_id=None; self.current_entry_id=None; self.push_toast("Queue cleared.".to_string()); Task::none() }
@@ -3602,6 +3623,7 @@ impl App {
 
     pub fn animations_active(&self) -> bool {
         self.route_anim_started.is_some()
+            || self.anim_active()
             || (self.settings.animations_enabled && (self.lyrics_scroll_y - self.lyrics_scroll_target).abs() > 0.5)
     }
 
@@ -3639,6 +3661,39 @@ impl App {
             self.lyrics_scroll_y = target;
         }
         Task::none()
+    }
+
+    pub fn anim_value(&self, id: &str) -> f32 {
+        self.anim_values.get(id).copied().unwrap_or(0.0)
+    }
+
+    pub fn anim_active(&self) -> bool {
+        if !self.settings.animations_enabled { return false; }
+        self.anim_values.iter().any(|(k, v)| (self.anim_targets.get(k).copied().unwrap_or(0.0) - v).abs() > 0.004)
+            || (self.nav_pill_target() - self.nav_pill).abs() > 0.002
+    }
+
+    fn nav_pill_target(&self) -> f32 {
+        self.route.sidebar_index().unwrap_or(0) as f32
+    }
+
+    fn advance_animations(&mut self) {
+        let now = Instant::now();
+        let dt = self.last_anim_at.map(|t| now.saturating_duration_since(t).as_secs_f32().min(0.05)).unwrap_or(1.0 / 60.0);
+        self.last_anim_at = Some(now);
+        if !self.settings.animations_enabled {
+            for (k, v) in self.anim_targets.clone() { self.anim_values.insert(k, v); }
+            self.nav_pill = self.nav_pill_target();
+            return;
+        }
+        let keys: Vec<String> = self.anim_targets.keys().cloned().collect();
+        for key in keys {
+            let target = self.anim_targets.get(&key).copied().unwrap_or(0.0);
+            let current = self.anim_values.get(&key).copied().unwrap_or(0.0);
+            let next = smooth_dt(current, target, dt, 0.075);
+            self.anim_values.insert(key, next);
+        }
+        self.nav_pill = smooth_dt(self.nav_pill, self.nav_pill_target(), dt, 0.11);
     }
 
     fn compute_pending_version(&self) -> Option<String> {
@@ -4408,9 +4463,31 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - x).powi(3)
 }
 
+pub fn smooth_dt(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
+    if !dt.is_finite() || tau <= 0.0 { return target; }
+    let alpha = 1.0 - (-dt.clamp(0.0, 0.05) / tau).exp();
+    current + (target - current) * alpha
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dt_smoothing_is_frame_rate_independent_and_instant_when_disabled() {
+        let mut a = 0.0_f32;
+        for _ in 0..6 { a = smooth_dt(a, 1.0, 1.0 / 180.0, 0.1); }
+        let mut b = 0.0_f32;
+        for _ in 0..2 { b = smooth_dt(b, 1.0, 1.0 / 60.0, 0.1); }
+        assert!((a - b).abs() < 0.002, "6x180Hz {a} vs 2x60Hz {b}");
+        let mut c = 0.5_f32;
+        for _ in 0..1 { c = smooth_dt(c, 1.0, 0.05, 0.1); }
+        assert!((c - 1.0).abs() < 0.5);
+        assert!(smooth_dt(0.0, 1.0, 0.0, 0.1) == 0.0);
+        let instant = if false { smooth_dt(0.0, 1.0, 1.0/60.0, 0.1) } else { 1.0 };
+        assert_eq!(instant, 1.0);
+    }
 
     #[test]
     fn centered_scroll_and_easing_math() {

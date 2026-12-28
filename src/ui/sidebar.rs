@@ -93,113 +93,66 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
         left: t.s(0.5),
     });
 
-    let nav = column(
-        NAV_ITEMS
-            .iter()
-            .zip(NAV_ROUTES.iter())
-            .enumerate()
-            .map(|(idx, ((_, _, title, icon_name), route))| {
-                let active = active_idx == Some(idx);
-                let color = if active { g.text } else { g.text_muted };
-                let icon_color = if active { g.accent } else { g.text_muted };
-                let icon_bytes = icons::by_name(icon_name).unwrap_or(icons::HOUSE);
-                let font = if active {
-                    sans_weight(iced::font::Weight::Semibold)
-                } else {
-                    sans()
-                };
-                let dot: Element<'_, Message> = if active {
-                    container(space())
-                        .width(Length::Fixed(6.0))
-                        .height(Length::Fixed(6.0))
-                        .style(move |_: &iced::Theme| container::Style {
-                            background: Some(Background::Color(c(g.accent))),
-                            border: Border {
-                                color: Color::TRANSPARENT,
-                                width: 0.0,
-                                radius: 999.0.into(),
-                            },
-                            shadow: Shadow {
-                                color: c(g.accent_glow),
-                                offset: Vector::new(0.0, 0.0),
-                                blur_radius: 10.0,
-                            },
-                            ..Default::default()
-                        })
-                        .into()
-                } else {
-                    space().width(0).into()
-                };
-                let content = row![
-                    icon(icon_bytes, 16.0, c(icon_color)),
-                    iced::widget::text(*title)
-                        .size(13.0)
-                        .font(font)
-                        .color(c(color)),
-                    space().width(Fill),
-                    dot,
-                ]
-                .spacing(t.s(0.75))
-                .align_y(Alignment::Center);
-
-                button(content)
-                    .width(Fill)
-                    .padding(iced::Padding {
-                        top: t.s(0.625),
-                        right: t.s(0.75),
-                        bottom: t.s(0.625),
-                        left: t.s(0.75),
-                    })
-                    .on_press(Message::Route(route.clone()))
-                    .style(move |_, status| {
-                        let hovered = matches!(
-                            status,
-                            button::Status::Hovered | button::Status::Pressed
-                        );
-                        let bg = if active {
-                            Background::Gradient(iced::Gradient::Linear(
-                                iced::gradient::Linear::new(0.0).add_stops([
-                                    iced::gradient::ColorStop {
-                                        offset: 0.0,
-                                        color: c(g.accent_soft),
-                                    },
-                                    iced::gradient::ColorStop {
-                                        offset: 1.0,
-                                        color: c(g.row),
-                                    },
-                                ]),
-                            ))
-                        } else if hovered {
-                            Background::Color(c(g.row))
-                        } else {
-                            Background::Color(Color::TRANSPARENT)
-                        };
-                        button::Style {
-                            background: Some(bg),
-                            text_color: c(color),
-                            border: Border {
-                                color: if active { c(g.accent) } else { Color::TRANSPARENT },
-                                width: 1.0,
-                                radius: 16.0.into(),
-                            },
-                            shadow: if active {
-                                Shadow {
-                                    color: c(g.accent_glow),
-                                    offset: Vector::new(0.0, 0.0),
-                                    blur_radius: 12.0,
-                                }
-                            } else {
-                                Shadow::default()
-                            },
-                            snap: true,
-                        }
-                    })
-                    .into()
-            })
-            .collect::<Vec<Element<'_, Message>>>(),
+    let row_h = 40.0_f32;
+    let pill_index = if app.settings.animations_enabled { app.nav_pill } else { app.route.sidebar_index().unwrap_or(0) as f32 };
+    let pill_layer: Element<'_, Message> = container(
+        container(space())
+            .width(Fill)
+            .height(Length::Fixed(row_h))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(g.accent_soft))),
+                border: Border { color: c(g.accent.with_alpha(0.35)), width: 1.0, radius: 12.0.into() },
+                shadow: Shadow { color: c(g.accent.with_alpha(0.10)), offset: Vector::new(0.0, 2.0), blur_radius: 10.0 },
+                ..Default::default()
+            }),
     )
-    .spacing(t.s(0.25))
-    .width(Fill);
+    .width(Fill)
+    .height(Length::Fixed(NAV_ITEMS.len() as f32 * row_h))
+    .align_y(Alignment::Start)
+    .padding(iced::Padding { top: (pill_index * row_h).max(0.0), right: 0.0, bottom: 0.0, left: 0.0 })
+    .into();
+    let mut nav_rows: Vec<Element<'_, Message>> = Vec::new();
+    for (idx, ((_, _, title, icon_name), route)) in NAV_ITEMS.iter().zip(NAV_ROUTES.iter()).enumerate() {
+        let active = active_idx == Some(idx);
+        let color = if active { g.text_bright } else { g.text_muted };
+        let icon_color = if active { g.accent } else { g.text_muted };
+        let icon_bytes = icons::by_name(icon_name).unwrap_or(icons::HOUSE);
+        let font = if active { sans_weight(iced::font::Weight::Semibold) } else { sans() };
+        let dot: Element<'_, Message> = if active {
+            container(space()).width(6).height(6).style(move |_| container::Style { background: Some(Background::Color(c(g.accent))), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() }, shadow: Shadow { color: c(g.accent_glow), offset: Vector::new(0.0,0.0), blur_radius: 10.0 }, ..Default::default() }).into()
+        } else { space().width(0).into() };
+        let key = format!("nav-{idx}");
+        let hover_t = if app.settings.animations_enabled { app.anim_value(&key).clamp(0.0, 1.0) } else { 0.0 };
+        let content = row![
+            icon(icon_bytes, 16.0, c(icon_color)),
+            iced::widget::text(*title).size(13.0).font(font).color(c(color)),
+            space().width(Fill),
+            dot,
+        ].spacing(t.s(0.75)).align_y(Alignment::Center);
+        let btn = button(content)
+            .width(Fill)
+            .height(Length::Fixed(row_h))
+            .padding(iced::Padding { top: 0.0, right: t.s(0.75), bottom: 0.0, left: t.s(0.75) })
+            .on_press(Message::Route(route.clone()))
+            .style(move |_, _| button::Style {
+                background: if !active && hover_t > 0.01 { Some(Background::Color(c(g.row.with_alpha(0.65 * hover_t)))) } else { None },
+                text_color: c(color),
+                border: Border::default(),
+                shadow: Shadow::default(),
+                snap: true,
+            });
+        let wrapped = iced::widget::mouse_area(btn)
+            .on_enter(Message::AnimHover { id: key.clone(), on: true })
+            .on_exit(Message::AnimHover { id: key, on: false });
+        nav_rows.push(wrapped.into());
+    }
+    let nav = iced::widget::stack(vec![
+        pill_layer,
+        container(column(nav_rows).width(Fill).height(Length::Fixed(NAV_ITEMS.len() as f32 * row_h)))
+            .width(Fill)
+            .height(Length::Fixed(NAV_ITEMS.len() as f32 * row_h))
+            .into(),
+    ]).width(Fill).height(Length::Fixed(NAV_ITEMS.len() as f32 * row_h));
 
     let whats_new = button(
         row![

@@ -53,6 +53,8 @@ fn quota_card<'a>(
         },
         ..Default::default()
     });
+    let card_key = format!("card-{}", route.label());
+    let hover_t = app.anim_value(&card_key);
     let content = row![
         badge,
         column![
@@ -83,37 +85,36 @@ fn quota_card<'a>(
     .align_y(Alignment::Center)
     .width(Fill);
 
-    button(content)
+    let card = button(content)
         .width(Fill)
         .padding(iced::Padding {
-            top: t.s(0.75),
+            top: t.s(0.75) + 0.0,
             right: t.s(0.85),
-            bottom: t.s(0.75),
+            bottom: t.s(0.75) + 2.0 * hover_t,
             left: t.s(0.85),
         })
         .on_press(Message::Route(route))
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        .style(move |_, _| {
+            let h = hover_t.clamp(0.0, 1.0);
             button::Style {
-                background: Some(Background::Color(c(if hovered {
-                    g.row_hover
-                } else {
-                    g.row
-                }))),
+                background: Some(Background::Color(c(g.row.mix(g.row_hover, h)))),
                 text_color: c(g.text),
                 border: Border {
-                    color: c(if hovered { g.accent } else { g.border }),
+                    color: c(g.border.mix(g.accent, h)),
                     width: 1.0,
                     radius: 18.0.into(),
                 },
                 shadow: Shadow {
-                    color: if hovered { c(g.accent_glow) } else { c(g.highlight) },
-                    offset: Vector::new(0.0, if hovered { 4.0 } else { 1.0 }),
-                    blur_radius: if hovered { 12.0 } else { 0.0 },
+                    color: c(g.highlight.mix(g.accent_glow, h)),
+                    offset: Vector::new(0.0, 1.0 + 3.0 * h),
+                    blur_radius: 12.0 * h,
                 },
                 snap: true,
             }
-        })
+        });
+    iced::widget::mouse_area(card)
+        .on_enter(Message::AnimHover { id: card_key.clone(), on: true })
+        .on_exit(Message::AnimHover { id: card_key, on: false })
         .into()
 }
 
