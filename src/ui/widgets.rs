@@ -12,11 +12,13 @@ use crate::ui::common::{
 
 pub fn track_art<'a>(app: &App, track_id: &str, size: f32, glass: bool) -> Element<'a, Message> {
     let t = app.tokens;
+    let radius = if glass { 9.0_f32 } else { 8.0_f32 };
     let inner: Element<'a, Message> = if let Some(handle) = app.thumbnails.get(track_id) {
         image(handle.clone())
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .content_fit(ContentFit::Cover)
+            .border_radius(radius)
             .into()
     } else {
         let (bg, fg) = if glass {
@@ -31,6 +33,11 @@ pub fn track_art<'a>(app: &App, track_id: &str, size: f32, glass: bool) -> Eleme
             .center_y(Length::Fixed(size))
             .style(move |_| container::Style {
                 background: Some(Background::Color(c(bg))),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: radius.into(),
+                },
                 ..Default::default()
             })
             .into()
@@ -65,7 +72,7 @@ pub fn track_art<'a>(app: &App, track_id: &str, size: f32, glass: bool) -> Eleme
                 border: Border {
                     color: c(t.border),
                     width: 1.0,
-                    radius: 0.0.into(),
+                    radius: radius.into(),
                 },
                 ..Default::default()
             })

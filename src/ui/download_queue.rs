@@ -307,6 +307,7 @@ fn view(app: &App) -> Element<'_, Message> {
                     .width(Length::Fixed(48.0))
                     .height(Length::Fixed(32.0))
                     .content_fit(ContentFit::Cover)
+                    .border_radius(8.0)
                     .into()
             } else {
                 container(icon(icons::MUSIC, 14.0, c(muted)))

@@ -567,6 +567,7 @@ fn search_thumb<'a>(app: &App, item_id: &str, w: f32, h: f32, glass: bool, radiu
             .width(Length::Fixed(w))
             .height(Length::Fixed(h))
             .content_fit(ContentFit::Cover)
+            .border_radius(radius)
             .into()
     } else {
         container(icon(

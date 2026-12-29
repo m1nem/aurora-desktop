@@ -14,11 +14,13 @@ use crate::icons;
 fn cover<'a>(app: &App, t: Tokens, glass: bool, size: f32) -> Element<'a, Message> {
     let track_id = app.current.as_ref().map(|track| track.id.as_str());
     let handle = track_id.and_then(|id| app.thumbnails.get(id));
+    let radius = 8.0_f32;
     let inner: Element<'a, Message> = if let Some(handle) = handle {
         image(handle.clone())
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .content_fit(ContentFit::Cover)
+            .border_radius(radius)
             .into()
     } else {
         container(icon(
@@ -42,7 +44,7 @@ fn cover<'a>(app: &App, t: Tokens, glass: bool, size: f32) -> Element<'a, Messag
                 border: Border {
                     color: c(t.glass.border_strong),
                     width: 1.0,
-                    radius: 12.0.into(),
+                    radius: radius.into(),
                 },
                 shadow: Shadow {
                     color: c(t.glass.highlight),
@@ -62,7 +64,7 @@ fn cover<'a>(app: &App, t: Tokens, glass: bool, size: f32) -> Element<'a, Messag
                 border: Border {
                     color: c(t.border),
                     width: 1.0,
-                    radius: 0.0.into(),
+                    radius: radius.into(),
                 },
                 ..Default::default()
             })

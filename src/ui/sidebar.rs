@@ -130,12 +130,19 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
         } else { space().width(0).into() };
         let key = format!("nav-{idx}");
         let hover_t = if app.settings.animations_enabled { app.anim_value(&key).clamp(0.0, 1.0) } else { 0.0 };
-        let content = row![
-            icon(icon_bytes, 16.0, c(icon_color)),
-            iced::widget::text(*title).size(13.0).font(font).color(c(color)),
-            space().width(Fill),
-            dot,
-        ].spacing(t.s(0.75)).align_y(Alignment::Center);
+        let content = container(
+            row![
+                icon(icon_bytes, 16.0, c(icon_color)),
+                iced::widget::text(*title).size(13.0).font(font).color(c(color)),
+                space().width(Fill),
+                dot,
+            ]
+            .spacing(t.s(0.75))
+            .align_y(Alignment::Center),
+        )
+        .width(Fill)
+        .height(Fill)
+        .align_y(Alignment::Center);
         let btn = button(content)
             .width(Fill)
             .height(Length::Fixed(row_h))

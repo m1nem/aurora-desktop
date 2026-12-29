@@ -308,6 +308,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .width(Length::Fixed(art_size))
             .height(Length::Fixed(art_size))
             .content_fit(ContentFit::Cover)
+            .border_radius(16)
             .into(),
         None => container(icon(
             icons::MUSIC,
@@ -332,7 +333,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     border: Border {
                         color: c(g.border_strong),
                         width: 1.0,
-                        radius: 26.0.into(),
+                        radius: 16.0.into(),
                     },
                     shadow: Shadow {
                         color: c(g.accent_glow),
@@ -348,7 +349,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     border: Border {
                         color: c(t.border),
                         width: 1.0,
-                        radius: 0.0.into(),
+                        radius: 16.0.into(),
                     },
                     shadow: Shadow::default(),
                     snap: true,
@@ -650,7 +651,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             } else {
                 crate::theme::hex(&app.settings.player_customization.accent_color)
             }),
-            artwork: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+            artwork: RectF { x: art_x, y: start_y, w: art_size, h: art_size },
+            artwork_radius: 16.0,
             controls: RectF {
                 x: 0.0,
                 y: controls_y,

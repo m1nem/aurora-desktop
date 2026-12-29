@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use iced::widget::canvas::{self, LineCap, LineJoin, Path, Stroke};
-use iced::{Color, Point, Rectangle, Renderer, Theme, mouse};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme, mouse};
 
 use crate::state::Message;
 
@@ -147,6 +147,7 @@ pub struct VisualizerProgram {
     pub reactivity: VisualizerReactivity,
     pub accent: Color,
     pub artwork: RectF,
+    pub artwork_radius: f32,
     pub controls: RectF,
     pub glass: bool,
 }
@@ -231,6 +232,9 @@ impl VisualizerProgram {
         level: f32,
         pulse: f32,
     ) {
+        if bounds.w <= 0.5 || bounds.h <= 0.5 {
+            return;
+        }
         let right = bounds.x + bounds.w;
         let bottom = bounds.y + bounds.h;
         let available_padding = (bounds.x - 0.0)
@@ -243,76 +247,29 @@ impl VisualizerProgram {
         let reactive = &self.reactivity;
         let padding = available_padding.min(
             2.0 + reactive.bass * 4.0
-                + pulse * 15.0
+                + pulse * 12.0
                 + reactive.beat_flash * 3.0
                 + reactive.wobble.abs() * pulse * 3.0,
         );
         let left = bounds.x - padding;
-        let right = right + padding;
         let top = bounds.y - padding;
-        let bottom = bottom + padding;
-        let amplitude =
-            1.2 + level * 7.0 + pulse * 11.0 + reactive.wobble.abs() * pulse * 4.0;
-        let phase = reactive.phase * (0.7 + band as f32 * 0.35)
-            + reactive.wobble * (band as f32 + 1.0) * 0.9;
-        let line_width = 1.1 + level * 1.5 + pulse * 1.4;
-        let alpha = (0.08 + level * 0.34 + pulse * 0.22).min(0.68);
-
-        let build = || {
-            Path::new(|builder| {
-                for side in 0..4 {
-                    let start = if side == 0 { 0 } else { 1 };
-                    for point in start..=32 {
-                        let ratio = point as f32 / 32.0;
-                        let envelope = (std::f32::consts::PI * ratio).sin().powi(2);
-                        let irregularity = (ratio * std::f32::consts::PI * 2.0 + phase * 0.5)
-                            .sin()
-                            * envelope
-                            * pulse
-                            * reactive.wobble
-                            * 5.0;
-                        let offset = (ratio * std::f32::consts::PI * 4.0 + phase).sin()
-                            * envelope
-                            * amplitude
-                            + irregularity;
-                        let mut x = left;
-                        let mut y = top;
-                        match side {
-                            0 => {
-                                x += ratio * (right - left);
-                                y -= offset;
-                            }
-                            1 => {
-                                x = right + offset;
-                                y += ratio * (bottom - top);
-                            }
-                            2 => {
-                                x = right - ratio * (right - left);
-                                y = bottom + offset;
-                            }
-                            _ => {
-                                x -= offset;
-                                y = bottom - ratio * (bottom - top);
-                            }
-                        }
-                        if side == 0 && point == 0 {
-                            builder.move_to(Point::new(x, y));
-                        } else {
-                            builder.line_to(Point::new(x, y));
-                        }
-                    }
-                }
-                builder.close();
-            })
-        };
-        let path = build();
-        if band == 0 && pulse > 0.04 {
+        let width = (right - left).max(1.0);
+        let height = (bottom - top).max(1.0);
+        let radius = (self.artwork_radius + padding).max(0.0);
+        let path = Path::rounded_rectangle(
+            Point::new(left, top),
+            Size::new(width, height),
+            radius.into(),
+        );
+        let line_width = 1.1 + level * 1.4 + pulse * 1.2;
+        let alpha = (0.10 + level * 0.36 + pulse * 0.24).min(0.72);
+        if band == 0 && (pulse > 0.04 || reactive.beat_flash > 0.02) {
             Self::stroke_path(
                 frame,
                 &path,
                 self.accent,
-                line_width * 3.4,
-                (alpha * 0.28).min(0.2),
+                line_width * 3.2,
+                (alpha * 0.24).min(0.18),
             );
         }
         Self::stroke_path(frame, &path, self.accent, line_width, alpha);
