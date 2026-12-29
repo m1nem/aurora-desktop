@@ -135,7 +135,7 @@ jobs:
             -v "$PWD/dist:/out" \
             -e "VER=${VER}" \
             archlinux:base-devel bash -euo pipefail -c '
-              pacman -Syu --noconfirm git rust pkgconf perl cmake alsa-lib dbus libxkbcommon wayland libx11 libxcursor libxi libxrandr fontconfig freetype2 openssl sqlite xdg-utils vulkan-icd-loader desktop-file-utils
+              pacman -Syu --noconfirm gcc-libs glibc git rust pkgconf perl cmake alsa-lib dbus libxkbcommon wayland libx11 libxcursor libxi libxrandr fontconfig freetype2 openssl sqlite xdg-utils vulkan-icd-loader desktop-file-utils
               useradd -m builder
               mkdir -p "/tmp/source/auroramp-${VER}" /build/pkg /out
               cp -a /workspace/. "/tmp/source/auroramp-${VER}/"
