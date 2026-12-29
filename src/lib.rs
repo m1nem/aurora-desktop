@@ -202,8 +202,12 @@ fn subscription(app: &App) -> Subscription<Message> {
     let tick = if app.playback.is_playing { std::time::Duration::from_millis(100) }
         else if app.full_mode_open || app.lyrics.open { std::time::Duration::from_millis(250) }
         else { std::time::Duration::from_secs(1) };
-    let event_sub = iced::event::listen_with(|event, _status, _window| match event {
-        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => Some(Message::Key(key, modifiers)),
+    let event_sub = iced::event::listen_with(|event, status, _window| match event {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
+            if status == iced::event::Status::Ignored =>
+        {
+            Some(Message::Key(key, modifiers))
+        }
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::CursorMoved(position)),
         iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
         iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused(true)),

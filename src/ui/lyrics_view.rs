@@ -45,6 +45,119 @@ pub fn line_spacing(app: &App) -> f32 {
     }
 }
 
+pub const LYRICS_TOP_SPACER: f32 = 300.0;
+pub const LYRICS_CANVAS_EXTRA: f32 = 12.0;
+
+pub fn lyric_font_size(app: &App) -> f32 {
+    let t = app.tokens;
+    if app.settings.ui_mode == UiMode::Glass {
+        t.lg()
+    } else {
+        t.xl()
+    }
+}
+
+fn lyric_row_pad_v(app: &App) -> f32 {
+    let t = app.tokens;
+    if app.settings.ui_mode == UiMode::Glass {
+        t.s(0.625)
+    } else {
+        t.s(0.375)
+    }
+}
+
+fn lyric_row_pad_h(app: &App) -> f32 {
+    let t = app.tokens;
+    if app.settings.ui_mode == UiMode::Glass {
+        t.s(1.0)
+    } else {
+        t.s(0.75)
+    }
+}
+
+fn lyric_avail_width(app: &App, font_size: f32) -> f32 {
+    let glass = app.settings.ui_mode == UiMode::Glass;
+    let avail_width: f32 = if app.full_mode_open {
+        (app.window_size.width * 0.55 - 88.0).max(220.0)
+    } else {
+        (520.0_f32 - 96.0).max(220.0)
+    };
+    let char_width = font_size * if glass { 0.53 } else { 0.60 };
+    let max_chars = ((avail_width / char_width).floor() as usize).max(12);
+    let _ = max_chars;
+    avail_width
+}
+
+fn romanized_line_for<'a>(app: &'a App, line_idx: usize, line: &'a LyricLine) -> Option<&'a str> {
+    if app.settings.lyrics_display_mode == "romanized" && app.lyrics.romanized.is_some() {
+        app.lyrics
+            .romanized
+            .as_ref()
+            .and_then(|romanized| romanized.lines.get(line_idx))
+            .map(String::as_str)
+    } else {
+        None
+    }
+}
+
+pub fn lyric_display_text(app: &App, line_idx: usize, line: &LyricLine) -> String {
+    romanized_line_for(app, line_idx, line)
+        .unwrap_or(&line.text)
+        .to_string()
+}
+
+/// Deterministic row heights matching `lyric_line` so auto-scroll centering
+/// uses the real active-line geometry (including wrapped visual lines).
+pub fn lyric_row_heights(app: &App, lines: &[LyricLine], active_line: i32) -> Vec<f32> {
+    let font_size = lyric_font_size(app);
+    let pad_v = lyric_row_pad_v(app);
+    let base_h = font_size * 1.3 + 2.0 * pad_v;
+    let line_height = font_size * 1.3;
+    let glass = app.settings.ui_mode == UiMode::Glass;
+    let char_width = font_size * if glass { 0.53 } else { 0.60 };
+    let avail_width = lyric_avail_width(app, font_size);
+    let max_chars = ((avail_width / char_width).floor() as usize).max(12);
+    lines
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| {
+            if idx as i32 == active_line {
+                let text = lyric_display_text(app, idx, line);
+                let visual_lines = wrap_visual_lines(&text, max_chars).len().max(1);
+                base_h.max(visual_lines as f32 * line_height + LYRICS_CANVAS_EXTRA)
+            } else {
+                base_h
+            }
+        })
+        .collect()
+}
+
+pub fn centered_scroll_target(app: &App, active_index: usize, viewport_h: f32) -> f32 {
+    let Some(parsed) = app.lyrics.parsed.as_ref() else {
+        return 0.0;
+    };
+    let lines = &parsed.lines;
+    if lines.is_empty() {
+        return 0.0;
+    }
+    let active = (active_index.min(lines.len() - 1)) as i32;
+    let heights = lyric_row_heights(app, lines, active);
+    let spacing = app.tokens.s(0.75);
+    let mut y = LYRICS_TOP_SPACER;
+    for (idx, h) in heights.iter().enumerate() {
+        if idx == active as usize {
+            y += h * 0.5;
+            break;
+        }
+        y += h + spacing;
+    }
+    let mut target = (y - viewport_h * 0.5).max(0.0);
+    if app.lyrics_content_h > 0.0 && viewport_h > 0.0 {
+        target = target.min((app.lyrics_content_h - viewport_h).max(0.0));
+    }
+    target
+}
+
 pub fn active_line_index(lines: &[LyricLine], position: f64) -> i32 {
     let mut active: i32 = -1;
     for (index, line) in lines.iter().enumerate() {
@@ -460,7 +573,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .align_x(Alignment::Center);
 
-    let mut body_children: Vec<Element<'_, Message>> = vec![meta_bar.into()];
+    let mut body_children: Vec<Element<'_, Message>> = Vec::new();
     if lyrics.picker_open && all_candidates.len() > 1 {
         body_children.push(candidate_picker(app, all_candidates));
     }
@@ -499,9 +612,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ));
     }
 
-    let mut lines_with_spacers: Vec<Element<'_, Message>> = vec![space().height(220).into()];
+    let mut lines_with_spacers: Vec<Element<'_, Message>> = vec![space().height(LYRICS_TOP_SPACER).into()];
     lines_with_spacers.extend(line_elements);
-    lines_with_spacers.push(space().height(220).into());
+    lines_with_spacers.push(space().height(LYRICS_TOP_SPACER).into());
     let lines_column = column(lines_with_spacers)
         .spacing(if glass { t.s(0.75) } else { t.s(0.75) })
         .padding(iced::Padding {
@@ -523,10 +636,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let content = column(body_children)
         .spacing(if glass { t.s(1.1) } else { t.s(1.25) })
         .padding(iced::Padding {
-            top: t.s(1.5),
-            right: if glass { t.s(1.0) } else { t.s(1.0) },
-            bottom: if glass { t.s(1.0) } else { t.s(1.0) },
-            left: if glass { t.s(1.0) } else { t.s(1.0) },
+            top: 0.0,
+            right: t.s(1.0),
+            bottom: 0.0,
+            left: t.s(1.0),
         })
         .width(Fill)
         .align_x(Alignment::Center);
@@ -535,19 +648,39 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .id(scroll_id())
         .height(Fill)
         .width(Fill)
-        .on_scroll(|viewport| Message::LyricsScrolled(viewport.absolute_offset().y))
+        .on_scroll(|viewport| Message::LyricsScrolled {
+            y: viewport.absolute_offset().y,
+            viewport_h: viewport.bounds().height,
+            content_h: viewport.content_bounds().height,
+        })
         .style(scroll_style(t, mode));
 
-    let wrapper = container(scroll)
+    let wrapper = container(
+        column![
+            meta_bar,
+            container(scroll)
+                .height(Fill)
+                .width(Fill)
+                .padding(iced::Padding {
+                    top: t.s(0.25),
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+        ]
+        .spacing(0)
         .height(Fill)
-        .width(Fill)
-        .style(move |_| container::Style {
-            background: None,
-            text_color: Some(c(if glass { g.text } else { t.text })),
-            border: Border::default(),
-            shadow: Shadow::default(),
-            snap: true,
-        });
+        .width(Fill),
+    )
+    .height(Fill)
+    .width(Fill)
+    .style(move |_| container::Style {
+        background: None,
+        text_color: Some(c(if glass { g.text } else { t.text })),
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: true,
+    });
     wrapper.into()
 }
 
@@ -923,6 +1056,10 @@ fn lyric_line<'a>(
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
     let g = t.glass;
+    let line_font_size = lyric_font_size(app);
+    let row_pad_v = lyric_row_pad_v(app);
+    let row_pad_h = lyric_row_pad_h(app);
+    let base_row_h = line_font_size * 1.3 + 2.0 * row_pad_v;
 
     let timestamp_color = if is_active {
         if glass { g.accent } else { t.border_bright }
@@ -948,19 +1085,25 @@ fn lyric_line<'a>(
             alpha(t.text_dim, 0.75 * depth_factor)
         };
         let depth_size = match depth { 0 | 1 => 1.0, 2 => 0.97, _ => 0.94 };
-        let content = row![
-            timestamp,
-            txt(display_text.to_string(), (if glass { t.lg() } else { t.xl() }) * depth_size, text_color, ui_regular(mode)),
-        ]
-        .spacing(t.s(0.75))
-        .align_y(Alignment::Center)
-        .width(Fill);
+        let content = container(
+            row![
+                timestamp,
+                txt(display_text.to_string(), line_font_size * depth_size, text_color, ui_regular(mode)),
+            ]
+            .spacing(t.s(0.75))
+            .align_y(Alignment::Center)
+            .width(Fill),
+        )
+        .width(Fill)
+        .height(Fill)
+        .align_y(Alignment::Center);
         return button(content)
+            .height(Length::Fixed(base_row_h))
             .padding(iced::Padding {
-                top: if glass { t.s(0.625) } else { t.s(0.375) },
-                right: if glass { t.s(1.0) } else { t.s(0.75) },
-                bottom: if glass { t.s(0.625) } else { t.s(0.375) },
-                left: if glass { t.s(1.0) } else { t.s(0.75) },
+                top: 0.0,
+                right: row_pad_h,
+                bottom: 0.0,
+                left: row_pad_h,
             })
             .width(Fill)
             .on_press(Message::SeekTo(line.time))
@@ -971,7 +1114,6 @@ fn lyric_line<'a>(
             .into();
     }
 
-    let line_font_size = if glass { t.lg() } else { t.xl() };
     let span_end = if line.end_time > line.time + 0.08 {
         line.end_time
     } else {
@@ -1016,13 +1158,14 @@ fn lyric_line<'a>(
     let char_width = line_font_size * if glass { 0.53 } else { 0.60 };
     let max_chars = ((avail_width / char_width).floor() as usize).max(12);
     let visual_lines = wrap_visual_lines(display_text, max_chars);
-    let line_height = line_font_size * 1.55;
+    let line_height = line_font_size * 1.3;
     let line_font = ui_weight(mode, iced::font::Weight::Semibold);
     let shaped_lines: Vec<Arc<ShapedLine>> = visual_lines
         .iter()
         .map(|line| shaped_line_cached(line, line_font, line_font_size, line_height))
         .collect();
-    let canvas_h = visual_lines.len() as f32 * line_height + 30.0;
+    let canvas_h = visual_lines.len() as f32 * line_height + LYRICS_CANVAS_EXTRA;
+    let active_row_h = base_row_h.max(canvas_h);
     let program = LyricSweepProgram {
         shaped_lines,
         progress_chars,
@@ -1053,11 +1196,13 @@ fn lyric_line<'a>(
             .width(Fill),
     )
     .padding(iced::Padding {
-        top: if glass { t.s(0.625) } else { t.s(0.375) },
-        right: if glass { t.s(1.0) } else { t.s(0.75) },
-        bottom: if glass { t.s(0.625) } else { t.s(0.375) },
-        left: if glass { t.s(1.0) } else { t.s(0.75) },
+        top: 0.0,
+        right: row_pad_h,
+        bottom: 0.0,
+        left: row_pad_h,
     })
+    .height(Length::Fixed(active_row_h))
+    .align_y(Alignment::Center)
     .width(Fill)
     .style(move |_| {
         let style = line_style(t, mode, true, false);
@@ -1257,7 +1402,7 @@ impl canvas::Program<Message> for LyricSweepProgram {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let pad_top = 20.0_f32;
+        let pad_top = 10.0_f32;
         let progress = (self.progress_chars / self.total_chars.max(1.0)).clamp(0.0, 1.0);
         let total_width: f32 = self.shaped_lines.iter().map(|line| line.width.max(1.0)).sum::<f32>().max(1.0);
         let front_x = sweep_front_x(progress, total_width);
@@ -1313,8 +1458,8 @@ impl canvas::Program<Message> for LyricSweepProgram {
                 }
                 let cy = item.baseline_y - self.font_size * 0.40 + item.lift;
                 for ring in 0..8 {
-                    let radius = self.font_size * (0.26 + ring as f32 * 0.085) * item.scale;
-                    let alpha = self.accent.a * item.glow * (0.038 / (1.0 + ring as f32 * 0.20));
+                    let radius = self.font_size * (0.22 + ring as f32 * 0.07) * item.scale;
+                    let alpha = self.accent.a * item.glow * (0.040 / (1.0 + ring as f32 * 0.20));
                     let color = Color { a: alpha.clamp(0.0, 1.0), ..self.accent };
                     frame.fill(&canvas::Path::circle(Point::new(item.cx, cy), radius.max(0.5)), color);
                 }

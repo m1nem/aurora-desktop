@@ -343,6 +343,9 @@ pub struct App {
     pub lyrics_manual_until: Option<Instant>,
     pub lyrics_last_scroll_sent: f32,
     pub lyrics_scroll_last_at: Option<Instant>,
+    pub lyrics_viewport_h: f32,
+    pub lyrics_content_h: f32,
+    pub lyrics_scroll_programmatic_at: Option<Instant>,
     pub anim_values: HashMap<String, f32>,
     pub anim_targets: HashMap<String, f32>,
     pub last_anim_at: Option<Instant>,
@@ -543,7 +546,7 @@ pub enum Message {
     SetGlassEffects(bool),
     SetAnimations(bool),
     RouteAnimTick,
-    LyricsScrolled(f32),
+    LyricsScrolled { y: f32, viewport_h: f32, content_h: f32 },
     LyricsRecenter,
     AnimHover { id: String, on: bool },
     SetTheme(ThemeId),
@@ -599,7 +602,7 @@ pub enum Message {
     WindowFocused(bool),
     TimelineScrolled(iced::mouse::ScrollDelta),
     VolumeScrolled(iced::mouse::ScrollDelta),
-    ShortcutFocusChecked { key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, index: usize, focused: bool },
+    ShortcutFocusChecked { key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, focused: bool },
     // search and downloads
     SearchModeChanged(SearchMode),
     SearchQueryChanged(String),
@@ -751,6 +754,9 @@ impl App {
             lyrics_manual_until: None,
             lyrics_last_scroll_sent: 0.0,
             lyrics_scroll_last_at: None,
+            lyrics_viewport_h: 0.0,
+            lyrics_content_h: 0.0,
+            lyrics_scroll_programmatic_at: None,
             anim_values: HashMap::new(),
             anim_targets: HashMap::new(),
             last_anim_at: None,
@@ -1505,9 +1511,12 @@ impl App {
                 if steps != 0 { return self.set_volume((self.volume + steps as f32 * 0.05).clamp(0.0, 1.0)); }
                 Task::none()
             }
-            Message::ShortcutFocusChecked { key, modifiers, index, focused } => {
+            Message::ShortcutFocusChecked { key, modifiers, focused } => {
+                if std::env::var_os("AURORA_DEBUG_KEYS").is_some() {
+                    log::info!("keys: focus_check key={key:?} input_focused={focused} window_focused={}", self.window_focused);
+                }
                 if focused { return Task::none(); }
-                if index + 1 < TEXT_INPUT_IDS.len() { return text_input_focus_check(key, modifiers, index + 1); }
+                if !shortcut_allowed(self.window_focused, focused) { return Task::none(); }
                 self.shortcut_gate_bypass = true;
                 self.update(Message::Key(key, modifiers))
             }
@@ -2245,6 +2254,8 @@ impl App {
                     self.nav_pill = self.nav_pill_target();
                     self.lyrics_scroll_y = self.lyrics_scroll_target;
                     self.lyrics_last_scroll_sent = self.lyrics_scroll_y;
+                    self.lyrics_scroll_programmatic_at = None;
+                    self.lyrics_scroll_last_at = None;
                 }
                 self.apply_settings_change()
             }
@@ -2256,10 +2267,31 @@ impl App {
                 }
                 Task::none()
             }
-            Message::LyricsScrolled(y) => {
+            Message::LyricsScrolled { y, viewport_h, content_h } => {
+                if viewport_h.is_finite() && viewport_h > 0.0 {
+                    self.lyrics_viewport_h = viewport_h;
+                }
+                if content_h.is_finite() && content_h > 0.0 {
+                    self.lyrics_content_h = content_h;
+                }
+                let now = Instant::now();
+                let programmatic = self
+                    .lyrics_scroll_programmatic_at
+                    .map(|at| now.saturating_duration_since(at) < Duration::from_millis(180))
+                    .unwrap_or(false);
+                let close_to_sent = (y - self.lyrics_last_scroll_sent).abs() <= 2.5;
+                if programmatic || close_to_sent {
+                    if std::env::var_os("AURORA_DEBUG_SCROLL").is_some() {
+                        log::info!("scroll: ignored own scroll y={y:.1} sent={:.1} programmatic={programmatic}", self.lyrics_last_scroll_sent);
+                    }
+                    return Task::none();
+                }
                 if self.settings.animations_enabled {
                     if (y - self.lyrics_scroll_y).abs() > 24.0 && (y - self.lyrics_last_scroll_sent).abs() > 24.0 {
-                        self.lyrics_manual_until = Some(Instant::now() + Duration::from_secs(3));
+                        self.lyrics_manual_until = Some(now + Duration::from_secs(3));
+                        if std::env::var_os("AURORA_DEBUG_SCROLL").is_some() {
+                            log::info!("scroll: manual pause from user scroll y={y:.1} target_y={:.1}", self.lyrics_scroll_y);
+                        }
                     }
                 }
                 Task::none()
@@ -2267,6 +2299,8 @@ impl App {
             Message::LyricsRecenter => {
                 self.lyrics_manual_until = None;
                 self.lyrics_last_scroll_sent = -1.0;
+                self.lyrics_scroll_programmatic_at = None;
+                self.lyrics_scroll_last_at = None;
                 Task::none()
             }
             Message::SetTheme(theme) => {
@@ -2606,28 +2640,22 @@ impl App {
                 Task::none()
             }
             Message::Key(key, modifiers) => {
+                let debug_keys = std::env::var_os("AURORA_DEBUG_KEYS").is_some();
+                if debug_keys {
+                    log::info!(
+                        "keys: Key key={key:?} mods={modifiers:?} window_focused={} bypass={}",
+                        self.window_focused, self.shortcut_gate_bypass
+                    );
+                }
                 if !self.window_focused { return Task::none(); }
                 if !modifiers.control() && !self.shortcut_gate_bypass && is_shortcut_key(&key) {
-                    return text_input_focus_check(key, modifiers, 0);
+                    return text_input_focus_check(key, modifiers);
                 }
                 self.shortcut_gate_bypass = false;
                 if modifiers.control() {
                     if let iced::keyboard::Key::Character(ch) = key.as_ref() {
                         if ch.eq_ignore_ascii_case("f") { self.route=Route::Search; return iced::widget::operation::focus::<Message>("aurora-search-input"); }
                         if ch == "/" { self.shortcuts_open=!self.shortcuts_open; return Task::none(); }
-                    }
-                }
-                if let iced::keyboard::Key::Character(ch) = key.as_ref() {
-                    if !modifiers.control() && !modifiers.alt() && !modifiers.command() && !self.installer.open && !self.changelog.open && !self.equalizer_open && self.onboarding.is_none() && self.import_kind.is_none() && self.playlist_picker_track.is_none() {
-                        match ch.to_ascii_lowercase().as_str() {
-                            "?" => { self.shortcuts_open=!self.shortcuts_open; return Task::none(); }
-                            "l" if !self.full_mode_open => { if self.lyrics.open { self.lyrics.open=false; return Task::none(); } if self.settings.plugins.lyrics_overlay { self.lyrics.open=true; return self.ensure_lyrics_loaded(false); } }
-                            "f" if !self.lyrics.open => { if self.full_mode_open { self.full_mode_open=false; return Task::none(); } if self.current.is_some() { self.full_mode_open=true; self.visualizer.reset(); return self.ensure_lyrics_loaded(false); } }
-                            "m" => return self.set_volume(if self.volume>0.0 {0.0} else {0.8}),
-                            "s" => { self.shuffle=!self.shuffle; self.rebuild_play_order(); return self.spawn_library_save(); }
-                            "r" => { self.repeat=self.repeat.next(); return self.spawn_library_save(); }
-                            _ => {}
-                        }
                     }
                 }
                 match key.as_ref() {
@@ -2645,28 +2673,85 @@ impl App {
                         } else if self.lyrics.open {
                             self.lyrics.open = false;
                         }
+                        return Task::none();
                     }
                     iced::keyboard::Key::Named(iced::keyboard::key::Named::F11) => {
                         if self.full_mode_open {
                             self.full_mode_open = false;
                         }
-                    }
-                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Space) => { if !self.installer.open && !self.changelog.open && !self.equalizer_open && self.onboarding.is_none() && self.import_kind.is_none() && self.playlist_picker_track.is_none() { return self.toggle_playback(); } }
-                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => { if !self.full_mode_open && self.current.is_some() && self.route != Route::Search { return self.seek_relative(5.0); } }
-                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => { if !self.full_mode_open && self.current.is_some() && self.route != Route::Search { return self.seek_relative(-5.0); } }
-                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => { if !self.full_mode_open && self.route != Route::Search { return self.set_volume((self.volume+0.05).min(1.0)); } }
-                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => { if !self.full_mode_open && self.route != Route::Search { return self.set_volume((self.volume-0.05).max(0.0)); } }
-                    iced::keyboard::Key::Character(ch) => {
-                        if self.full_mode_open && ch.eq_ignore_ascii_case("f") {
-                            self.full_mode_open = false;
-                        } else if !self.full_mode_open
-                            && self.lyrics.open
-                            && ch.eq_ignore_ascii_case("q")
-                        {
-                            self.lyrics.open = false;
-                        }
+                        return Task::none();
                     }
                     _ => {}
+                }
+                if let Some(action) = shortcut_action_for_key(&key, modifiers) {
+                    if debug_keys {
+                        log::info!("keys: dispatch action={action:?} window_focused={}", self.window_focused);
+                    }
+                    let modal_letter_guard = !self.installer.open
+                        && !self.changelog.open
+                        && !self.equalizer_open
+                        && self.onboarding.is_none()
+                        && self.import_kind.is_none()
+                        && self.playlist_picker_track.is_none();
+                    match action {
+                        ShortcutAction::TogglePlay => return self.toggle_playback(),
+                        ShortcutAction::SeekForward => return self.seek_relative(5.0),
+                        ShortcutAction::SeekBackward => return self.seek_relative(-5.0),
+                        ShortcutAction::VolumeUp => return self.set_volume((self.volume + 0.05).min(1.0)),
+                        ShortcutAction::VolumeDown => return self.set_volume((self.volume - 0.05).max(0.0)),
+                        ShortcutAction::ToggleLyrics if modal_letter_guard && !self.full_mode_open => {
+                            if self.lyrics.open {
+                                self.lyrics.open = false;
+                                return Task::none();
+                            }
+                            if self.settings.plugins.lyrics_overlay {
+                                self.lyrics.open = true;
+                                self.refresh_glass_snapshot();
+                                return self.ensure_lyrics_loaded(false);
+                            }
+                        }
+                        ShortcutAction::ToggleFullMode if modal_letter_guard && !self.lyrics.open => {
+                            if self.full_mode_open {
+                                self.full_mode_open = false;
+                                return Task::none();
+                            }
+                            if self.current.is_some() {
+                                self.full_mode_open = true;
+                                self.visualizer.reset();
+                                return self.ensure_lyrics_loaded(false);
+                            }
+                        }
+                        ShortcutAction::Mute if modal_letter_guard => {
+                            return self.set_volume(if self.volume > 0.0 { 0.0 } else { 0.8 });
+                        }
+                        ShortcutAction::Shuffle if modal_letter_guard => {
+                            self.shuffle = !self.shuffle;
+                            self.rebuild_play_order();
+                            return self.spawn_library_save();
+                        }
+                        ShortcutAction::Repeat if modal_letter_guard => {
+                            self.repeat = self.repeat.next();
+                            return self.spawn_library_save();
+                        }
+                        ShortcutAction::Help if modal_letter_guard => {
+                            self.shortcuts_open = !self.shortcuts_open;
+                            if self.shortcuts_open {
+                                self.refresh_glass_snapshot();
+                            }
+                            return Task::none();
+                        }
+                        _ => {}
+                    }
+                }
+                if let iced::keyboard::Key::Character(ch) = key.as_ref() {
+                    if self.full_mode_open && ch.eq_ignore_ascii_case("f") {
+                        self.full_mode_open = false;
+                    } else if !self.full_mode_open
+                        && self.lyrics.open
+                        && ch.eq_ignore_ascii_case("q")
+                    {
+                        self.lyrics.open = false;
+                    }
                 }
                 Task::none()
             }
@@ -3281,6 +3366,14 @@ impl App {
         self.lyrics.romanized = None;
         self.lyrics.romanization_error = None;
         self.lyrics.last_scroll_line = None;
+        self.lyrics_scroll_y = 0.0;
+        self.lyrics_scroll_target = 0.0;
+        self.lyrics_last_scroll_sent = -1.0;
+        self.lyrics_scroll_last_at = None;
+        self.lyrics_scroll_programmatic_at = None;
+        self.lyrics_viewport_h = 0.0;
+        self.lyrics_content_h = 0.0;
+        self.lyrics_manual_until = None;
         self.update_lyrics_romanization();
     }
 
@@ -3781,44 +3874,88 @@ impl App {
     fn update_lyrics_scroll(&mut self) -> Task<Message> {
         let active = if let Some(parsed) = self.lyrics.parsed.as_ref() {
             crate::ui::lyrics_view::active_line_index(&parsed.lines, self.playback.position)
-        } else { -1 };
-        if active < 0 { return Task::none(); }
-        let viewport_h = if self.full_mode_open {
-            (self.window_size.height - 150.0).max(180.0)
         } else {
-            (self.window_size.height - 190.0).max(180.0)
+            -1
         };
-        let line_h = crate::ui::lyrics_view::line_spacing(self);
-        let target = lyrics_scroll_target(active as usize, line_h, viewport_h);
-        if self.lyrics_manual_until.map(|until| Instant::now() < until).unwrap_or(false) {
+        if active < 0 {
             return Task::none();
         }
+        let debug_scroll = std::env::var_os("AURORA_DEBUG_SCROLL").is_some();
+        if self.lyrics.last_scroll_line != Some(active as usize) {
+            self.lyrics.last_scroll_line = Some(active as usize);
+            if debug_scroll {
+                log::info!(
+                    "scroll: active_line={} pos={:.2} viewport={:.1} content={:.1}",
+                    active,
+                    self.playback.position,
+                    self.lyrics_viewport_h,
+                    self.lyrics_content_h
+                );
+            }
+        }
+        if self
+            .lyrics_manual_until
+            .map(|until| Instant::now() < until)
+            .unwrap_or(false)
+        {
+            return Task::none();
+        }
+        let viewport_h = if self.lyrics_viewport_h > 1.0 {
+            self.lyrics_viewport_h
+        } else if self.full_mode_open {
+            (self.window_size.height - 175.0).max(160.0)
+        } else {
+            (self.window_size.height - 205.0).max(160.0)
+        };
+        let target = crate::ui::lyrics_view::centered_scroll_target(self, active as usize, viewport_h);
         self.lyrics_scroll_target = target;
+        let now = Instant::now();
         if !self.settings.animations_enabled {
             self.lyrics_scroll_y = target;
-            self.lyrics_last_scroll_sent = target;
             self.lyrics_scroll_last_at = None;
-            return crate::ui::lyrics_view::scroll_to_y_task(target);
+            if (target - self.lyrics_last_scroll_sent).abs() > 0.35 || self.lyrics_last_scroll_sent < 0.0 {
+                self.lyrics_last_scroll_sent = target;
+                self.lyrics_scroll_programmatic_at = Some(now);
+                if debug_scroll {
+                    log::info!("scroll: snap send y={target:.1} active={active}");
+                }
+                return crate::ui::lyrics_view::scroll_to_y_task(target);
+            }
+            return Task::none();
         }
-        let now = Instant::now();
         let dt = self
             .lyrics_scroll_last_at
             .map(|t| now.saturating_duration_since(t).as_secs_f32())
             .filter(|dt| *dt > 0.0 && *dt < 0.5)
             .unwrap_or(1.0 / 60.0);
         self.lyrics_scroll_last_at = Some(now);
-        // Smooth exponential approach in real time; frames drive this to convergence.
         let diff = target - self.lyrics_scroll_y;
         if diff.abs() > 0.25 {
-            let mut next = smooth_dt(self.lyrics_scroll_y, target, dt, 0.055);
-            if (target - next).abs() < 0.25 { next = target; }
+            let mut next = smooth_dt(self.lyrics_scroll_y, target, dt, 0.10);
+            if (target - next).abs() < 0.25 {
+                next = target;
+            }
             self.lyrics_scroll_y = next;
-            if (self.lyrics_scroll_y - self.lyrics_last_scroll_sent).abs() > 0.6 {
+            if (self.lyrics_scroll_y - self.lyrics_last_scroll_sent).abs() > 0.4
+                || ((target - self.lyrics_scroll_y).abs() <= 0.25 && (target - self.lyrics_last_scroll_sent).abs() > 0.35)
+            {
                 self.lyrics_last_scroll_sent = self.lyrics_scroll_y;
+                self.lyrics_scroll_programmatic_at = Some(now);
+                if debug_scroll {
+                    log::info!("scroll: send y={:.1} target={:.1} active={}", self.lyrics_scroll_y, target, active);
+                }
                 return crate::ui::lyrics_view::scroll_to_y_task(self.lyrics_scroll_y);
             }
         } else {
             self.lyrics_scroll_y = target;
+            if (target - self.lyrics_last_scroll_sent).abs() > 0.35 {
+                self.lyrics_last_scroll_sent = target;
+                self.lyrics_scroll_programmatic_at = Some(now);
+                if debug_scroll {
+                    log::info!("scroll: settle send y={target:.1} active={active}");
+                }
+                return crate::ui::lyrics_view::scroll_to_y_task(target);
+            }
         }
         Task::none()
     }
@@ -4557,18 +4694,102 @@ pub const TEXT_INPUT_IDS: [&str; 12] = [
     "aurora-import-path", "aurora-discord-app-id", "aurora-settings-input-name", "aurora-general-input",
 ];
 
-fn is_shortcut_key(key: &iced::keyboard::Key) -> bool {
-    matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Space)
-        | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft)
-        | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight)
-        | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp)
-        | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown))
-        || matches!(key, iced::keyboard::Key::Character(ch) if ch.eq_ignore_ascii_case("l") || ch.eq_ignore_ascii_case("f") || ch.eq_ignore_ascii_case("m") || ch.eq_ignore_ascii_case("s") || ch.eq_ignore_ascii_case("r") || ch == "?")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutAction {
+    TogglePlay,
+    SeekBackward,
+    SeekForward,
+    VolumeUp,
+    VolumeDown,
+    ToggleLyrics,
+    ToggleFullMode,
+    Mute,
+    Shuffle,
+    Repeat,
+    Help,
 }
 
-fn text_input_focus_check(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, index: usize) -> Task<Message> {
-    iced::widget::operation::is_focused(TEXT_INPUT_IDS[index])
-        .map(move |focused| Message::ShortcutFocusChecked { key: key.clone(), modifiers, index, focused })
+/// Pure key matcher used by the live keyboard handler and unit tests.
+pub fn shortcut_action_for_key(
+    key: &iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<ShortcutAction> {
+    use iced::keyboard::key::Named;
+    use iced::keyboard::Key;
+    if modifiers.control() || modifiers.alt() || modifiers.command() {
+        return None;
+    }
+    match key.as_ref() {
+        Key::Named(Named::Space) => Some(ShortcutAction::TogglePlay),
+        Key::Character(ch) if ch == " " => Some(ShortcutAction::TogglePlay),
+        Key::Named(Named::ArrowLeft) => Some(ShortcutAction::SeekBackward),
+        Key::Named(Named::ArrowRight) => Some(ShortcutAction::SeekForward),
+        Key::Named(Named::ArrowUp) => Some(ShortcutAction::VolumeUp),
+        Key::Named(Named::ArrowDown) => Some(ShortcutAction::VolumeDown),
+        Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
+            "l" => Some(ShortcutAction::ToggleLyrics),
+            "f" => Some(ShortcutAction::ToggleFullMode),
+            "m" => Some(ShortcutAction::Mute),
+            "s" => Some(ShortcutAction::Shuffle),
+            "r" => Some(ShortcutAction::Repeat),
+            "?" => Some(ShortcutAction::Help),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_shortcut_key(key: &iced::keyboard::Key) -> bool {
+    shortcut_action_for_key(key, iced::keyboard::Modifiers::default()).is_some()
+}
+
+pub fn shortcut_allowed(window_focused: bool, text_input_focused: bool) -> bool {
+    window_focused && !text_input_focused
+}
+
+struct TextInputFocusProbe {
+    focused: bool,
+}
+
+impl iced::advanced::widget::operation::Operation<bool> for TextInputFocusProbe {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::operation::Operation<bool>),
+    ) {
+        if !self.focused {
+            operate(self);
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if !self.focused
+            && id.is_some_and(|id| {
+                TEXT_INPUT_IDS
+                    .iter()
+                    .any(|target| id == &iced::widget::Id::new(*target))
+                    && state.is_focused()
+            })
+        {
+            self.focused = true;
+        }
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<bool> {
+        iced::advanced::widget::operation::Outcome::Some(self.focused)
+    }
+}
+
+fn text_input_focus_check(
+    key: iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Task<Message> {
+    iced::advanced::widget::operate(TextInputFocusProbe { focused: false })
+        .map(move |focused| Message::ShortcutFocusChecked { key: key.clone(), modifiers, focused })
 }
 
 fn scroll_delta_units(delta: iced::mouse::ScrollDelta) -> f32 {
@@ -4692,9 +4913,40 @@ mod tests {
 
     #[test]
     fn shortcut_keys_are_gated_by_focus_state() {
-        assert!(is_shortcut_key(&iced::keyboard::Key::Named(iced::keyboard::key::Named::Space)));
-        assert!(is_shortcut_key(&iced::keyboard::Key::Character("m".into())));
-        assert!(!is_shortcut_key(&iced::keyboard::Key::Character("x".into())));
+        use iced::keyboard::key::Named;
+        use iced::keyboard::{Key, Modifiers};
+        let plain = Modifiers::default();
+        assert_eq!(
+            shortcut_action_for_key(&Key::Named(Named::Space), plain),
+            Some(ShortcutAction::TogglePlay)
+        );
+        assert_eq!(
+            shortcut_action_for_key(&Key::Character(" ".into()), plain),
+            Some(ShortcutAction::TogglePlay)
+        );
+        assert_eq!(
+            shortcut_action_for_key(&Key::Named(Named::ArrowLeft), plain),
+            Some(ShortcutAction::SeekBackward)
+        );
+        assert_eq!(
+            shortcut_action_for_key(&Key::Named(Named::ArrowRight), plain),
+            Some(ShortcutAction::SeekForward)
+        );
+        assert_eq!(
+            shortcut_action_for_key(&Key::Named(Named::ArrowUp), plain),
+            Some(ShortcutAction::VolumeUp)
+        );
+        assert_eq!(
+            shortcut_action_for_key(&Key::Named(Named::ArrowDown), plain),
+            Some(ShortcutAction::VolumeDown)
+        );
+        assert!(is_shortcut_key(&Key::Character("m".into())));
+        assert!(!is_shortcut_key(&Key::Character("x".into())));
+        assert_eq!(shortcut_action_for_key(&Key::Named(Named::Space), Modifiers::CTRL), None);
+        assert!(shortcut_allowed(true, false));
+        assert!(!shortcut_allowed(true, true), "focused text input must reject shortcuts");
+        assert!(!shortcut_allowed(false, false), "unfocused window must reject shortcuts");
+        assert!(!shortcut_allowed(false, true));
         assert_eq!(TEXT_INPUT_IDS.len(), 12);
     }
 
