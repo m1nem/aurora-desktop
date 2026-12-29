@@ -1,6 +1,6 @@
 use iced::widget::svg::Handle as SvgHandle;
 use iced::widget::{
-    Space, button, column, container, image, scrollable, slider, space, svg, text, text_input,
+    Space, button, column, container, image, scrollable, slider, space, stack, svg, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Font, Length, Shadow, Theme,
@@ -240,23 +240,89 @@ pub fn frosted_panel_style(
     }
 }
 
-/// Cached blurred backdrop snapshot for floating overlays; None in reduced
-/// transparency (`Glass Effects` OFF) or Terminal mode.
-pub fn glass_snapshot_layer(app: &crate::state::App) -> Option<Element<'static, Message>> {
-    if app.settings.ui_mode != UiMode::Glass || !app.settings.glass_effects {
-        return None;
+/// Panel-scoped frosted Liquid Glass surface.
+///
+/// The live app stays visible and crisp behind a subtle dim scrim; only the
+/// interior of this rounded popup/drawer receives the pre-blurred backdrop
+/// snapshot and translucent cool-teal tint. `Glass Effects` OFF falls back to
+/// an opaque matte panel and Terminal mode to a flat bordered panel.
+pub fn frosted_surface<'a>(
+    app: &'a crate::state::App,
+    content: Element<'a, Message>,
+    radius: f32,
+    padding: iced::Padding,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass_effects = mode == UiMode::Glass && app.settings.glass_effects;
+    if !glass_effects {
+        return container(content)
+            .padding(padding)
+            .style(move |_| frosted_panel_style(t, mode, false, radius))
+            .into();
     }
-    let handle = app
+    let base: Element<'a, Message> = container(content).padding(padding).into();
+    let snapshot = app
         .glass_snapshot
         .clone()
         .unwrap_or_else(|| app.aurora_backdrop.clone());
-    Some(
-        image(handle)
-            .width(Fill)
-            .height(Fill)
-            .content_fit(ContentFit::Cover)
-            .into(),
-    )
+    let snapshot_layer: Element<'a, Message> = image(snapshot)
+        .width(Fill)
+        .height(Fill)
+        .content_fit(ContentFit::Cover)
+        .border_radius(radius)
+        .into();
+    let tint_layer: Element<'a, Message> = container(space())
+        .width(Fill)
+        .height(Fill)
+        .style(move |_| {
+            let tint = if t.dark {
+                Rgba::rgba(11, 30, 34, 1.0)
+            } else {
+                t.bg.mix(t.glass.accent, 0.05)
+            };
+            let top = tint.mix(t.glass.text, 0.06).with_alpha(if t.dark { 0.50 } else { 0.62 });
+            let bottom = t
+                .bg
+                .mix(Rgba::rgba(5, 16, 19, 1.0), 0.45)
+                .with_alpha(if t.dark { 0.36 } else { 0.50 });
+            container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
+                        iced::gradient::ColorStop { offset: 0.0, color: c(top) },
+                        iced::gradient::ColorStop { offset: 1.0, color: c(bottom) },
+                    ]),
+                ))),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: radius.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into();
+    let surface = stack(vec![base])
+        .push_under(tint_layer)
+        .push_under(snapshot_layer);
+    container(surface)
+        .padding(1.0)
+        .style(move |_| container::Style {
+            text_color: Some(c(t.glass.text)),
+            background: Some(Background::Color(Color::TRANSPARENT)),
+            border: Border {
+                color: c(Rgba::rgba(255, 255, 255, if t.dark { 0.24 } else { 0.58 })),
+                width: 1.0,
+                radius: radius.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.52 } else { 0.22 }),
+                offset: Vector::new(0.0, 18.0),
+                blur_radius: 46.0,
+            },
+            snap: true,
+        })
+        .into()
 }
 
 pub fn row_card_style(t: Tokens, mode: UiMode, active: bool) -> container::Style {

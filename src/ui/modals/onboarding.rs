@@ -8,7 +8,8 @@ use crate::settings::EQUALIZER_PRESETS;
 use crate::state::{App, ImportKind, Message, OnboardingState, Route};
 use crate::theme::{ThemeId, UiMode};
 use crate::ui::common::{
-    btn_style, ButtonKind, c, chunk_rows, glass_toggle, icon, logo_tile, panel_style, regular, scroll_style, terminal_toggle, ui_regular, ui_weight, weight,
+    btn_style, ButtonKind, c, chunk_rows, frosted_surface, glass_toggle, icon, logo_tile, panel_style,
+    regular, scroll_style, terminal_toggle, ui_regular, ui_weight, weight,
 };
 
 const STEPS: [&str; 7] = [
@@ -346,41 +347,10 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
         container(scrollable(body_container).style(scroll_style(t, mode))).max_height(520.0),
         footer
     ]
-        .width(Length::Fixed(panel_width));
-    let panel = container(panel_col)
+        .width(Fill);
+    let panel = container(frosted_surface(app, panel_col.into(), 20.0, iced::Padding::ZERO))
         .width(Length::Fixed(panel_width))
-        .max_height(760.0)
-        .style(move |_| {
-            if glass {
-                container::Style {
-                    text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(g.modal))),
-                    border: Border {
-                        color: c(g.modal_border),
-                        width: 1.0,
-                        radius: 20.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: Color::from_rgba8(0, 0, 0, 0.4),
-                        offset: Vector::new(0.0, 18.0),
-                        blur_radius: 44.0,
-                    },
-                    snap: true,
-                }
-            } else {
-                container::Style {
-                    text_color: Some(c(t.text)),
-                    background: Some(Background::Color(c(t.panel))),
-                    border: Border {
-                        color: c(t.border_bright),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            }
-        });
+        .max_height(760.0);
 
     container(panel)
         .width(Fill)
@@ -390,9 +360,9 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
         .padding(24)
         .style(move |_| container::Style {
             background: Some(Background::Color(if glass {
-                c(g.scrim)
+                if app.settings.glass_effects { c(g.scrim) } else { Color::from_rgba8(0, 0, 0, 0.46) }
             } else {
-                Color::from_rgba8(0, 0, 0, 0.75)
+                Color::from_rgba8(0, 0, 0, 0.58)
             })),
             ..Default::default()
         })

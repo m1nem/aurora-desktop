@@ -5,7 +5,7 @@ use iced::{
 
 use crate::state::{App, Message};
 use crate::theme::UiMode;
-use crate::ui::common::{btn_style, ButtonKind, c, frosted_panel_style, glass_snapshot_layer, txt, ui_regular, ui_weight};
+use crate::ui::common::{btn_style, ButtonKind, c, frosted_surface, txt, ui_regular, ui_weight};
 use crate::ui::lyrics_view;
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -123,16 +123,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     });
 
     let margin = t.s(0.75);
-    let drawer = container(
-        column![header, container(lyrics_view::view(app)).height(Fill).width(Fill)]
-            .spacing(t.s(0.5))
-            .height(Fill)
-            .width(Fill),
-    )
+    let drawer_content = column![header, container(lyrics_view::view(app)).height(Fill).width(Fill)]
+        .spacing(t.s(0.5))
+        .height(Fill)
+        .width(Fill);
+    let drawer = container(frosted_surface(
+        app,
+        drawer_content.into(),
+        24.0,
+        iced::Padding::from(if glass { 18 } else { 16 }),
+    ))
     .width(Length::Fixed(520.0))
-    .height(Fill)
-    .padding(if glass { 18.0 } else { 16.0 })
-    .style(move |_| frosted_panel_style(t, mode, glass && app.settings.glass_effects, 24.0));
+    .height(Fill);
 
     let drawer_layer: Element<'_, Message> = container(
         row![space().width(Fill), drawer]
@@ -144,7 +146,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .into();
 
-    let mut layers = stack(vec![backdrop.into(), drawer_layer]);
-    if let Some(snapshot) = glass_snapshot_layer(app) { layers = layers.push_under(snapshot); }
-    layers.into()
+    stack(vec![backdrop.into(), drawer_layer]).into()
 }

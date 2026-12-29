@@ -333,14 +333,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
         "LRCLIB • WORD & LETTER SYNC".to_string()
     };
 
-    let mut meta_row: Vec<Element<'_, Message>> = vec![badge(t, mode, meta_label)];
+    let mut meta_badges: Vec<Element<'_, Message>> = vec![badge(t, mode, meta_label)];
     if matched_dur > 0.0 {
         let label = if let Some(delta) = dur_delta {
             format!("LRC {} (Δ {:.1}s)", format_time(matched_dur), delta)
         } else {
             format!("LRC {}", format_time(matched_dur))
         };
-        meta_row.push(badge(t, mode, label));
+        meta_badges.push(badge(t, mode, label));
     }
     if all_candidates.len() > 1 {
         let label = if glass {
@@ -354,22 +354,41 @@ pub fn view(app: &App) -> Element<'_, Message> {
         } else {
             format!("[ {} MATCHES ]", all_candidates.len())
         };
-        meta_row.push(small_button(t, mode, label, Message::ToggleLyricsPicker, false));
+        meta_badges.push(small_button(t, mode, label, Message::ToggleLyricsPicker, false));
     }
+    let mut meta_controls: Vec<Element<'_, Message>> = Vec::new();
     if detection_available {
-        meta_row.push(script_toggle(t, mode, is_original_displayed, show_romanized));
+        meta_controls.push(script_toggle(t, mode, is_original_displayed, show_romanized));
     }
     if app.lyrics_manual_until.map(|until| std::time::Instant::now() < until).unwrap_or(false) {
-        meta_row.push(small_button(t, mode, if glass { "Sync" } else { "[ RECENTER ]" }, Message::LyricsRecenter, false));
+        meta_controls.push(small_button(t, mode, if glass { "Sync" } else { "[ RECENTER ]" }, Message::LyricsRecenter, false));
     }
 
     let mut meta_children: Vec<Element<'_, Message>> = Vec::new();
     meta_children.push(
-        row(meta_row)
-            .spacing(t.s(0.5))
-            .align_y(Alignment::Center)
-            .into(),
+        container(
+            row(meta_badges)
+                .spacing(t.s(0.5))
+                .align_y(Alignment::Center)
+                .wrap(),
+        )
+        .width(Fill)
+        .align_x(Alignment::Center)
+        .into(),
     );
+    if !meta_controls.is_empty() {
+        meta_children.push(
+            container(
+                row(meta_controls)
+                    .spacing(t.s(0.5))
+                    .align_y(Alignment::Center)
+                    .padding(iced::Padding { top: t.s(0.125), right: 0.0, bottom: 0.0, left: 0.0 }),
+            )
+            .width(Fill)
+            .align_x(Alignment::Center)
+            .into(),
+        );
+    }
     if let Some(detection) = active_detection {
         for warning in &detection.warnings {
             meta_children.push(
@@ -554,10 +573,10 @@ fn script_toggle<'a>(
             ui_regular(mode),
         ))
         .padding(iced::Padding {
-            top: if glass { t.s(0.25) } else { t.s(0.125) },
-            right: if glass { t.s(0.75) } else { t.s(0.5) },
-            bottom: if glass { t.s(0.25) } else { t.s(0.125) },
-            left: if glass { t.s(0.75) } else { t.s(0.5) },
+            top: if glass { t.s(0.3125) } else { t.s(0.125) },
+            right: if glass { t.s(0.875) } else { t.s(0.5) },
+            bottom: if glass { t.s(0.3125) } else { t.s(0.125) },
+            left: if glass { t.s(0.875) } else { t.s(0.5) },
         })
         .on_press(msg)
         .style(move |_, status| {
@@ -612,8 +631,8 @@ fn script_toggle<'a>(
     };
     let original = button("ORIGINAL", original_active, Message::SetLyricsMode("original".to_string()));
     let romanized = button("ROMANIZED", romanized_active, Message::SetLyricsMode("romanized".to_string()));
-    container(row![original, romanized])
-        .padding(if glass { 2.0 } else { 0.0 })
+    container(row![original, romanized].spacing(2).align_y(Alignment::Center))
+        .padding(if glass { 3.0 } else { 0.0 })
         .style(move |_| match mode {
             UiMode::Glass => container::Style {
                 text_color: Some(c(g.text)),

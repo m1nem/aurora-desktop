@@ -454,7 +454,7 @@ impl Tokens {
         self.glass.aurora_2 = self.bg.with_alpha(0.0);
         self.glass.aurora_3 = self.bg.with_alpha(0.0);
         self.glass.modal = self.glass.surface_solid;
-        self.glass.scrim = Rgba::rgba(0, 0, 0, 0.72);
+        self.glass.scrim = Rgba::rgba(0, 0, 0, 0.50);
         self.glass.modal_border = self.glass.border_strong;
         self
     }

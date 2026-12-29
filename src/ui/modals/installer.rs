@@ -8,8 +8,8 @@ use crate::icons;
 use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    btn_style, ButtonKind, c, frosted_panel_style, glass_snapshot_layer, icon, panel_style,
-    regular, scroll_style, txt, ui_regular, ui_weight,
+    btn_style, ButtonKind, c, frosted_surface, icon, panel_style, regular, scroll_style, txt,
+    ui_regular, ui_weight,
 };
 
 fn source_label(source: Option<&str>) -> &'static str {
@@ -776,10 +776,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ..Default::default()
     });
 
-    let dialog = container(column![header, body_container, footer].width(Fill))
+    let dialog_body = column![header, body_container, footer].width(Fill);
+    let dialog = container(frosted_surface(app, dialog_body.into(), 24.0, iced::Padding::ZERO))
         .width(Fill)
-        .max_width(672.0)
-        .style(move |_| frosted_panel_style(t, mode, glass && app.settings.glass_effects, 24.0));
+        .max_width(672.0);
 
     let dialog_layer: Element<'_, Message> = container(
         container(dialog)
@@ -797,7 +797,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .height(Fill)
     .into();
 
-    let mut layers = stack(vec![backdrop.into(), dialog_layer]);
-    if let Some(snapshot) = glass_snapshot_layer(app) { layers = layers.push_under(snapshot); }
-    layers.into()
+    stack(vec![backdrop.into(), dialog_layer]).into()
 }

@@ -8,8 +8,8 @@ use crate::settings::{EQUALIZER_BANDS, EQUALIZER_PRESETS};
 use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    btn_style, ButtonKind, c, chunk_rows, frosted_panel_style, glass_snapshot_layer, glass_toggle,
-    icon, panel_style, regular, scroll_style, slider_style, terminal_toggle, ui_regular, ui_weight,
+    btn_style, ButtonKind, c, chunk_rows, frosted_surface, glass_toggle, icon, panel_style, regular,
+    scroll_style, slider_style, terminal_toggle, ui_regular, ui_weight,
 };
 
 /// Port of `src/components/EqualizerSettingsModal.tsx`.
@@ -317,11 +317,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .style(scroll_style(t, mode));
 
     let card = column![header, body_scroll].width(Fill).height(Length::Shrink);
-    let panel = container(card)
-        .width(Length::Fixed(760.0))
-        .style(move |_| frosted_panel_style(t, mode, glass && app.settings.glass_effects, 24.0));
+    let panel = container(frosted_surface(app, card.into(), 24.0, iced::Padding::ZERO))
+        .width(Length::Fixed(760.0));
 
-    let scrim_alpha = if glass { if app.settings.glass_effects { 0.32 } else { 0.45 } } else { 0.7 };
+    let scrim_alpha = if glass { if app.settings.glass_effects { 0.26 } else { 0.42 } } else { 0.56 };
     let panel_layer: Element<'_, Message> = container(panel)
         .width(Fill)
         .height(Fill)
@@ -336,7 +335,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ..Default::default()
         })
         .into();
-    let mut layers = iced::widget::stack(vec![panel_layer]).push_under(scrim);
-    if let Some(snapshot) = glass_snapshot_layer(app) { layers = layers.push_under(snapshot); }
-    layers.into()
+    iced::widget::stack(vec![panel_layer]).push_under(scrim).into()
 }

@@ -4,7 +4,7 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow, 
 use crate::state::{App, ImportKind, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    btn_style, ButtonKind, c, input_style, regular, ui_regular, ui_weight, weight,
+    btn_style, ButtonKind, c, frosted_surface, input_style, regular, ui_regular, ui_weight, weight,
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -77,7 +77,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
     });
 
-    let panel_col = column![
+    let panel_body = column![
         iced::widget::text(title)
             .size(t.base())
             .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
@@ -93,41 +93,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .width(Fill),
     ]
     .spacing(t.s(0.75))
+    .width(Fill);
+    let panel = container(frosted_surface(
+        app,
+        panel_body.into(),
+        20.0,
+        iced::Padding::from(20),
+    ))
     .width(Length::Fixed(560.0));
-    let panel = container(panel_col)
-        .padding(t.s(1.25))
-        .width(Length::Fixed(560.0))
-        .style(move |_| {
-        if glass {
-            container::Style {
-                text_color: Some(c(g.text)),
-                background: Some(Background::Color(c(g.modal))),
-                border: Border {
-                    color: c(g.modal_border),
-                    width: 1.0,
-                    radius: 20.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba8(0, 0, 0, 0.4),
-                    offset: Vector::new(0.0, 18.0),
-                    blur_radius: 44.0,
-                },
-                snap: true,
-            }
-        } else {
-            container::Style {
-                text_color: Some(c(t.text)),
-                background: Some(Background::Color(c(t.panel))),
-                border: Border {
-                    color: c(t.border_bright),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        }
-    });
 
     container(panel)
         .width(Fill)
@@ -137,9 +110,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding(24)
         .style(move |_| container::Style {
             background: Some(Background::Color(if glass {
-                c(g.scrim)
+                if app.settings.glass_effects { c(g.scrim) } else { Color::from_rgba8(0, 0, 0, 0.46) }
             } else {
-                Color::from_rgba8(0, 0, 0, 0.75)
+                Color::from_rgba8(0, 0, 0, 0.58)
             })),
             ..Default::default()
         })

@@ -8,7 +8,7 @@ use crate::icons;
 use crate::state::{App, Message};
 use crate::theme::{APP_VERSION, UiMode};
 use crate::ui::common::{
-    btn_style, ButtonKind, c, frosted_panel_style, glass_snapshot_layer, icon, logo_tile, regular,
+    btn_style, ButtonKind, c, frosted_surface, icon, logo_tile, regular,
     scroll_style, ui_regular, ui_weight, weight,
 };
 
@@ -352,11 +352,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .style(move |_| container::Style { border: Border::default(), ..Default::default() });
 
     let panel_col = column![header, body, footer]
-        .width(Length::Fixed(640.0));
-    let panel = container(panel_col)
+        .width(Fill);
+    let panel = container(frosted_surface(app, panel_col.into(), 20.0, iced::Padding::ZERO))
         .width(Length::Fixed(640.0))
-        .max_height(760.0)
-        .style(move |_| frosted_panel_style(t, app.settings.ui_mode, glass_effects, 20.0));
+        .max_height(760.0);
 
     let panel_layer: Element<'_, Message> = container(panel)
         .width(Fill)
@@ -371,9 +370,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         })
         .into();
     let scrim_alpha = (if glass {
-        if glass_effects { 0.24 } else { 0.84 }
+        if glass_effects { 0.26 } else { 0.46 }
     } else {
-        0.78
+        0.58
     }) * open_t;
     let scrim: Element<'_, Message> = container(space())
         .width(Fill)
@@ -383,11 +382,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ..Default::default()
         })
         .into();
-    let mut layers = stack(vec![panel_layer]).push_under(scrim);
-    if let Some(snapshot) = glass_snapshot_layer(app) {
-        layers = layers.push_under(snapshot);
-    }
-    layers.into()
+    stack(vec![panel_layer]).push_under(scrim).into()
 }
 
 fn close_button<'a>(app: &'a App, glass: bool) -> Element<'a, Message> {

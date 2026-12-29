@@ -7,7 +7,8 @@ use crate::icons;
 use crate::state::{App, DownloadStatus, Message, QueueStatus};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    btn_style, ButtonKind, c, icon, regular, scroll_style, txt, ui_regular, ui_weight,
+    btn_style, ButtonKind, c, frosted_surface, icon, regular, scroll_style, txt, ui_regular,
+    ui_weight,
 };
 
 pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
@@ -419,44 +420,14 @@ fn view(app: &App) -> Element<'_, Message> {
         );
     }
 
-    let panel = container(column(children).width(Fill))
-        .width(Fill)
-        .max_width(896.0)
-        .style(move |_| {
-            if glass {
-                container::Style {
-                    text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(g.surface_strong))),
-                    border: Border {
-                        color: c(g.border_strong),
-                        width: 1.0,
-                        radius: 16.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: c(g.shadow),
-                        offset: Vector::new(0.0, 14.0),
-                        blur_radius: 36.0,
-                    },
-                    snap: true,
-                }
-            } else {
-                container::Style {
-                    text_color: Some(c(t.text)),
-                    background: Some(Background::Color(c(t.panel))),
-                    border: Border {
-                        color: c(t.border_bright),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-                        offset: Vector::new(0.0, 10.0),
-                        blur_radius: 24.0,
-                    },
-                    snap: true,
-                }
-            }
-        });
+    let panel = container(frosted_surface(
+        app,
+        column(children).width(Fill).into(),
+        16.0,
+        iced::Padding::ZERO,
+    ))
+    .width(Fill)
+    .max_width(896.0);
 
     container(
         container(panel)
