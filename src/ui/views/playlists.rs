@@ -411,7 +411,7 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
     });
 
     let delete_content: Element<'a, Message> = if glass {
-        icon(icons::TRASH, 14.0, Color::from_rgb8(252, 165, 165))
+        icon(icons::TRASH, 12.5, c(g.text_muted))
     } else {
         iced::widget::text("Delete")
             .size(11.0)
@@ -420,21 +420,25 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
             .into()
     };
     let delete = button(delete_content)
-        .padding(if glass { 4.0 } else { 0.0 })
+        .padding(if glass { 0.0 } else { 4.0 })
         .on_press(Message::DeletePlaylist(playlist.id.clone()))
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             if glass {
                 button::Style {
-                    background: Some(Background::Color(if hovered {
-                        Color::from_rgba8(239, 68, 68, 0.2)
+                    background: if hovered {
+                        Some(Background::Color(Color::from_rgba8(239, 68, 68, 0.13)))
                     } else {
-                        c(g.row)
-                    })),
-                    text_color: Color::from_rgb8(252, 165, 165),
+                        None
+                    },
+                    text_color: if hovered {
+                        Color::from_rgb8(248, 113, 113)
+                    } else {
+                        c(g.text_muted)
+                    },
                     border: Border {
-                        color: if hovered { Color::from_rgb8(248, 113, 113) } else { c(g.border) },
-                        width: 1.0,
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
                         radius: 999.0.into(),
                     },
                     shadow: Shadow::default(),
@@ -455,41 +459,62 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
             }
         });
 
-    let bottom = container(
-        row![open, space().width(Fill), delete]
-            .align_y(Alignment::Center)
-            .padding(iced::Padding {
-                top: t.s(0.5),
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            })
-            .width(Fill),
-    )
-    .style(move |_| container::Style {
-        border: Border {
-            color: c(if glass { g.border } else { t.border }),
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..Default::default()
-    });
+    let delete: Element<'a, Message> = if glass {
+        delete.width(26).height(26).into()
+    } else {
+        delete.into()
+    };
+    let bottom: Element<'a, Message> = if glass {
+        container(
+            row![open, space().width(Fill), delete]
+                .align_y(Alignment::Center)
+                .padding(iced::Padding {
+                    top: t.s(0.625),
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Fill),
+        )
+        .into()
+    } else {
+        container(
+            row![open, space().width(Fill), delete]
+                .align_y(Alignment::Center)
+                .padding(iced::Padding {
+                    top: t.s(0.5),
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Fill),
+        )
+        .style(move |_| container::Style {
+            border: Border {
+                color: c(t.border),
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+    };
 
     let show_icon = glass;
     let mut content_children: Vec<Element<'a, Message>> = Vec::new();
     if show_icon {
         content_children.push(
-            container(icon(icons::LIST_MUSIC, 20.0, c(g.text)))
-                .width(44)
-                .height(44)
-                .center_x(Length::Fixed(44.0))
-                .center_y(Length::Fixed(44.0))
+            container(icon(icons::LIST_MUSIC, 17.0, c(g.text)))
+                .width(38)
+                .height(38)
+                .center_x(Length::Fixed(38.0))
+                .center_y(Length::Fixed(38.0))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(c(g.row))),
                     border: Border {
                         color: c(g.border),
                         width: 1.0,
-                        radius: 16.0.into(),
+                        radius: 13.0.into(),
                     },
                     shadow: Shadow {
                         color: c(g.highlight),
@@ -880,7 +905,7 @@ fn selected_playlist_view<'a>(
             .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status));
 
             let remove_content: Element<'_, Message> = if glass {
-                icon(icons::TRASH, 14.0, Color::from_rgb8(252, 165, 165))
+                icon(icons::TRASH, 12.5, c(g.text_muted))
             } else {
                 iced::widget::text("Remove")
                     .size(t.xs())
@@ -894,7 +919,32 @@ fn selected_playlist_view<'a>(
                     playlist_id: playlist.id.clone(),
                     entry_id: entry_id.clone(),
                 })
-                .style(move |_, status| btn_style(t, mode, ButtonKind::Danger, status));
+                .style(move |_, status| {
+                    if glass {
+                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: if hovered {
+                                Some(Background::Color(Color::from_rgba8(239, 68, 68, 0.13)))
+                            } else {
+                                None
+                            },
+                            text_color: if hovered {
+                                Color::from_rgb8(248, 113, 113)
+                            } else {
+                                c(g.text_muted)
+                            },
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 999.0.into(),
+                            },
+                            shadow: Shadow::default(),
+                            snap: true,
+                        }
+                    } else {
+                        btn_style(t, mode, ButtonKind::Danger, status)
+                    }
+                });
 
             let mut row_children: Vec<Element<'_, Message>> = vec![
                 iced::widget::text("⋮⋮")

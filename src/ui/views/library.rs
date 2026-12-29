@@ -215,23 +215,40 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
         let input = text_input("Filter title or artist...", &app.library_filter).id("aurora-library-filter")
             .on_input(Message::LibraryFilterChanged)
             .padding(iced::Padding {
-                top: t.s(0.375),
-                right: t.s(0.75),
-                bottom: t.s(0.375),
-                left: t.s(0.75),
+                top: t.s(0.25),
+                right: t.s(0.5),
+                bottom: t.s(0.25),
+                left: 0.0,
             })
             .size(12.0)
             .font(ui_regular(app.settings.ui_mode))
-            .width(t.s(11.0))
-            .style(input_style(t, UiMode::Glass, true, false));
+            .width(t.s(11.5))
+            .style(move |_, _| iced::widget::text_input::Style {
+                background: Background::Color(Color::TRANSPARENT),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 999.0.into(),
+                },
+                icon: c(g.text_muted),
+                placeholder: c(g.text_muted),
+                value: c(g.text),
+                selection: c(g.accent_soft),
+            });
         container(
             row![
                 icon(icons::SEARCH, 14.0, c(g.text_muted)),
                 input,
             ]
-            .spacing(4)
+            .spacing(7)
             .align_y(Alignment::Center),
         )
+        .padding(iced::Padding {
+            top: 2.0,
+            right: 10.0,
+            bottom: 2.0,
+            left: 12.0,
+        })
         .style(move |_| container::Style {
             background: Some(Background::Color(c(g.input))),
             border: Border {
@@ -304,13 +321,19 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
         bottom: t.s(0.625),
         left: 0.0,
     })
-    .style(move |_| container::Style {
-        border: Border {
-            color: c(if glass { g.border } else { t.border }),
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..Default::default()
+    .style(move |_| {
+        if glass {
+            container::Style::default()
+        } else {
+            container::Style {
+                border: Border {
+                    color: c(t.border),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                ..Default::default()
+            }
+        }
     });
 
     let mut rows = column(Vec::new()).spacing(t.s(0.25)).width(Fill);
@@ -555,7 +578,7 @@ fn track_row<'a>(
             } else {
                 icons::PLAY_FILLED
             },
-            14.0,
+            12.0,
             c(if is_current {
                 g.accent_contrast
             } else {
@@ -582,8 +605,8 @@ fn track_row<'a>(
     });
     if glass {
         play_btn = play_btn
-            .width(28)
-            .height(28)
+            .width(26)
+            .height(26)
             .padding(7)
             .style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -593,7 +616,7 @@ fn track_row<'a>(
                     } else if hovered {
                         g.accent_soft
                     } else {
-                        g.row
+                        g.row.with_alpha(0.72)
                     }))),
                     text_color: c(if is_current {
                         g.accent_contrast
@@ -608,7 +631,7 @@ fn track_row<'a>(
                         } else if hovered {
                             c(g.accent)
                         } else {
-                            c(g.border)
+                            c(g.border.with_alpha(0.65))
                         },
                         width: 1.0,
                         radius: 999.0.into(),
@@ -617,7 +640,7 @@ fn track_row<'a>(
                         Shadow {
                             color: c(g.accent_glow),
                             offset: Vector::new(0.0, 0.0),
-                            blur_radius: 14.0,
+                            blur_radius: 12.0,
                         }
                     } else {
                         Shadow::default()
@@ -634,7 +657,7 @@ fn track_row<'a>(
 
     if allow_remove && !imported {
         let del_content: Element<'a, Message> = if glass {
-            icon(icons::TRASH, 14.0, Color::from_rgb8(252, 165, 165))
+            icon(icons::TRASH, 12.5, c(g.text_muted))
         } else {
             iced::widget::text("[ Del ]")
                 .size(t.xs())
@@ -648,19 +671,19 @@ fn track_row<'a>(
                 if glass {
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
-                        background: Some(Background::Color(if hovered {
-                            Color::from_rgba8(239, 68, 68, 0.20)
+                        background: if hovered {
+                            Some(Background::Color(Color::from_rgba8(239, 68, 68, 0.13)))
                         } else {
-                            c(g.row)
-                        })),
-                        text_color: Color::from_rgb8(252, 165, 165),
+                            None
+                        },
+                        text_color: if hovered {
+                            Color::from_rgb8(248, 113, 113)
+                        } else {
+                            c(g.text_muted)
+                        },
                         border: Border {
-                            color: if hovered {
-                                Color::from_rgb8(248, 113, 113)
-                            } else {
-                                c(g.border)
-                            },
-                            width: 1.0,
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
                             radius: 999.0.into(),
                         },
                         shadow: Shadow::default(),
@@ -690,7 +713,7 @@ fn track_row<'a>(
                 }
             });
         let del = if glass {
-            del.width(28).height(28).padding(0)
+            del.width(26).height(26).padding(0)
         } else {
             del.padding(iced::Padding { top: 4.0, right: 6.0, bottom: 4.0, left: 6.0 })
         };
