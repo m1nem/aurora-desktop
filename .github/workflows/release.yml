@@ -20,6 +20,16 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Reset existing release body before regenerating notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="$GITHUB_REF_NAME"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            RELEASE_ID=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -f body="" >/dev/null
+          fi
       - name: Prepare release notes from tag compare
         uses: softprops/action-gh-release@v2
         with:
