@@ -2,6 +2,8 @@ pub mod common;
 pub mod context_menu;
 pub mod download_queue;
 pub mod full_mode;
+#[cfg(windows)]
+pub mod glass_backdrop;
 pub mod modals;
 pub mod player_dock;
 pub mod queue_drawer;
@@ -14,10 +16,12 @@ pub mod views;
 pub mod widgets;
 pub mod visualizer;
 
-use iced::widget::{column, container, image, scrollable, space, stack};
-use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Fill, Length, Shadow,
-};
+#[cfg(not(windows))]
+use iced::widget::image;
+use iced::widget::{column, container, scrollable, space, stack};
+#[cfg(not(windows))]
+use iced::ContentFit;
+use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow};
 
 use crate::state::{App, Message};
 use crate::theme::UiMode;
@@ -27,6 +31,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
+
+    // Windows full mode paints an opaque overlay above the main interface;
+    // skip building and rendering the hidden route UI behind it so software
+    // rasterizers do not pay for those pixels every frame.
+    #[cfg(windows)]
+    if app.full_mode_open {
+        let base: Element<'_, Message> = container(space())
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(t.bg))),
+                ..Default::default()
+            })
+            .into();
+        return modals::overlay(app, base);
+    }
 
     let mut layers: Vec<Element<'_, Message>> = Vec::new();
     layers.push(
@@ -43,22 +63,32 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into(),
     );
     if glass && app.settings.glass_effects {
-        layers.push(
-            image(app.aurora_backdrop.clone())
-                .width(Fill)
-                .height(Fill)
-                .content_fit(ContentFit::Cover)
-                .into(),
-        );
-        if let Some(cover) = &app.cover {
+        // Full-window texture sampling is extremely slow on Windows software
+        // rasterizers, so Windows draws the same aurora backdrop and cover
+        // tint procedurally in a fragment shader instead of image layers.
+        #[cfg(windows)]
+        layers.push(glass_backdrop::shader_backdrop(
+            glass_backdrop::main_backdrop_params(t, app.cover.as_ref()),
+        ));
+        #[cfg(not(windows))]
+        {
             layers.push(
-                image(cover.clone())
+                image(app.aurora_backdrop.clone())
                     .width(Fill)
                     .height(Fill)
                     .content_fit(ContentFit::Cover)
-                    .opacity(0.16_f32)
                     .into(),
             );
+            if let Some(cover) = &app.cover {
+                layers.push(
+                    image(cover.clone())
+                        .width(Fill)
+                        .height(Fill)
+                        .content_fit(ContentFit::Cover)
+                        .opacity(0.16_f32)
+                        .into(),
+                );
+            }
         }
     }
 

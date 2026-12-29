@@ -257,16 +257,23 @@ pub fn frosted_surface<'a>(
             .into();
     }
     let base: Element<'a, Message> = container(content).padding(padding).into();
-    let snapshot = app
-        .glass_snapshot
-        .clone()
-        .unwrap_or_else(|| app.aurora_backdrop.clone());
-    let snapshot_layer: Element<'a, Message> = image(snapshot)
-        .width(Fill)
-        .height(Fill)
-        .content_fit(ContentFit::Cover)
-        .border_radius(radius)
-        .into();
+    #[cfg(windows)]
+    let snapshot_layer: Element<'a, Message> = crate::ui::glass_backdrop::shader_backdrop(
+        crate::ui::glass_backdrop::modal_backdrop_params(t, app.cover.as_ref(), radius),
+    );
+    #[cfg(not(windows))]
+    let snapshot_layer: Element<'a, Message> = {
+        let snapshot = app
+            .glass_snapshot
+            .clone()
+            .unwrap_or_else(|| app.aurora_backdrop.clone());
+        image(snapshot)
+            .width(Fill)
+            .height(Fill)
+            .content_fit(ContentFit::Cover)
+            .border_radius(radius)
+            .into()
+    };
     let tint_layer: Element<'a, Message> = container(space())
         .width(Fill)
         .height(Fill)

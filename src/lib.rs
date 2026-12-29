@@ -162,6 +162,19 @@ pub fn report_fatal_startup(message: &str) {
 pub fn run() -> iced::Result {
     #[cfg(windows)]
     {
+        // DXGI vsync presentation can stall for an extra frame interval on
+        // Windows software rasterizers, halving animation FPS once rendering
+        // is cheap. Prefer AutoNoVsync (Immediate/Mailbox with FIFO fallback)
+        // unless the user explicitly selected a presentation mode.
+        if std::env::var_os("ICED_PRESENT_MODE").is_none() {
+            // SAFETY: called at startup before any worker threads are spawned.
+            unsafe {
+                std::env::set_var("ICED_PRESENT_MODE", "no_vsync");
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
         windows_startup::reset_log();
         windows_startup::install_panic_hook();
     }
@@ -205,7 +218,12 @@ pub fn run() -> iced::Result {
         .font(SANS_REGULAR)
         .font(SANS_BOLD)
         .default_font(Font::with_name(FONT_NAME))
-        .antialiasing(true)
+        // iced only applies multisample antialiasing to triangle/canvas
+        // primitives; quads, images and text already antialias analytically.
+        // On Windows, full-window canvas stages and lyric sweeps render into an
+        // MSAA target that is very expensive on software rasterizers, so keep
+        // MSAA disabled there while leaving other platforms unchanged.
+        .antialiasing(!cfg!(windows))
         .run();
     #[cfg(windows)]
     if let Err(error) = &result {

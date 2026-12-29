@@ -17,12 +17,14 @@ use crate::ui::visualizer::{RectF, VisualizerProgram, VisualizerReactivity};
 
 const TITLEBAR_HEIGHT: f32 = 36.0;
 
+#[cfg(not(windows))]
 struct StageGlowProgram {
     glow: Color,
     aurora: Color,
     glass: bool,
 }
 
+#[cfg(not(windows))]
 impl canvas::Program<Message> for StageGlowProgram {
     type State = ();
 
@@ -286,6 +288,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .into();
         if glass_effects {
+            #[cfg(windows)]
+            let aura: Element<'_, Message> = crate::ui::glass_backdrop::shader_backdrop(
+                crate::ui::glass_backdrop::header_aura_params(t, app.cover.as_ref()),
+            );
+            #[cfg(not(windows))]
             let aura: Element<'_, Message> = match &app.cover {
                 Some(cover) => image(cover.clone())
                     .width(Fill)
@@ -697,12 +704,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // Build the stage with embedded, clipped canvas behind controls.
     let mut stage_layers: Vec<Element<'_, Message>> = Vec::new();
     if glass_effects {
-        let glow_program = StageGlowProgram {
-            glow: c(g.accent_glow),
-            aurora: c(g.aurora_2),
-            glass,
-        };
-        stage_layers.push(canvas(glow_program).width(Fill).height(Fill).into());
+        #[cfg(windows)]
+        stage_layers.push(crate::ui::glass_backdrop::shader_backdrop(
+            crate::ui::glass_backdrop::stage_glow_params(t),
+        ));
+        #[cfg(not(windows))]
+        {
+            let glow_program = StageGlowProgram {
+                glow: c(g.accent_glow),
+                aurora: c(g.aurora_2),
+                glass,
+            };
+            stage_layers.push(canvas(glow_program).width(Fill).height(Fill).into());
+        }
     }
     if app.settings.visualization_enabled {
         let controls_y = start_y + cover_stack_size + column_gap + title_block_h + column_gap;
@@ -761,11 +775,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         });
 
     let lyrics_layers: Vec<Element<'_, Message>> = if glass_effects {
-        let glow = StageGlowProgram { glow: c(g.accent_glow), aurora: c(g.aurora_2), glass: true };
-        vec![
-            canvas(glow).width(Fill).height(Fill).into(),
-            lyrics_view::view(app),
-        ]
+        #[cfg(windows)]
+        let glow_layer: Element<'_, Message> = crate::ui::glass_backdrop::shader_backdrop(
+            crate::ui::glass_backdrop::stage_glow_params(t),
+        );
+        #[cfg(not(windows))]
+        let glow_layer: Element<'_, Message> = {
+            let glow = StageGlowProgram { glow: c(g.accent_glow), aurora: c(g.aurora_2), glass: true };
+            canvas(glow).width(Fill).height(Fill).into()
+        };
+        vec![glow_layer, lyrics_view::view(app)]
     } else {
         vec![lyrics_view::view(app)]
     };
@@ -801,6 +820,37 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Fill)
         .into()
     };
+    #[cfg(windows)]
+    let main = {
+        let layered: Element<'_, Message> = if glass && glass_effects {
+            let bg: Element<'_, Message> = crate::ui::glass_backdrop::shader_backdrop(
+                crate::ui::glass_backdrop::main_gradient_params(t),
+            );
+            stack(vec![main_inner])
+                .width(Fill)
+                .height(Fill)
+                .push_under(bg)
+                .into()
+        } else {
+            main_inner
+        };
+        let solid_bg = if glass && !glass_effects {
+            Some(Background::Color(c(t.bg)))
+        } else {
+            None
+        };
+        container(layered)
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| container::Style {
+                text_color: Some(c(g.text)),
+                background: solid_bg,
+                border: Border::default(),
+                shadow: Shadow::default(),
+                snap: true,
+            })
+    };
+    #[cfg(not(windows))]
     let main = container(main_inner)
         .width(Fill)
         .height(Fill)
@@ -827,34 +877,57 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .height(Fill);
 
-    let mut bg_layers: Vec<Element<'_, Message>> = vec![
-        container(space())
-            .width(Fill)
-            .height(Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(c(t.bg))),
-                ..Default::default()
-            })
-            .into(),
-    ];
-    if glass_effects {
+    let mut bg_layers: Vec<Element<'_, Message>> = Vec::new();
+    #[cfg(windows)]
+    {
+        if glass_effects {
+            bg_layers.push(crate::ui::glass_backdrop::shader_backdrop(
+                crate::ui::glass_backdrop::full_backdrop_params(t, app.cover.as_ref()),
+            ));
+        } else {
+            bg_layers.push(
+                container(space())
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c(t.bg))),
+                        ..Default::default()
+                    })
+                    .into(),
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
         bg_layers.push(
-            image(app.aurora_backdrop.clone())
+            container(space())
                 .width(Fill)
                 .height(Fill)
-                .content_fit(ContentFit::Cover)
-                .opacity(0.35_f32)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(t.bg))),
+                    ..Default::default()
+                })
                 .into(),
         );
-        if let Some(cover) = &app.cover {
+        if glass_effects {
             bg_layers.push(
-                image(cover.clone())
+                image(app.aurora_backdrop.clone())
                     .width(Fill)
                     .height(Fill)
                     .content_fit(ContentFit::Cover)
-                    .opacity(0.22_f32)
+                    .opacity(0.35_f32)
                     .into(),
             );
+            if let Some(cover) = &app.cover {
+                bg_layers.push(
+                    image(cover.clone())
+                        .width(Fill)
+                        .height(Fill)
+                        .content_fit(ContentFit::Cover)
+                        .opacity(0.22_f32)
+                        .into(),
+                );
+            }
         }
     }
     bg_layers.push(content.into());
