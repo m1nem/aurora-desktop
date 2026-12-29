@@ -2,7 +2,8 @@ use iced::widget::{button, column, container, row, scrollable, space, stack};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow};
 use crate::state::{App, ContextSource, Message};
 use crate::theme::UiMode;
-use crate::ui::common::{btn_style, ButtonKind, c, frosted_surface, icon, scroll_style, txt, ui_regular, ui_weight};
+use crate::ui::common::{btn_style, ButtonKind, c, frosted_surface, scroll_style, txt, ui_regular, ui_weight};
+use crate::ui::widgets::{circular_action_button, RowIconKind};
 use crate::icons;
 
 pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
@@ -42,23 +43,53 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
         let author = track.map(|x| x.author.clone()).unwrap_or_default();
         let cur = app.current_entry_id.as_deref() == Some(entry.entry_id.as_str());
         let color = if cur { if glass { g.accent } else { t.border_bright } } else { bright };
-        let icon_action = |bytes: &'static [u8], enabled: bool, msg: Option<Message>, danger: bool| -> Element<'static, Message> {
-            let fg = if !enabled { muted.with_alpha(0.35) } else if danger { crate::theme::hex("#fca5a5") } else { if glass { g.text_muted } else { t.text_muted } };
-            button(icon(bytes, 12.0, c(fg))).width(28).height(28).padding(8).on_press_maybe(msg).style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                if glass { button::Style { background: if hovered && enabled { Some(Background::Color(c(g.row_hover))) } else { None }, text_color: c(if hovered && enabled { g.text_bright } else { fg }), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() }, shadow: Shadow::default(), snap: true } }
-                else { btn_style(t, mode, ButtonKind::Subtle, status) }
-            }).into()
-        };
-        let up = icon_action(icons::CHEVRON_UP, idx > 0, if idx==0 {None} else {Some(Message::QueueMove{entry_id:entry.entry_id.clone(),direction:-1})}, false);
-        let down = icon_action(icons::CHEVRON_DOWN, idx+1 < app.queue.len(), if idx+1>=app.queue.len() {None} else {Some(Message::QueueMove{entry_id:entry.entry_id.clone(),direction:1})}, false);
-        let rm = button(txt("×", 15.0, if glass { crate::theme::hex("#fca5a5") } else { t.danger }, ui_regular(mode))).width(28).height(28).padding(0).on_press(Message::QueueRemove(entry.entry_id.clone())).style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            if glass { button::Style { background: if hovered { Some(Background::Color(c(crate::theme::rgba_hex("#ef4444", 0.14)))) } else { None }, text_color: c(crate::theme::hex("#fca5a5")), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() }, shadow: Shadow::default(), snap: true } } else { btn_style(t, mode, ButtonKind::Subtle, status) }
-        });
+        let up = circular_action_button(
+            app,
+            format!("queue-up-{}", entry.entry_id),
+            icons::CHEVRON_UP,
+            13.5,
+            RowIconKind::Reorder,
+            false,
+            idx > 0,
+            if idx == 0 {
+                None
+            } else {
+                Some(Message::QueueMove {
+                    entry_id: entry.entry_id.clone(),
+                    direction: -1,
+                })
+            },
+        );
+        let down = circular_action_button(
+            app,
+            format!("queue-down-{}", entry.entry_id),
+            icons::CHEVRON_DOWN,
+            13.5,
+            RowIconKind::Reorder,
+            false,
+            idx + 1 < app.queue.len(),
+            if idx + 1 >= app.queue.len() {
+                None
+            } else {
+                Some(Message::QueueMove {
+                    entry_id: entry.entry_id.clone(),
+                    direction: 1,
+                })
+            },
+        );
+        let rm = circular_action_button(
+            app,
+            format!("queue-trash-{}", entry.entry_id),
+            icons::TRASH,
+            13.5,
+            RowIconKind::Danger,
+            false,
+            true,
+            Some(Message::QueueRemove(entry.entry_id.clone())),
+        );
         let play = button(column![container(txt(title,12.0,color,ui_weight(mode,iced::font::Weight::Semibold))).width(Length::Fixed(170.0)).clip(true),container(txt(author,10.0,muted,ui_regular(mode))).width(Length::Fixed(170.0)).clip(true)].spacing(1).align_x(Alignment::Start)).padding(iced::Padding{top:6.0,right:8.0,bottom:6.0,left:8.0}).width(Fill).on_press(Message::PlayQueueEntry(entry.entry_id.clone())).style(move |_, status| { let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed); button::Style { background: Some(Background::Color(c(if cur { g.accent_soft.with_alpha(if glass {0.55} else {1.0}) } else if hovered { if glass { g.row_hover } else { t.hover } } else { if glass { g.row.with_alpha(0.14) } else { crate::theme::Rgba::rgba(0,0,0,0.0) } }))), text_color: c(color), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: if glass {10.0.into()} else {0.0.into()} }, shadow: Shadow::default(), snap: true } });
         let pw = iced::widget::mouse_area(play).on_right_press(Message::OpenContextMenu{track_id:entry.track_id.clone(),source:ContextSource::Queue,playlist_id:None});
-        rows.push(container(row![pw,up,down,rm].spacing(4).align_y(Alignment::Center).width(Fill)).width(Fill).padding([3,0]).into());
+        rows.push(container(row![pw,up,down,rm].spacing(6).align_y(Alignment::Center).width(Fill)).width(Fill).padding([3,0]).into());
     }
     if rows.is_empty() { rows.push(txt("Queue is empty.", 12.0, muted, ui_regular(mode))); }
     let list = scrollable(column(rows).spacing(2).width(Fill).padding(iced::Padding{top:0.0,right:4.0,bottom:28.0,left:0.0})).height(Fill).width(Fill).style(scroll_style(t,mode));

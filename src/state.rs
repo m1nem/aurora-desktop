@@ -3191,7 +3191,14 @@ impl App {
             Message::ContextOpenLocation => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id){ if let Some(dir)=t.file_path.as_ref().and_then(|p| PathBuf::from(p).parent().map(|p|p.to_path_buf())){ open_external_path(&dir.to_string_lossy(), false); } else { self.push_toast("No local file is available for this track.".to_string()); } } } Task::none() }
             Message::ContextCopyTitleArtist => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id).cloned().or_else(|| self.current.clone().filter(|t|t.id==m.track_id)){ let text=format!("{} – {}",t.title,t.author); self.push_toast("Copied title and artist.".to_string()); return iced::clipboard::write::<Message>(text); } } Task::none() }
             Message::ToggleQueueDrawer => { self.queue_drawer_open=!self.queue_drawer_open; if self.queue_drawer_open { self.refresh_glass_snapshot(); self.last_anim_at = None; } self.anim_targets.insert("drawer".to_string(), if self.queue_drawer_open {1.0} else {0.0}); Task::none() }
-            Message::AnimHover { id, on } => { self.anim_targets.insert(id, if on {1.0} else {0.0}); Task::none() }
+            Message::AnimHover { id, on } => {
+                let value = if on { 1.0 } else { 0.0 };
+                self.anim_targets.insert(id.clone(), value);
+                if !self.settings.animations_enabled {
+                    self.anim_values.insert(id, value);
+                }
+                Task::none()
+            }
             Message::CloseQueueDrawer => { self.queue_drawer_open=false; self.anim_targets.insert("drawer".to_string(), 0.0); Task::none() }
             Message::QueueMove { entry_id, direction } => { if let Some(i)=self.queue.iter().position(|e|e.entry_id==entry_id){ let target=if direction<0 {i.saturating_sub(1)} else {(i+1).min(self.queue.len().saturating_sub(1))}; if target!=i { let e=self.queue.remove(i); self.queue.insert(target,e); self.rebuild_play_order(); } } Task::none() }
             Message::QueueRemove(id) => { self.queue.retain(|e|e.entry_id!=id); self.rebuild_play_order(); Task::none() }

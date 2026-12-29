@@ -9,6 +9,7 @@ use crate::theme::UiMode;
 use crate::ui::common::{
     btn_style, ButtonKind, c, icon, input_style, panel_style, regular, scroll_style, ui_regular, ui_weight, weight,
 };
+use crate::ui::widgets::{circular_action_button, playlist_cover, RowIconKind};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
@@ -410,59 +411,49 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
         snap: true,
     });
 
-    let delete_content: Element<'a, Message> = if glass {
-        icon(icons::TRASH, 12.5, c(g.text_muted))
+    let delete: Element<'a, Message> = if glass {
+        circular_action_button(
+            app,
+            format!("playlist-delete-{}", playlist.id),
+            icons::TRASH,
+            13.5,
+            RowIconKind::Danger,
+            false,
+            true,
+            Some(Message::DeletePlaylist(playlist.id.clone())),
+        )
     } else {
-        iced::widget::text("Delete")
-            .size(11.0)
-            .font(ui_regular(app.settings.ui_mode))
-            .color(c(t.danger))
-            .into()
-    };
-    let delete = button(delete_content)
-        .padding(if glass { 0.0 } else { 4.0 })
+        button(
+            iced::widget::text("Delete")
+                .size(11.0)
+                .font(ui_regular(app.settings.ui_mode))
+                .color(c(t.danger)),
+        )
+        .padding(4.0)
         .on_press(Message::DeletePlaylist(playlist.id.clone()))
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            if glass {
-                button::Style {
-                    background: if hovered {
-                        Some(Background::Color(Color::from_rgba8(239, 68, 68, 0.13)))
+            button::Style {
+                background: None,
+                text_color: if hovered {
+                    Color::from_rgb8(252, 165, 165)
+                } else {
+                    c(t.danger)
+                },
+                border: Border {
+                    color: if hovered {
+                        Color::from_rgb8(127, 29, 29)
                     } else {
-                        None
+                        Color::TRANSPARENT
                     },
-                    text_color: if hovered {
-                        Color::from_rgb8(248, 113, 113)
-                    } else {
-                        c(g.text_muted)
-                    },
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            } else {
-                button::Style {
-                    background: None,
-                    text_color: if hovered { Color::from_rgb8(252, 165, 165) } else { c(t.danger) },
-                    border: Border {
-                        color: if hovered { Color::from_rgb8(127, 29, 29) } else { Color::TRANSPARENT },
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
             }
-        });
-
-    let delete: Element<'a, Message> = if glass {
-        delete.width(26).height(26).into()
-    } else {
-        delete.into()
+        })
+        .into()
     };
     let bottom: Element<'a, Message> = if glass {
         container(
@@ -847,16 +838,8 @@ fn selected_playlist_view<'a>(
             let is_current = is_active_queue
                 && app.current_entry_id.as_deref() == Some(entry_id.as_str());
             let is_playing = is_current && app.playback.is_playing;
-
-            let index_el: Element<'_, Message> = if is_current {
-                icon(if is_playing { icons::PLAY_FILLED } else { icons::PAUSE_FILLED }, 12.0, c(if glass { g.accent } else { t.border_bright }))
-            } else {
-                iced::widget::text(format!("{:02}", i + 1))
-                    .size(t.xs())
-                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-                    .color(c(if glass { g.text_muted } else { t.text_dim }))
-                    .into()
-            };
+            let row_key = format!("playlist-row-{}-{}", playlist.id, entry_id);
+            let row_hover = app.anim_value(&row_key).clamp(0.0, 1.0);
 
             let title = track.map(|t| t.title.clone()).unwrap_or_else(|| "Missing track".to_string());
             let subtitle = match track {
@@ -868,96 +851,81 @@ fn selected_playlist_view<'a>(
                 None => "This entry references a track that is no longer in your library.".to_string(),
             };
 
-            let up = button(
-                iced::widget::text("↑")
-                    .size(if glass { 13.0 } else { 11.0 })
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(if glass { g.text } else { t.text_muted })),
-            )
-            .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-            .on_press_maybe(if i == 0 {
-                None
-            } else {
-                Some(Message::MovePlaylistEntry {
-                    playlist_id: playlist.id.clone(),
-                    from: i,
-                    to: i - 1,
-                })
-            })
-            .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status));
-
-            let down = button(
-                iced::widget::text("↓")
-                    .size(if glass { 13.0 } else { 11.0 })
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(if glass { g.text } else { t.text_muted })),
-            )
-            .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-            .on_press_maybe(if i + 1 >= all_entries.len() {
-                None
-            } else {
-                Some(Message::MovePlaylistEntry {
-                    playlist_id: playlist.id.clone(),
-                    from: i,
-                    to: i + 1,
-                })
-            })
-            .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status));
-
-            let remove_content: Element<'_, Message> = if glass {
-                icon(icons::TRASH, 12.5, c(g.text_muted))
-            } else {
-                iced::widget::text("Remove")
-                    .size(t.xs())
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(t.danger))
-                    .into()
-            };
-            let remove = button(remove_content)
-                .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-                .on_press(Message::RemovePlaylistEntry {
+            let up = circular_action_button(
+                app,
+                format!("playlist-up-{}-{}", playlist.id, entry_id),
+                icons::CHEVRON_UP,
+                13.5,
+                RowIconKind::Reorder,
+                false,
+                i > 0,
+                if i == 0 {
+                    None
+                } else {
+                    Some(Message::MovePlaylistEntry {
+                        playlist_id: playlist.id.clone(),
+                        from: i,
+                        to: i - 1,
+                    })
+                },
+            );
+            let down = circular_action_button(
+                app,
+                format!("playlist-down-{}-{}", playlist.id, entry_id),
+                icons::CHEVRON_DOWN,
+                13.5,
+                RowIconKind::Reorder,
+                false,
+                i + 1 < all_entries.len(),
+                if i + 1 >= all_entries.len() {
+                    None
+                } else {
+                    Some(Message::MovePlaylistEntry {
+                        playlist_id: playlist.id.clone(),
+                        from: i,
+                        to: i + 1,
+                    })
+                },
+            );
+            let remove = circular_action_button(
+                app,
+                format!("playlist-trash-{}-{}", playlist.id, entry_id),
+                icons::TRASH,
+                13.5,
+                RowIconKind::Danger,
+                false,
+                true,
+                Some(Message::RemovePlaylistEntry {
                     playlist_id: playlist.id.clone(),
                     entry_id: entry_id.clone(),
-                })
-                .style(move |_, status| {
-                    if glass {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        button::Style {
-                            background: if hovered {
-                                Some(Background::Color(Color::from_rgba8(239, 68, 68, 0.13)))
-                            } else {
-                                None
-                            },
-                            text_color: if hovered {
-                                Color::from_rgb8(248, 113, 113)
-                            } else {
-                                c(g.text_muted)
-                            },
-                            border: Border {
-                                color: Color::TRANSPARENT,
-                                width: 0.0,
-                                radius: 999.0.into(),
-                            },
-                            shadow: Shadow::default(),
-                            snap: true,
-                        }
-                    } else {
-                        btn_style(t, mode, ButtonKind::Danger, status)
-                    }
-                });
-
+                }),
+            );
+            let grip_color = if glass {
+                g.text_muted.mix(g.text_bright, 0.22 + 0.55 * row_hover)
+            } else {
+                t.text_muted.mix(t.text_bright, 0.18 + 0.5 * row_hover)
+            };
+            let grip: Element<'_, Message> = container(icon(icons::GRIP_VERTICAL, 14.0, c(grip_color)))
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(28.0))
+                .center_x(Length::Fixed(18.0))
+                .center_y(Length::Fixed(28.0))
+                .into();
+            let cover = playlist_cover(app, track_id, 38.0, glass, is_current, is_playing);
             let mut row_children: Vec<Element<'_, Message>> = vec![
-                iced::widget::text("⋮⋮")
-                    .size(t.sm())
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(if glass { g.text_muted } else { t.text_muted }))
-                    .into(),
-                container(index_el).width(Length::Fixed(t.s(2.0))).into(),
+                grip,
+                cover,
                 column![
                     iced::widget::text(title)
                         .size(t.xs())
                         .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-                        .color(c(if glass { g.text_bright } else { t.text_bright }))
+                        .color(c(if is_current && glass {
+                            g.accent
+                        } else if glass {
+                            g.text_bright
+                        } else {
+                            t.text_bright
+                        }))
                         .wrapping(iced::widget::text::Wrapping::None),
                     iced::widget::text(subtitle)
                         .size(11.0)
@@ -979,31 +947,55 @@ fn selected_playlist_view<'a>(
                     )
                     .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 })
                     .style(move |_| container::Style {
-                        border: Border { color: c(if glass { g.border } else { t.border }), width: 1.0, radius: 0.0.into() },
+                        border: Border {
+                            color: c(if glass { g.border } else { t.border }),
+                            width: 1.0,
+                            radius: 0.0.into(),
+                        },
                         ..Default::default()
                     })
                     .into(),
                 );
             }
             row_children.push(
-                iced::widget::text(format_duration(track.map(|t| t.duration).unwrap_or(0)))
-                    .size(11.0)
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(if glass { g.text_muted } else { t.text_muted }))
-                    .into(),
+                container(
+                    iced::widget::text(format_duration(track.map(|t| t.duration).unwrap_or(0)))
+                        .size(11.0)
+                        .font(ui_regular(app.settings.ui_mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted })),
+                )
+                .height(Length::Fixed(28.0))
+                .align_y(Alignment::Center)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 6.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .into(),
             );
-            row_children.push(up.into());
-            row_children.push(down.into());
-            row_children.push(remove.into());
+            row_children.push(up);
+            row_children.push(down);
+            row_children.push(remove);
 
+            let row_bg = if is_current {
+                g.accent_soft
+            } else {
+                g.row.mix(g.row_hover, row_hover * if glass { 0.85 } else { 0.0 })
+            };
+            let row_border = if is_current {
+                g.accent
+            } else {
+                g.border.mix(g.accent, 0.35 * row_hover)
+            };
             let row_widget = container(
                 row(row_children)
-                    .spacing(t.s(0.75))
+                    .spacing(t.s(0.625))
                     .align_y(Alignment::Center)
                     .padding(iced::Padding {
-                        top: t.s(0.625),
+                        top: t.s(0.5),
                         right: t.s(0.625),
-                        bottom: t.s(0.625),
+                        bottom: t.s(0.5),
                         left: t.s(0.625),
                     })
                     .width(Fill),
@@ -1013,17 +1005,17 @@ fn selected_playlist_view<'a>(
                 container::Style {
                     text_color: Some(c(if glass { g.text } else { t.text })),
                     background: Some(Background::Color(c(if glass {
-                        if is_current { g.accent_soft } else { g.row }
+                        row_bg
                     } else if is_current {
                         t.hover
                     } else {
                         t.panel
                     }))),
                     border: Border {
-                        color: c(if is_current {
-                            if glass { g.accent } else { t.border_bright }
-                        } else if glass {
-                            g.border
+                        color: c(if glass {
+                            row_border
+                        } else if is_current {
+                            t.border_bright
                         } else {
                             t.border
                         }),
@@ -1032,9 +1024,19 @@ fn selected_playlist_view<'a>(
                     },
                     shadow: if glass {
                         Shadow {
-                            color: c(if is_current { g.accent_glow } else { g.highlight }),
-                            offset: Vector::new(0.0, if is_current { 0.0 } else { 1.0 }),
-                            blur_radius: if is_current { 10.0 } else { 0.0 },
+                            color: c(if is_current {
+                                g.accent_glow
+                            } else if row_hover > 0.01 {
+                                g.accent_glow.with_alpha(g.accent_glow.a * 0.35 * row_hover)
+                            } else {
+                                g.highlight
+                            }),
+                            offset: Vector::new(0.0, if is_current { 0.0 } else { 1.0 - row_hover * 0.5 }),
+                            blur_radius: if is_current {
+                                10.0
+                            } else {
+                                5.0 * row_hover
+                            },
                         }
                     } else {
                         Shadow::default()
@@ -1046,6 +1048,8 @@ fn selected_playlist_view<'a>(
             let wrapper: Element<'_, Message> = iced::widget::mouse_area(row_widget)
                 .on_press(Message::PlayPlaylistEntry { playlist_id: playlist.id.clone(), entry_id: entry_id.clone() })
                 .on_right_press(Message::OpenContextMenu { track_id: track_id.clone(), source: ContextSource::Playlist, playlist_id: Some(playlist.id.clone()) })
+                .on_enter(Message::AnimHover { id: row_key.clone(), on: true })
+                .on_exit(Message::AnimHover { id: row_key, on: false })
                 .into();
             list_children.push(wrapper);
         }

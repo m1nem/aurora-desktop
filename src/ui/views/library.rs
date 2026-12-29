@@ -9,7 +9,10 @@ use crate::theme::UiMode;
 use crate::ui::common::{
     btn_style, ButtonKind, c, icon, input_style, panel_style, regular, row_card_style, scroll_style, txt, ui_regular, ui_weight, weight,
 };
-use crate::ui::widgets::{add_to_playlist_button, add_to_playlist_panel, track_art, with_context_menu};
+use crate::ui::widgets::{
+    add_to_playlist_button, add_to_playlist_panel, circular_action_button, track_art,
+    with_context_menu, RowIconKind,
+};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     match app.settings.ui_mode {
@@ -562,167 +565,119 @@ fn track_row<'a>(
         );
     }
     actions.push(
-        iced::widget::text(format_duration(track.duration))
-            .size(11.0)
-            .font(ui_regular(app.settings.ui_mode))
-            .color(c(muted_color))
-            .into(),
+        container(
+            iced::widget::text(format_duration(track.duration))
+                .size(11.0)
+                .font(ui_regular(app.settings.ui_mode))
+                .color(c(muted_color)),
+        )
+        .height(Length::Fixed(28.0))
+        .align_y(Alignment::Center)
+        .padding(iced::Padding {
+            top: 1.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .into(),
     );
     actions.push(add_to_playlist_button(app, &track.id, glass, glass));
 
-    let play_disabled = imported;
-    let play_content: Element<'a, Message> = if glass {
-        icon(
-            if is_current && is_playing {
-                icons::PAUSE_FILLED
+    if glass {
+        let play_icon = if is_current && is_playing {
+            icons::PAUSE_FILLED
+        } else {
+            icons::PLAY_FILLED
+        };
+        actions.push(circular_action_button(
+            app,
+            format!("library-play-{}", track.id),
+            play_icon,
+            13.5,
+            RowIconKind::Neutral,
+            is_current,
+            !imported,
+            if imported {
+                None
             } else {
-                icons::PLAY_FILLED
+                Some(Message::PlayTrack(track.id.clone()))
             },
-            12.0,
-            c(if is_current {
-                g.accent_contrast
-            } else {
-                g.text
-            }),
-        )
+        ));
+        if allow_remove && !imported {
+            actions.push(circular_action_button(
+                app,
+                format!("library-trash-{}", track.id),
+                icons::TRASH,
+                13.5,
+                RowIconKind::Danger,
+                false,
+                true,
+                Some(Message::RemoveTrack(track.id.clone())),
+            ));
+        }
     } else {
-        iced::widget::text(if imported {
+        let play_label = if imported {
             "[ No Audio ]"
         } else if is_current && is_playing {
             "[ Pause ]"
         } else {
             "[ Play ]"
+        };
+        let play_btn = button(
+            iced::widget::text(play_label)
+                .size(t.xs())
+                .font(ui_regular(app.settings.ui_mode))
+                .color(c(if imported { t.text_dim } else { t.text })),
+        )
+        .on_press_maybe(if imported {
+            None
+        } else {
+            Some(Message::PlayTrack(track.id.clone()))
         })
-        .size(t.xs())
-        .font(ui_regular(app.settings.ui_mode))
-        .color(c(if imported { t.text_dim } else { t.text }))
-        .into()
-    };
-    let mut play_btn = button(play_content).on_press_maybe(if play_disabled {
-        None
-    } else {
-        Some(Message::PlayTrack(track.id.clone()))
-    });
-    if glass {
-        play_btn = play_btn
-            .width(26)
-            .height(26)
-            .padding(7)
+        .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
+        .style(move |_, status| btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status));
+        actions.push(play_btn.into());
+        if allow_remove && !imported {
+            let del = button(
+                iced::widget::text("[ Del ]")
+                    .size(t.xs())
+                    .font(ui_regular(app.settings.ui_mode))
+                    .color(c(t.danger)),
+            )
+            .on_press(Message::RemoveTrack(track.id.clone()))
+            .padding(iced::Padding { top: 4.0, right: 6.0, bottom: 4.0, left: 6.0 })
             .style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
-                    background: Some(Background::Color(c(if is_current {
-                        g.accent
-                    } else if hovered {
-                        g.accent_soft
+                    background: Some(Background::Color(if hovered {
+                        Color::from_rgb8(220, 38, 38)
                     } else {
-                        g.row.with_alpha(0.72)
-                    }))),
-                    text_color: c(if is_current {
-                        g.accent_contrast
-                    } else if hovered {
-                        g.accent
+                        c(t.panel)
+                    })),
+                    text_color: if hovered {
+                        Color::BLACK
                     } else {
-                        g.text
-                    }),
+                        Color::from_rgb8(248, 113, 113)
+                    },
                     border: Border {
-                        color: if is_current {
-                            Color::TRANSPARENT
-                        } else if hovered {
-                            c(g.accent)
-                        } else {
-                            c(g.border.with_alpha(0.65))
-                        },
+                        color: Color::from_rgb8(127, 29, 29),
                         width: 1.0,
-                        radius: 999.0.into(),
+                        radius: 0.0.into(),
                     },
-                    shadow: if is_current {
-                        Shadow {
-                            color: c(g.accent_glow),
-                            offset: Vector::new(0.0, 0.0),
-                            blur_radius: 12.0,
-                        }
-                    } else {
-                        Shadow::default()
-                    },
+                    shadow: Shadow::default(),
                     snap: true,
                 }
             });
-    } else {
-        play_btn = play_btn
-            .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-            .style(move |_, status| btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status));
-    }
-    actions.push(play_btn.into());
-
-    if allow_remove && !imported {
-        let del_content: Element<'a, Message> = if glass {
-            icon(icons::TRASH, 12.5, c(g.text_muted))
-        } else {
-            iced::widget::text("[ Del ]")
-                .size(t.xs())
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(t.danger))
-                .into()
-        };
-        let del = button(del_content)
-            .on_press(Message::RemoveTrack(track.id.clone()))
-            .style(move |_, status| {
-                if glass {
-                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: if hovered {
-                            Some(Background::Color(Color::from_rgba8(239, 68, 68, 0.13)))
-                        } else {
-                            None
-                        },
-                        text_color: if hovered {
-                            Color::from_rgb8(248, 113, 113)
-                        } else {
-                            c(g.text_muted)
-                        },
-                        border: Border {
-                            color: Color::TRANSPARENT,
-                            width: 0.0,
-                            radius: 999.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                } else {
-                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(Background::Color(if hovered {
-                            Color::from_rgb8(220, 38, 38)
-                        } else {
-                            c(t.panel)
-                        })),
-                        text_color: if hovered {
-                            Color::BLACK
-                        } else {
-                            Color::from_rgb8(248, 113, 113)
-                        },
-                        border: Border {
-                            color: Color::from_rgb8(127, 29, 29),
-                            width: 1.0,
-                            radius: 0.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                }
-            });
-        let del = if glass {
-            del.width(26).height(26).padding(0)
-        } else {
-            del.padding(iced::Padding { top: 4.0, right: 6.0, bottom: 4.0, left: 6.0 })
-        };
-        actions.push(del.into());
+            actions.push(del.into());
+        }
     }
 
-    let actions_col: Element<'a, Message> = row(actions).into();
-    let row_content = row![info, actions_col]
+    let actions_col: Element<'a, Message> = row(actions)
         .spacing(6)
+        .align_y(Alignment::Center)
+        .into();
+    let row_content = row![info, actions_col]
+        .spacing(8)
         .align_y(Alignment::Center);
 
     let row = container(
