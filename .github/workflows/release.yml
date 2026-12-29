@@ -297,10 +297,10 @@ jobs:
           } else {
             python -c "import PIL" 2>$null
             if ($LASTEXITCODE -ne 0) {
-              python -m pip install --no-progress-bar pillow
+              python -m pip install --quiet pillow
               if ($LASTEXITCODE -ne 0) { throw "Failed to install Pillow" }
             }
-            python -c "from PIL import Image; im = Image.open(r'src/assets/icons/icon.png').convert('RGBA'); sizes = [(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)]; im.save(r'dist/auroramp.ico', format='ICO', sizes=sizes)"
+            python -c "from PIL import Image; im = Image.open(r'src/assets/icons/icon.png').convert('RGBA').resize((256,256), Image.LANCZOS); sizes = [(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)]; im.save(r'dist/auroramp.ico', format='ICO', sizes=sizes)"
             if ($LASTEXITCODE -ne 0) { throw "Failed to generate auroramp.ico" }
           }
           if (-not (Test-Path dist\auroramp.ico)) { throw "dist\auroramp.ico was not created" }
