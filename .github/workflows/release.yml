@@ -146,7 +146,7 @@ jobs:
               chown -R builder:builder /build /out
               su builder -s /bin/bash -c "cd /build/pkg && makepkg --noconfirm --cleanbuild --force"
               ls -lh /build/pkg/*.pkg.tar.zst
-              cp /build/pkg/*.pkg.tar.zst /out/
+              cp /build/pkg/auroramp-${VER}-*-x86_64.pkg.tar.zst /out/
               pkg=$(ls /out/*.pkg.tar.zst | head -n 1)
               bsdtar -tf "$pkg" > /tmp/pkglist
               echo "Arch package contents:"
