@@ -186,11 +186,23 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/flatpak/flatpak-builder-tools.git /tmp/flatpak-builder-tools
           python3 /tmp/flatpak-builder-tools/cargo/flatpak-cargo-generator.py Cargo.lock -o /tmp/cargo-sources.json
+          curl -fL --retry 3 -o /tmp/mecab-ipadic-2.7.0-20250920.tar.gz https://Lindera.dev/mecab-ipadic-2.7.0-20250920.tar.gz
+          echo "a95c409f12f1023fce8ef91f991ef042  /tmp/mecab-ipadic-2.7.0-20250920.tar.gz" | md5sum -c -
+          export LINDERA_DICTIONARY_SHA256="$(sha256sum /tmp/mecab-ipadic-2.7.0-20250920.tar.gz | awk '{print $1}')"
           python3 - <<'PY'
-          import json, yaml
+          import json, os, yaml
           manifest = yaml.safe_load(open('packaging/flatpak/app.auroramp.desktop.yml'))
           sources = json.load(open('/tmp/cargo-sources.json'))
           manifest['modules'][0]['sources'].extend(sources)
+          # lindera-ipadic normally downloads its dictionary during the build script;
+          # seed a prebuilt cache path so the offline Flatpak build never needs network.
+          manifest['modules'][0]['sources'].append({
+              'type': 'file',
+              'url': 'https://Lindera.dev/mecab-ipadic-2.7.0-20250920.tar.gz',
+              'sha256': os.environ['LINDERA_DICTIONARY_SHA256'],
+              'dest': 'lindera-cache/5.3.0-fmt2',
+              'dest-filename': 'mecab-ipadic-2.7.0-20250920.tar.gz',
+          })
           # Keep the generated manifest beside its relative dir source (../.. = repo root).
           yaml.safe_dump(manifest, open('packaging/flatpak/app.auroramp.desktop.yml', 'w'), sort_keys=False)
           PY

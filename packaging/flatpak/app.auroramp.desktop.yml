@@ -9,6 +9,7 @@ build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
     CARGO_HOME: /run/build/auroramp/cargo
+    LINDERA_BUILD_DICTIONARY_CACHE_DIR: /run/build/auroramp/lindera-cache
 finish-args:
   - --share=ipc
   - --socket=fallback-x11
