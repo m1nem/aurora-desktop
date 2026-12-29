@@ -174,6 +174,91 @@ pub fn panel_style(t: Tokens, mode: UiMode, hero: bool) -> container::Style {
     }
 }
 
+/// Liquid Glass surface used by floating overlays and the Full Mode header.
+pub fn frosted_panel_style(
+    t: Tokens,
+    mode: UiMode,
+    glass_effects: bool,
+    radius: f32,
+) -> container::Style {
+    match mode {
+        UiMode::Glass if glass_effects => {
+            let tint = if t.dark {
+                Rgba::rgba(11, 30, 34, 1.0)
+            } else {
+                t.bg.mix(t.glass.accent, 0.05)
+            };
+            let top = tint.mix(t.glass.text, 0.06).with_alpha(if t.dark { 0.52 } else { 0.66 });
+            let bottom = t.bg.mix(Rgba::rgba(5, 16, 19, 1.0), 0.45).with_alpha(if t.dark { 0.38 } else { 0.52 });
+            container::Style {
+                text_color: Some(c(t.glass.text)),
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
+                        iced::gradient::ColorStop { offset: 0.0, color: c(top) },
+                        iced::gradient::ColorStop { offset: 1.0, color: c(bottom) },
+                    ]),
+                ))),
+                border: Border {
+                    color: c(Rgba::rgba(255, 255, 255, if t.dark { 0.24 } else { 0.58 })),
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.52 } else { 0.22 }),
+                    offset: Vector::new(0.0, 18.0),
+                    blur_radius: 46.0,
+                },
+                snap: true,
+            }
+        }
+        UiMode::Glass => container::Style {
+            text_color: Some(c(t.glass.text)),
+            background: Some(Background::Color(c(t.glass.modal))),
+            border: Border {
+                color: c(t.glass.modal_border),
+                width: 1.0,
+                radius: radius.into(),
+            },
+            shadow: Shadow {
+                color: c(t.glass.shadow),
+                offset: Vector::new(0.0, 12.0),
+                blur_radius: 28.0,
+            },
+            snap: true,
+        },
+        UiMode::Terminal => container::Style {
+            text_color: Some(c(t.text)),
+            background: Some(Background::Color(c(t.panel))),
+            border: Border {
+                color: c(t.border_bright),
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        },
+    }
+}
+
+/// Cached blurred backdrop snapshot for floating overlays; None in reduced
+/// transparency (`Glass Effects` OFF) or Terminal mode.
+pub fn glass_snapshot_layer(app: &crate::state::App) -> Option<Element<'static, Message>> {
+    if app.settings.ui_mode != UiMode::Glass || !app.settings.glass_effects {
+        return None;
+    }
+    let handle = app
+        .glass_snapshot
+        .clone()
+        .unwrap_or_else(|| app.aurora_backdrop.clone());
+    Some(
+        image(handle)
+            .width(Fill)
+            .height(Fill)
+            .content_fit(ContentFit::Cover)
+            .into(),
+    )
+}
+
 pub fn row_card_style(t: Tokens, mode: UiMode, active: bool) -> container::Style {
     match mode {
         UiMode::Glass => container::Style {
@@ -678,11 +763,14 @@ pub fn scroll_style(t: Tokens, mode: UiMode) -> impl Fn(&Theme, scrollable::Stat
             (Color::TRANSPARENT, Color::TRANSPARENT, Color::TRANSPARENT)
         } else {
             match mode {
-                UiMode::Glass => (
-                    Color::TRANSPARENT,
-                    Color::TRANSPARENT,
-                    c(t.glass.border_strong),
-                ),
+                UiMode::Glass => {
+                    let hovered = matches!(status, scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. });
+                    (
+                        Color::TRANSPARENT,
+                        Color::TRANSPARENT,
+                        c(t.glass.text_muted.with_alpha(if hovered { 0.62 } else { 0.38 })),
+                    )
+                }
                 UiMode::Terminal => (Color::TRANSPARENT, Color::TRANSPARENT, Color::TRANSPARENT),
             }
         };

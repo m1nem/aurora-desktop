@@ -5,7 +5,7 @@ use iced::{
 
 use crate::state::{App, Message};
 use crate::theme::UiMode;
-use crate::ui::common::{btn_style, ButtonKind, c, txt, ui_regular, ui_weight};
+use crate::ui::common::{btn_style, ButtonKind, c, frosted_panel_style, glass_snapshot_layer, txt, ui_regular, ui_weight};
 use crate::ui::lyrics_view;
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -132,37 +132,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Length::Fixed(520.0))
     .height(Fill)
     .padding(if glass { 18.0 } else { 16.0 })
-    .style(move |_| {
-        if glass {
-            container::Style {
-                text_color: Some(c(g.text)),
-                background: Some(Background::Color(c(g.modal))),
-                border: Border {
-                    color: c(g.border),
-                    width: 1.0,
-                    radius: 24.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.shadow),
-                    offset: iced::Vector::new(0.0, 10.0),
-                    blur_radius: 24.0,
-                },
-                snap: true,
-            }
-        } else {
-            container::Style {
-                text_color: Some(c(t.text)),
-                background: Some(Background::Color(c(t.panel))),
-                border: Border {
-                    color: c(t.border),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        }
-    });
+    .style(move |_| frosted_panel_style(t, mode, glass && app.settings.glass_effects, 24.0));
 
     let drawer_layer: Element<'_, Message> = container(
         row![space().width(Fill), drawer]
@@ -174,5 +144,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .into();
 
-    stack(vec![backdrop.into(), drawer_layer]).into()
+    let mut layers = stack(vec![backdrop.into(), drawer_layer]);
+    if let Some(snapshot) = glass_snapshot_layer(app) { layers = layers.push_under(snapshot); }
+    layers.into()
 }

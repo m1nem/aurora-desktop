@@ -176,25 +176,90 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill);
 
     let header: Element<'_, Message> = if glass {
-        container(header_inner)
+        let top_rim = container(space())
             .width(Fill)
-            .padding(iced::Padding { top: 10.0, right: 16.0, bottom: 10.0, left: 16.0 })
+            .height(Length::Fixed(1.0))
             .style(move |_| container::Style {
-                text_color: Some(c(g.text)),
-                background: Some(Background::Color(c(g.modal))),
-                border: Border {
-                    color: c(g.border),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.highlight),
-                    offset: Vector::new(0.0, 1.0),
-                    blur_radius: 0.0,
-                },
-                snap: true,
-            })
-            .into()
+                background: Some(Background::Color(c(if glass_effects {
+                    Rgba::rgba(255, 255, 255, 0.30)
+                } else {
+                    g.highlight
+                }))),
+                ..Default::default()
+            });
+        let bottom_rim = container(space())
+            .width(Fill)
+            .height(Length::Fixed(1.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(if glass_effects {
+                    Rgba::rgba(255, 255, 255, 0.10)
+                } else {
+                    g.border
+                }))),
+                ..Default::default()
+            });
+        let header_content: Element<'_, Message> = column![
+            top_rim,
+            container(header_inner)
+                .width(Fill)
+                .padding(iced::Padding { top: 9.0, right: 16.0, bottom: 9.0, left: 16.0 })
+                .style(move |_| container::Style {
+                    text_color: Some(c(g.text)),
+                    background: if glass_effects { None } else { Some(Background::Color(c(g.modal))) },
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: true,
+                }),
+            bottom_rim,
+        ]
+        .width(Fill)
+        .into();
+        if glass_effects {
+            let aura: Element<'_, Message> = match &app.cover {
+                Some(cover) => image(cover.clone())
+                    .width(Fill)
+                    .height(Fill)
+                    .content_fit(ContentFit::Cover)
+                    .opacity(0.78)
+                    .into(),
+                None => image(app.aurora_backdrop.clone())
+                    .width(Fill)
+                    .height(Fill)
+                    .content_fit(ContentFit::Cover)
+                    .opacity(0.88)
+                    .into(),
+            };
+            let tint: Element<'_, Message> = container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Gradient(iced::Gradient::Linear(
+                        iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
+                            iced::gradient::ColorStop {
+                                offset: 0.0,
+                                color: c(Rgba::rgba(10, 30, 35, 0.62)),
+                            },
+                            iced::gradient::ColorStop {
+                                offset: 0.55,
+                                color: c(Rgba::rgba(7, 21, 25, 0.48)),
+                            },
+                            iced::gradient::ColorStop {
+                                offset: 1.0,
+                                color: c(Rgba::rgba(4, 14, 17, 0.36)),
+                            },
+                        ]),
+                    ))),
+                    ..Default::default()
+                })
+                .into();
+            stack(vec![header_content])
+                .width(Fill)
+                .push_under(tint)
+                .push_under(aura)
+                .into()
+        } else {
+            header_content
+        }
     } else {
         container(header_inner)
             .width(Fill)

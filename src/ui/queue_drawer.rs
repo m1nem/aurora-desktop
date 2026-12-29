@@ -1,8 +1,8 @@
-use iced::widget::{button, column, container, row, scrollable, space, stack};
+use iced::widget::{button, column, container, image, row, scrollable, space, stack};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow};
 use crate::state::{App, ContextSource, Message};
 use crate::theme::UiMode;
-use crate::ui::common::{btn_style, ButtonKind, c, icon, panel_style, scroll_style, txt, ui_regular, ui_weight};
+use crate::ui::common::{btn_style, ButtonKind, c, frosted_panel_style, glass_snapshot_layer, icon, panel_style, scroll_style, txt, ui_regular, ui_weight};
 use crate::icons;
 
 pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
@@ -67,11 +67,16 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
         pill_btn(if glass {"Cycle Timer"} else {"[ SLEEP TIMER ]"}, Message::CycleSleepTimer, if glass { g.text } else { t.text_bright }, true),
         pill_btn(if glass {"Shortcuts ?"} else {"[ ? ]"}, Message::ToggleShortcuts, if glass { g.text_muted } else { t.text_muted }, true),
     ].spacing(8).align_y(Alignment::Center).width(Fill);
+    let glass_effects = glass && app.settings.glass_effects;
     let panel = container(column![header,list,container(sleep).padding(iced::Padding{top:10.0,right:0.0,bottom:0.0,left:0.0})].width(Fill).height(Fill)).width(Length::Fixed(430.0)).height(Fill).padding(14.0)
-        .style(move |_| { if glass { let mut s=panel_style(t,mode,false); s.background=Some(Background::Color(c(g.modal))); s.border=Border{color:c(g.border_strong),width:1.0,radius:20.0.into()}; s.shadow=Shadow{color:c(g.shadow),offset:iced::Vector::new(0.0,16.0),blur_radius:36.0}; s } else { panel_style(t,mode,false) } });
+        .style(move |_| frosted_panel_style(t, mode, glass_effects, 20.0));
     let open_t = crate::state::ease_out_cubic(open_value.clamp(0.0, 1.0));
-    let backdrop_alpha = (if glass { 0.46 } else { 0.55 }) * open_t;
+    let backdrop_alpha = (if glass { if app.settings.glass_effects { 0.34 } else { 0.46 } } else { 0.55 }) * open_t;
     let backdrop = button(space()).width(Fill).height(Fill).on_press(Message::CloseQueueDrawer).style(move |_,_| button::Style{background:Some(Background::Color(Color::from_rgba(0.0,0.0,0.0,backdrop_alpha))),text_color:Color::TRANSPARENT,border:Border::default(),shadow:Shadow::default(),snap:true});
     let layer = container(row![space().width(Fill),panel].width(Fill).height(Fill).padding(iced::Padding{top:12.0 + (1.0 - open_t) * 8.0, right:12.0 + (1.0 - open_t) * 28.0, bottom:100.0, left:0.0})).width(Fill).height(Fill);
-    Some(stack(vec![backdrop.into(),layer.into()]).into())
+    let mut layers = stack(vec![backdrop.into(), layer.into()]);
+    if let Some(snapshot) = glass_snapshot_layer(app) {
+        layers = layers.push_under(snapshot);
+    }
+    Some(layers.into())
 }

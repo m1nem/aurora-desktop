@@ -394,6 +394,7 @@ pub struct App {
     pub status: Option<String>,
     pub toast: Option<String>,
     pub cover: Option<ImageHandle>,
+    pub glass_snapshot: Option<ImageHandle>,
     pub cover_track_id: Option<String>,
     pub thumbnails: HashMap<String, ImageHandle>,
     pub thumbnails_requested: HashSet<String>,
@@ -801,6 +802,7 @@ impl App {
             status: None,
             toast: None,
             cover: None,
+            glass_snapshot: None,
             cover_track_id: None,
             thumbnails: HashMap::new(),
             thumbnails_requested: HashSet::new(),
@@ -907,6 +909,33 @@ impl App {
     pub fn recompute_tokens(&mut self) {
         self.tokens = tokens_for(&self.settings);
         self.aurora_backdrop = crate::theme::aurora_backdrop(&self.tokens);
+        if self.overlay_glass_active() {
+            self.refresh_glass_snapshot();
+        }
+    }
+
+    fn overlay_glass_active(&self) -> bool {
+        self.changelog.open
+            || self.queue_drawer_open
+            || self.lyrics.open
+            || self.shortcuts_open
+            || self.equalizer_open
+            || self.installer.open
+            || self.onboarding.is_some()
+            || self.playlist_picker_track.is_some()
+            || self.import_kind.is_some()
+            || self.context_menu.is_some()
+    }
+
+    pub fn refresh_glass_snapshot(&mut self) {
+        if self.settings.ui_mode == UiMode::Glass && self.settings.glass_effects {
+            self.glass_snapshot = Some(crate::theme::modal_glass_backdrop(
+                &self.tokens,
+                self.cover.as_ref(),
+            ));
+        } else {
+            self.glass_snapshot = None;
+        }
     }
 
     fn spawn_settings_save(&self) -> Task<Message> {
@@ -1776,6 +1805,7 @@ impl App {
                 }
                 if std::env::var_os("AURORA_OPEN_LYRICS").is_some() {
                     self.lyrics.open = true;
+                    self.refresh_glass_snapshot();
                     tasks.push(self.ensure_lyrics_loaded(false));
                 }
                 if std::env::var_os("AURORA_PLAY").is_some() {
@@ -2375,6 +2405,7 @@ impl App {
             }
             Message::OpenEqualizer => {
                 self.equalizer_open = true;
+                self.refresh_glass_snapshot();
                 Task::none()
             }
             Message::CloseEqualizer => {
@@ -2404,6 +2435,7 @@ impl App {
             }
             Message::OpenOnboarding => {
                 self.onboarding = Some(OnboardingState::default());
+                self.refresh_glass_snapshot();
                 Task::none()
             }
             Message::CloseOnboarding => {
@@ -2443,6 +2475,9 @@ impl App {
             Message::OpenChangelog => {
                 let force = self.changelog.open;
                 self.changelog.open = true;
+                self.refresh_glass_snapshot();
+                self.last_anim_at = None;
+                self.anim_targets.insert("changelog".to_string(), 1.0);
                 self.changelog.loading = true;
                 self.changelog.result = None;
                 self.changelog.pending_version = self.compute_pending_version();
@@ -2473,12 +2508,16 @@ impl App {
                         self.thumbnails.insert(track.id.clone(), actual);
                         self.cover_track_id = Some(track.id.clone());
                     }
+                    if self.overlay_glass_active() {
+                        self.refresh_glass_snapshot();
+                    }
                 }
                 Task::none()
             }
             // ---- Milestone C: lyrics ----
             Message::OpenLyrics => {
                 self.lyrics.open = true;
+                self.refresh_glass_snapshot();
                 self.ensure_lyrics_loaded(false)
             }
             Message::CloseLyrics => {
@@ -3060,7 +3099,7 @@ impl App {
             Message::ContextTrackDetails => { if let Some(m)=self.context_menu.take(){self.inspect_track_id=None; self.route=Route::Track(m.track_id);} Task::none() }
             Message::ContextOpenLocation => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id){ if let Some(dir)=t.file_path.as_ref().and_then(|p| PathBuf::from(p).parent().map(|p|p.to_path_buf())){ open_external_path(&dir.to_string_lossy(), false); } else { self.push_toast("No local file is available for this track.".to_string()); } } } Task::none() }
             Message::ContextCopyTitleArtist => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id).cloned().or_else(|| self.current.clone().filter(|t|t.id==m.track_id)){ let text=format!("{} – {}",t.title,t.author); self.push_toast("Copied title and artist.".to_string()); return iced::clipboard::write::<Message>(text); } } Task::none() }
-            Message::ToggleQueueDrawer => { self.queue_drawer_open=!self.queue_drawer_open; self.anim_targets.insert("drawer".to_string(), if self.queue_drawer_open {1.0} else {0.0}); Task::none() }
+            Message::ToggleQueueDrawer => { self.queue_drawer_open=!self.queue_drawer_open; if self.queue_drawer_open { self.refresh_glass_snapshot(); self.last_anim_at = None; } self.anim_targets.insert("drawer".to_string(), if self.queue_drawer_open {1.0} else {0.0}); Task::none() }
             Message::AnimHover { id, on } => { self.anim_targets.insert(id, if on {1.0} else {0.0}); Task::none() }
             Message::CloseQueueDrawer => { self.queue_drawer_open=false; self.anim_targets.insert("drawer".to_string(), 0.0); Task::none() }
             Message::QueueMove { entry_id, direction } => { if let Some(i)=self.queue.iter().position(|e|e.entry_id==entry_id){ let target=if direction<0 {i.saturating_sub(1)} else {(i+1).min(self.queue.len().saturating_sub(1))}; if target!=i { let e=self.queue.remove(i); self.queue.insert(target,e); self.rebuild_play_order(); } } Task::none() }
@@ -3072,7 +3111,7 @@ impl App {
             Message::CycleLibrarySort => { self.library_sort=self.library_sort.next(); self.library_visible_count=100; self.push_toast(format!("Sorted by {}",self.library_sort.label())); Task::none() }
             Message::ToggleLikedFilter => { self.liked_only=!self.liked_only; self.library_visible_count=100; Task::none() }
             Message::CycleSleepTimer => { self.sleep_timer=match self.sleep_timer { SleepTimer::Off=>SleepTimer::Minutes{minutes:15,ends_at:Instant::now()+Duration::from_secs(900)}, SleepTimer::Minutes{minutes:15,..}=>SleepTimer::Minutes{minutes:30,ends_at:Instant::now()+Duration::from_secs(1800)}, SleepTimer::Minutes{minutes:30,..}=>SleepTimer::Minutes{minutes:45,ends_at:Instant::now()+Duration::from_secs(2700)}, SleepTimer::Minutes{minutes:45,..}=>SleepTimer::Minutes{minutes:60,ends_at:Instant::now()+Duration::from_secs(3600)}, SleepTimer::Minutes{..}=>SleepTimer::EndOfTrack, SleepTimer::EndOfTrack=>SleepTimer::Off }; self.push_toast(format!("Sleep timer: {}",self.sleep_timer_label())); Task::none() }
-            Message::ToggleShortcuts => { self.shortcuts_open=!self.shortcuts_open; Task::none() }
+            Message::ToggleShortcuts => { self.shortcuts_open=!self.shortcuts_open; if self.shortcuts_open { self.refresh_glass_snapshot(); } Task::none() }
             Message::CloseShortcuts => { self.shortcuts_open=false; Task::none() }
             Message::RefreshDesktopStatus => { self.desktop_status=Some(crate::backend::desktop::status()); Task::none() }
             Message::DesktopStatusLoaded(st) => { self.desktop_status=Some(st); Task::none() }
@@ -3581,6 +3620,7 @@ impl App {
 
     fn open_installer_internal(&mut self) -> Task<Message> {
         self.installer.open = true;
+        self.refresh_glass_snapshot();
         self.installer.loading = true;
         self.installer.busy = false;
         self.installer.error = None;
@@ -3845,6 +3885,9 @@ impl App {
             self.changelog.unread = true;
             if !self.settings.onboarding_open() && !self.changelog.open {
                 self.changelog.open = true;
+                self.refresh_glass_snapshot();
+                self.last_anim_at = None;
+                self.anim_targets.insert("changelog".to_string(), 1.0);
                 self.changelog.loading = true;
                 self.changelog.pending_version = Some(seen);
                 self.changelog.result = None;

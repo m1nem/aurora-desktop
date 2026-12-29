@@ -96,7 +96,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     let left_padding = if glass { t.s(1.25) } else { t.s(1.0) };
-    let route = app.route.label();
+    let route = if app.full_mode_open {
+        "now playing".to_string()
+    } else {
+        app.route.label()
+    };
     let brand_font = if glass {
         sans_weight(iced::font::Weight::Semibold)
     } else {

@@ -8,8 +8,8 @@ use crate::settings::{EQUALIZER_BANDS, EQUALIZER_PRESETS};
 use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    btn_style, ButtonKind, c, chunk_rows, glass_toggle, icon, panel_style, regular,
-    scroll_style, slider_style, terminal_toggle, ui_regular, ui_weight,
+    btn_style, ButtonKind, c, chunk_rows, frosted_panel_style, glass_snapshot_layer, glass_toggle,
+    icon, panel_style, regular, scroll_style, slider_style, terminal_toggle, ui_regular, ui_weight,
 };
 
 /// Port of `src/components/EqualizerSettingsModal.tsx`.
@@ -319,41 +319,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let card = column![header, body_scroll].width(Fill).height(Length::Shrink);
     let panel = container(card)
         .width(Length::Fixed(760.0))
-        .style(move |_| {
-            if glass {
-                container::Style {
-                    text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(g.modal))),
-                    border: Border {
-                        color: c(g.modal_border),
-                        width: 1.0,
-                        radius: 24.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: Color::from_rgba8(0, 0, 0, 0.45),
-                        offset: Vector::new(0.0, 20.0),
-                        blur_radius: 48.0,
-                    },
-                    snap: true,
-                }
-            } else {
-                panel_style(t, mode, false)
-            }
-        });
+        .style(move |_| frosted_panel_style(t, mode, glass && app.settings.glass_effects, 24.0));
 
-    container(panel)
+    let scrim_alpha = if glass { if app.settings.glass_effects { 0.32 } else { 0.45 } } else { 0.7 };
+    let panel_layer: Element<'_, Message> = container(panel)
         .width(Fill)
         .height(Fill)
         .center_x(Fill)
         .center_y(Fill)
+        .into();
+    let scrim: Element<'_, Message> = container(space())
+        .width(Fill)
+        .height(Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                0.0,
-                0.0,
-                0.0,
-                if glass { 0.45 } else { 0.7 },
-            ))),
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, scrim_alpha))),
             ..Default::default()
         })
-        .into()
+        .into();
+    let mut layers = iced::widget::stack(vec![panel_layer]).push_under(scrim);
+    if let Some(snapshot) = glass_snapshot_layer(app) { layers = layers.push_under(snapshot); }
+    layers.into()
 }

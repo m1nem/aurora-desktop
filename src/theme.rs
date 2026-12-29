@@ -414,9 +414,9 @@ impl Tokens {
                 aurora_2: hex(&aurora_a_hex).with_alpha(if dark { 0.22 } else { 0.16 }),
                 aurora_3: hex(&aurora_b_hex).with_alpha(if dark { 0.14 } else { 0.10 }),
                 scrim: if dark {
-                    Rgba::rgba(3, 7, 18, 0.68)
+                    Rgba::rgba(3, 7, 18, 0.40)
                 } else {
-                    Rgba::rgba(15, 23, 42, 0.32)
+                    Rgba::rgba(15, 23, 42, 0.24)
                 },
                 modal: glass_elevated.with_alpha(if dark { 0.94 } else { 0.96 }),
                 modal_border: if dark {
@@ -562,6 +562,94 @@ pub fn blurred_cover(path: &std::path::Path, tint: iced::Color) -> Option<iced::
         bh,
         big.into_raw(),
     ))
+}
+
+/// Builds a cached, pre-blurred Liquid Glass backdrop from the active
+/// aurora/cover aura once when a floating overlay opens. Never called per frame.
+pub fn modal_glass_backdrop(
+    tokens: &Tokens,
+    cover: Option<&iced::widget::image::Handle>,
+) -> iced::widget::image::Handle {
+    let w = 320u32;
+    let h = 200u32;
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let bg = tokens.bg;
+    let cool_a = if tokens.dark { Rgba::rgba(20, 86, 96, 1.0) } else { tokens.glass.aurora_1 };
+    let cool_b = if tokens.dark { Rgba::rgba(28, 112, 124, 1.0) } else { tokens.glass.aurora_2 };
+    let layers = [
+        (0.18f32, 0.12f32, 0.62f32, 0.58f32, cool_a, 0.72f32),
+        (0.84f32, 0.18f32, 0.58f32, 0.54f32, cool_b, 0.68f32),
+        (0.52f32, 1.02f32, 0.74f32, 0.60f32, tokens.glass.aurora_3, 0.78f32),
+    ];
+    let cover_rgba: Option<(u32, u32, &[u8])> = match cover {
+        Some(iced::widget::image::Handle::Rgba { width, height, pixels, .. }) => {
+            let expected = (*width as usize) * (*height as usize) * 4;
+            (pixels.len() == expected).then_some((*width, *height, pixels.as_ref()))
+        }
+        _ => None,
+    };
+    let tint = if tokens.dark { [10.0f32, 31.0, 36.0] } else { [bg.r as f32, bg.g as f32, bg.b as f32] };
+    for y in 0..h {
+        for x in 0..w {
+            let fx = (x as f32 + 0.5) / w as f32;
+            let fy = (y as f32 + 0.5) / h as f32;
+            let mut rgb = if tokens.dark {
+                [
+                    bg.r as f32 * 0.55 + tint[0] * 0.45,
+                    bg.g as f32 * 0.55 + tint[1] * 0.45,
+                    bg.b as f32 * 0.55 + tint[2] * 0.45,
+                ]
+            } else {
+                [bg.r as f32, bg.g as f32, bg.b as f32]
+            };
+            for (cx, cy, rx, ry, color, stop) in layers {
+                let dx = (fx - cx) / rx;
+                let dy = (fy - cy) / ry;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let t = (1.0 - dist / stop).clamp(0.0, 1.0);
+                let a = t * color.a;
+                if a > 0.0 {
+                    rgb[0] = rgb[0] * (1.0 - a) + color.r as f32 * a;
+                    rgb[1] = rgb[1] * (1.0 - a) + color.g as f32 * a;
+                    rgb[2] = rgb[2] * (1.0 - a) + color.b as f32 * a;
+                }
+            }
+            if let Some((cw, ch, data)) = cover_rgba {
+                let cw_f = cw as f32;
+                let ch_f = ch as f32;
+                let scale = (w as f32 / cw_f).max(h as f32 / ch_f);
+                let crop_w = w as f32 / scale;
+                let crop_h = h as f32 / scale;
+                let ox = (cw_f - crop_w) * 0.5 + fx * crop_w;
+                let oy = (ch_f - crop_h) * 0.5 + fy * crop_h;
+                let sx = (ox.floor() as i64).clamp(0, cw as i64 - 1) as usize;
+                let sy = (oy.floor() as i64).clamp(0, ch as i64 - 1) as usize;
+                let idx = (sy * cw as usize + sx) * 4;
+                if idx + 3 < data.len() {
+                    let blend = 0.58f32;
+                    rgb[0] = rgb[0] * (1.0 - blend) + data[idx] as f32 * blend;
+                    rgb[1] = rgb[1] * (1.0 - blend) + data[idx + 1] as f32 * blend;
+                    rgb[2] = rgb[2] * (1.0 - blend) + data[idx + 2] as f32 * blend;
+                }
+            }
+            // Liquid Glass cool tint overlay.
+            let cool_mix = if tokens.dark { 0.20f32 } else { 0.08f32 };
+            let cool = if tokens.dark { [12.0f32, 36.0, 42.0] } else { [bg.r as f32, bg.g as f32, bg.b as f32] };
+            rgb[0] = rgb[0] * (1.0 - cool_mix) + cool[0] * cool_mix;
+            rgb[1] = rgb[1] * (1.0 - cool_mix) + cool[1] * cool_mix;
+            rgb[2] = rgb[2] * (1.0 - cool_mix) + cool[2] * cool_mix;
+            let idx = ((y * w + x) * 4) as usize;
+            pixels[idx] = rgb[0].round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 1] = rgb[1].round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 2] = rgb[2].round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 3] = 255;
+        }
+    }
+    let blurred = image::imageops::blur(
+        &image::RgbaImage::from_raw(w, h, pixels).unwrap_or_else(|| image::RgbaImage::new(w, h)),
+        2.4,
+    );
+    iced::widget::image::Handle::from_rgba(w, h, blurred.into_raw())
 }
 
 /// Renders the exact v1.6.0 `.app-root` Glass aurora radial-gradient backdrop

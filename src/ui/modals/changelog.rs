@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, row, scrollable, space};
+use iced::widget::{button, column, container, row, scrollable, space, stack};
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Length, Shadow, Vector,
 };
@@ -8,13 +8,20 @@ use crate::icons;
 use crate::state::{App, Message};
 use crate::theme::{APP_VERSION, UiMode};
 use crate::ui::common::{
-    btn_style, ButtonKind, c, icon, logo_tile, regular, scroll_style, ui_regular, ui_weight, weight,
+    btn_style, ButtonKind, c, frosted_panel_style, glass_snapshot_layer, icon, logo_tile, regular,
+    scroll_style, ui_regular, ui_weight, weight,
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let glass = app.settings.ui_mode == UiMode::Glass;
+    let glass_effects = glass && app.settings.glass_effects;
     let g = t.glass;
+    let open_t = if glass && app.settings.animations_enabled && app.anim_targets.contains_key("changelog") {
+        crate::state::ease_out_cubic(app.anim_value("changelog").clamp(0.0, 1.0))
+    } else {
+        1.0
+    };
     let state = &app.changelog;
     let pending = state.pending_version.clone();
     let range_label = state
@@ -200,19 +207,63 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ));
     }
 
+    let body_height = 400.0_f32;
+    let scroll_content = column(body_children)
+        .spacing(t.s(0.625))
+        .width(Fill)
+        .padding(iced::Padding {
+            top: 2.0,
+            right: 20.0,
+            bottom: 38.0,
+            left: 0.0,
+        });
+    let slim_scrollbar = iced::widget::scrollable::Scrollbar::default()
+        .width(5.0)
+        .scroller_width(5.0)
+        .margin(6.0);
+    let scroll = scrollable(scroll_content)
+        .direction(iced::widget::scrollable::Direction::Vertical(slim_scrollbar))
+        .height(Length::Fixed(body_height))
+        .width(Fill)
+        .style(scroll_style(t, app.settings.ui_mode));
+    let fade_color = if glass {
+        if glass_effects {
+            Color::from_rgba8(7, 19, 23, 0.90)
+        } else {
+            c(g.modal)
+        }
+    } else {
+        c(t.panel)
+    };
+    let fade = container(space())
+        .width(Fill)
+        .height(Length::Fixed(32.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Gradient(iced::Gradient::Linear(
+                iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
+                    iced::gradient::ColorStop { offset: 0.0, color: Color { a: 0.0, ..fade_color } },
+                    iced::gradient::ColorStop { offset: 1.0, color: fade_color },
+                ]),
+            ))),
+            ..Default::default()
+        });
+    let fade_layer: Element<'_, Message> = column![space().height(Fill), fade]
+        .width(Fill)
+        .height(Fill)
+        .into();
     let body = container(
-        scrollable(column(body_children).spacing(t.s(0.625)).width(Fill))
-            .height(Length::Fill)
-            .style(scroll_style(t, app.settings.ui_mode)),
+        stack(vec![scroll.into(), fade_layer])
+            .width(Fill)
+            .height(Length::Fixed(body_height)),
     )
     .padding(iced::Padding {
-        top: t.s(1.25),
-        right: t.s(1.5),
-        bottom: t.s(1.25),
+        top: t.s(0.75),
+        right: t.s(1.25),
+        bottom: 0.0,
         left: t.s(1.5),
     })
     .width(Fill)
-    .height(Length::Fixed(280.0));
+    .height(Length::Fixed(body_height + t.s(0.75)));
 
     let footer = container(
         row![
@@ -305,41 +356,38 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let panel = container(panel_col)
         .width(Length::Fixed(640.0))
         .max_height(760.0)
-        .style(move |_| {
-            if glass {
-                container::Style {
-                    text_color: Some(c(g.text)),
-                    background: Some(Background::Color(c(g.modal))),
-                    border: Border { color: c(g.modal_border), width: 1.0, radius: 20.0.into() },
-                    shadow: Shadow { color: Color::from_rgba8(0, 0, 0, 0.4), offset: Vector::new(0.0, 18.0), blur_radius: 44.0 },
-                    snap: true,
-                }
-            } else {
-                container::Style {
-                    text_color: Some(c(t.text)),
-                    background: Some(Background::Color(c(t.panel))),
-                    border: Border { color: c(t.border_bright), width: 1.0, radius: 0.0.into() },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            }
-        });
+        .style(move |_| frosted_panel_style(t, app.settings.ui_mode, glass_effects, 20.0));
 
-    container(panel)
+    let panel_layer: Element<'_, Message> = container(panel)
         .width(Fill)
         .height(Fill)
         .center_x(Fill)
         .center_y(Fill)
-        .padding(24)
+        .padding(iced::Padding {
+            top: 24.0 - (1.0 - open_t) * 8.0,
+            right: 24.0,
+            bottom: 24.0 + (1.0 - open_t) * 8.0,
+            left: 24.0,
+        })
+        .into();
+    let scrim_alpha = (if glass {
+        if glass_effects { 0.24 } else { 0.84 }
+    } else {
+        0.78
+    }) * open_t;
+    let scrim: Element<'_, Message> = container(space())
+        .width(Fill)
+        .height(Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(if glass {
-                Color::from_rgba(2.0 / 255.0, 5.0 / 255.0, 10.0 / 255.0, 0.84)
-            } else {
-                Color::from_rgba8(0, 0, 0, 0.78)
-            })),
+            background: Some(Background::Color(Color::from_rgba8(2, 7, 10, scrim_alpha))),
             ..Default::default()
         })
-        .into()
+        .into();
+    let mut layers = stack(vec![panel_layer]).push_under(scrim);
+    if let Some(snapshot) = glass_snapshot_layer(app) {
+        layers = layers.push_under(snapshot);
+    }
+    layers.into()
 }
 
 fn close_button<'a>(app: &'a App, glass: bool) -> Element<'a, Message> {
