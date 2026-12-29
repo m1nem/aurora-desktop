@@ -37,13 +37,20 @@ pub fn run() -> iced::Result {
     let _ = builder.try_init();
     if debug_perf { spawn_gpu_probe(); }
 
+    #[cfg(target_os = "linux")]
+    let platform_specific = iced::window::settings::PlatformSpecific {
+        application_id: "app.auroramp.desktop".to_string(),
+        ..Default::default()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let platform_specific = iced::window::settings::PlatformSpecific::default();
     let mut settings = window::Settings {
         size: Size::new(1280.0, 860.0),
         min_size: Some(Size::new(820.0, 600.0)),
         decorations: false,
         transparent: false,
         resizable: true,
-        platform_specific: iced::window::settings::PlatformSpecific { application_id: "app.auroramp.desktop".to_string(), ..Default::default() },
+        platform_specific,
         ..Default::default()
     };
     settings.icon = window::icon::from_file_data(ICON_BYTES, None).ok();
