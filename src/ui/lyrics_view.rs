@@ -1,6 +1,11 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use iced::advanced::graphics::text::{cosmic_text, font_system, to_attributes};
 use iced::widget::{button, canvas, column, container, row, scrollable, space};
 use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Font, Length, Shadow, Theme, Vector,
+    Alignment, Background, Border, Color, Element, Fill, Font, Length, Point, Shadow, Size, Theme,
+    Vector,
 };
 
 use crate::backend::networking::lyrics_parse::{LyricLine, WordTiming, estimate_word_timings};
@@ -993,18 +998,21 @@ fn lyric_line<'a>(
     let max_chars = ((avail_width / char_width).floor() as usize).max(12);
     let visual_lines = wrap_visual_lines(display_text, max_chars);
     let line_height = line_font_size * 1.55;
-    let canvas_h = visual_lines.len() as f32 * line_height + 18.0;
+    let line_font = ui_weight(mode, iced::font::Weight::Semibold);
+    let shaped_lines: Vec<Arc<ShapedLine>> = visual_lines
+        .iter()
+        .map(|line| shaped_line_cached(line, line_font, line_font_size, line_height))
+        .collect();
+    let canvas_h = visual_lines.len() as f32 * line_height + 30.0;
     let program = LyricSweepProgram {
-        lines: visual_lines,
+        shaped_lines,
         progress_chars,
         total_chars: total_chars as f32,
         base: c(if glass { alpha(g.text_muted, 0.62) } else { alpha(t.text_dim, 0.75) }),
         highlight: c(if glass { g.text_bright } else { t.text_bright }),
         accent: c(if glass { g.accent } else { t.border_bright }),
-        font: ui_weight(mode, iced::font::Weight::Semibold),
         font_size: line_font_size,
         line_height,
-        char_width,
         animate: app.settings.animations_enabled,
         full_mode: app.full_mode_open,
     };
@@ -1081,17 +1089,139 @@ fn wrap_visual_lines(text: &str, max_chars: usize) -> Vec<String> {
 
 fn shy_is_non_space(ch: char) -> bool { !ch.is_whitespace() }
 
+struct ShapedGlyph {
+    path: canvas::Path,
+    left: f32,
+    width: f32,
+    baseline_y: f32,
+}
+
+struct ShapedLine {
+    width: f32,
+    glyphs: Vec<ShapedGlyph>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapeKey {
+    text: String,
+    size_bits: u32,
+    line_height_bits: u32,
+    font: String,
+}
+
+static SHAPE_CACHE: OnceLock<Mutex<HashMap<ShapeKey, Arc<ShapedLine>>>> = OnceLock::new();
+
+fn shaped_line_cached(text: &str, font: Font, font_size: f32, line_height: f32) -> Arc<ShapedLine> {
+    let key = ShapeKey {
+        text: text.to_string(),
+        size_bits: font_size.to_bits(),
+        line_height_bits: line_height.to_bits(),
+        font: format!("{:?}", font),
+    };
+    let cache = SHAPE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return Arc::clone(hit);
+        }
+    }
+    let shaped = Arc::new(shape_line(text, font, font_size, line_height));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 256 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&shaped));
+    }
+    shaped
+}
+
+fn shape_line(text: &str, font: Font, font_size: f32, line_height: f32) -> ShapedLine {
+    let mut glyphs = Vec::new();
+    let mut width = 0.0_f32;
+    let Ok(mut font_system_guard) = font_system().write() else {
+        return ShapedLine { width: 1.0, glyphs };
+    };
+    let fs = font_system_guard.raw();
+    let attrs = to_attributes(font);
+    let mut buffer = cosmic_text::Buffer::new(fs, cosmic_text::Metrics::new(font_size, line_height));
+    buffer.set_size(fs, Some(100000.0), Some(line_height * 4.0));
+    buffer.set_wrap(fs, cosmic_text::Wrap::None);
+    buffer.set_text(fs, text, &attrs, cosmic_text::Shaping::Advanced, None);
+    let mut swash = cosmic_text::SwashCache::new();
+    for run in buffer.layout_runs() {
+        width = width.max(run.line_w);
+        for glyph in run.glyphs.iter() {
+            let slice = text.get(glyph.start..glyph.end).unwrap_or("");
+            if slice.chars().all(char::is_whitespace) {
+                continue;
+            }
+            let physical = glyph.physical((0.0, 0.0), 1.0);
+            let origin_x = glyph.x + glyph.x_offset;
+            let origin_y = run.line_y + glyph.y_offset;
+            let offset = Vector::new(origin_x, origin_y);
+            let path = if let Some(commands) = swash.get_outline_commands(fs, physical.cache_key) {
+                Some(canvas::Path::new(|p| {
+                    use cosmic_text::Command;
+                    for command in commands {
+                        match command {
+                            Command::MoveTo(point) => {
+                                p.move_to(Point::new(point.x, -point.y) + offset);
+                            }
+                            Command::LineTo(point) => {
+                                p.line_to(Point::new(point.x, -point.y) + offset);
+                            }
+                            Command::CurveTo(a, b, to) => {
+                                p.bezier_curve_to(
+                                    Point::new(a.x, -a.y) + offset,
+                                    Point::new(b.x, -b.y) + offset,
+                                    Point::new(to.x, -to.y) + offset,
+                                );
+                            }
+                            Command::QuadTo(control, to) => {
+                                p.quadratic_curve_to(
+                                    Point::new(control.x, -control.y) + offset,
+                                    Point::new(to.x, -to.y) + offset,
+                                );
+                            }
+                            Command::Close => p.close(),
+                        }
+                    }
+                }))
+            } else {
+                None
+            };
+            let path = path.or_else(|| {
+                (glyph.w > 0.5).then(|| {
+                    canvas::Path::rectangle(
+                        Point::new(origin_x, origin_y - font_size * 0.55),
+                        Size::new(glyph.w, font_size * 0.55),
+                    )
+                })
+            });
+            if let Some(path) = path {
+                glyphs.push(ShapedGlyph {
+                    path,
+                    left: origin_x,
+                    width: glyph.w.max(1.0),
+                    baseline_y: origin_y,
+                });
+            }
+        }
+    }
+    ShapedLine {
+        width: width.max(1.0),
+        glyphs,
+    }
+}
+
 struct LyricSweepProgram {
-    lines: Vec<String>,
+    shaped_lines: Vec<Arc<ShapedLine>>,
     progress_chars: f32,
     total_chars: f32,
     base: Color,
     highlight: Color,
     accent: Color,
-    font: Font,
     font_size: f32,
     line_height: f32,
-    char_width: f32,
     animate: bool,
     full_mode: bool,
 }
@@ -1108,127 +1238,132 @@ impl canvas::Program<Message> for LyricSweepProgram {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let pad_top = 18.0_f32;
-        let pad_bottom = 12.0_f32;
-        let feather = (self.char_width * 2.6).max(22.0);
-        let target = self.progress_chars.clamp(0.0, self.total_chars.max(1.0));
-        let progress_p = target / self.total_chars.max(1.0);
-        // Measure every visual line first so one continuous sweep flows across
-        // wrapped lines sequentially (never restarting per word or line).
-        let line_widths: Vec<f32> = self.lines.iter().map(|line| {
-            line.chars().map(|ch| if ch as u32 >= 0x2E80 { self.font_size * 0.96 } else { self.char_width }).sum()
-        }).collect();
-        let total_width: f32 = line_widths.iter().sum::<f32>().max(1.0);
-        let global_front = progress_p * total_width;
-        let sweep_active = progress_p > 0.0 && progress_p < 1.0;
-        let mut line_global_start = 0.0_f32;
-        let mut consumed_chars = 0.0_f32;
-        for (line_idx, line) in self.lines.iter().enumerate() {
-            let baseline_y = pad_top + line_idx as f32 * self.line_height + self.font_size * 0.18;
-            let line_w = line_widths[line_idx];
-            let mut x = 0.0_f32;
-            let mut char_offset = 0usize;
-            for token in line.split_inclusive(' ') {
-                let has_trailing = token.ends_with(' ');
-                let word = token.trim_end_matches(' ');
-                let word_chars = word.chars().count().max(1);
-                let word_width = word.chars().map(|ch| if ch as u32 >= 0x2E80 { self.font_size * 0.96 } else { self.char_width }).sum::<f32>();
-                let space_width = if has_trailing { self.char_width * 0.9 } else { 0.0 };
-                let word_start = consumed_chars + char_offset as f32;
-                let word_end = word_start + word_chars as f32;
-                let g_start = line_global_start + x;
-                let g_end = g_start + word_width.max(1.0);
-                let center_char = word_start + word_chars as f32 * 0.5;
-                let age_chars = target - center_char;
-                let lit = ((target - word_start) / word_chars as f32).clamp(0.0, 1.0);
-                let (lift, scale, glow) = if self.animate {
-                    pop_physics(age_chars, lit, self.font_size, self.full_mode)
-                } else { (0.0, 1.0, 0.0) };
-                if !word.trim().is_empty() {
-                    let clamp_dx = (scale - 1.0) * word_width * 0.5;
-                    let pivot_x = x + word_width * 0.5;
-                    let pivot_y = baseline_y + self.font_size * 0.35;
-                    let draw_text = |f: &mut canvas::Frame, color: Color, dx: f32| {
-                        f.fill_text(canvas::Text {
-                            content: word.to_string(),
-                            position: iced::Point::new(x + dx, baseline_y),
-                            max_width: bounds.width.max(1.0),
-                            color,
-                            size: iced::Pixels::from(self.font_size),
-                            line_height: iced::widget::text::LineHeight::Absolute(iced::Pixels::from(self.line_height)),
-                            font: self.font,
-                            align_x: iced::alignment::Horizontal::Left.into(),
-                            align_y: iced::alignment::Vertical::Top,
-                            shaping: iced::widget::text::Shaping::Advanced,
-                        });
-                    };
-                    frame.with_save(|f| {
-                        f.translate(iced::Vector::new(pivot_x, pivot_y + lift));
-                        f.scale(scale);
-                        f.translate(iced::Vector::new(-pivot_x, -pivot_y));
-                        if glow > 0.01 && sweep_active {
-                            // Layered soft bloom behind the active word.
-                            let glow_core = Color { r: self.accent.r, g: self.accent.g, b: self.accent.b, a: 0.12 * glow };
-                            let glow_wide = Color { r: self.accent.r, g: self.accent.g, b: self.accent.b, a: 0.06 * glow };
-                            draw_text(f, glow_wide, -clamp_dx * 0.4);
-                            draw_text(f, glow_core, clamp_dx * 0.2);
-                        }
-                        draw_text(f, self.base, clamp_dx);
-                        let front_left = global_front - feather * 0.5;
-                        let front_right = global_front + feather * 0.5;
-                        if sweep_active && g_end > front_left {
-                            if g_start >= front_right {
-                                // unsung zone: base only
-                            } else if g_end <= front_left {
-                                draw_text(f, self.highlight, clamp_dx);
-                            } else {
-                                // exactly one feathered gradient segment per sweep
-                                let seg_start = (front_left - g_start).max(0.0);
-                                let seg_end = (front_right - g_start).min(word_width);
-                                let bands = 14usize;
-                                let span = (seg_end - seg_start).max(0.01);
-                                for band in 0..bands {
-                                    let t0 = band as f32 / bands as f32;
-                                    let t1 = (band + 1) as f32 / bands as f32;
-                                    let local_x = seg_start + t0 * span;
-                                    let color = mix_color(self.highlight, self.base, (t0 + t1) * 0.5);
-                                    let clip_w = (t1 - t0) * span + 0.7;
-                                    let clip = iced::Rectangle::new(
-                                        iced::Point::new(x + local_x - 0.2, baseline_y - 24.0),
-                                        iced::Size::new(clip_w, self.line_height + 40.0),
-                                    );
-                                    f.with_clip(clip, |cf| draw_text(cf, color, clamp_dx));
-                                }
-                            }
-                        } else if !sweep_active && progress_p >= 1.0 {
-                            draw_text(f, self.highlight, clamp_dx);
-                        }
-                    });
-                }
-                x += word_width + space_width;
-                char_offset += token.chars().count();
-            }
-            consumed_chars += line.chars().count().max(1) as f32;
-            line_global_start += line_w;
+        let pad_top = 20.0_f32;
+        let progress = (self.progress_chars / self.total_chars.max(1.0)).clamp(0.0, 1.0);
+        let total_width: f32 = self.shaped_lines.iter().map(|line| line.width.max(1.0)).sum::<f32>().max(1.0);
+        let front_x = sweep_front_x(progress, total_width);
+        let feather = (self.font_size * 1.05).max(14.0);
+        let wave_radius = (self.font_size * 0.95).max(12.0);
+        let active = progress > 0.0 && progress < 1.0;
+        let completion = if active { 1.0 - smoothstep(0.92, 1.0, progress) } else { 0.0 };
+        let max_lift = if self.full_mode { self.font_size * 0.36 } else { self.font_size * 0.24 };
+        let crest_gate = if self.animate { completion } else { 0.0 };
+
+        struct RenderGlyph<'a> {
+            path: &'a canvas::Path,
+            cx: f32,
+            baseline_y: f32,
+            color: Color,
+            lift: f32,
+            scale: f32,
+            glow: f32,
         }
+
+        let mut items: Vec<RenderGlyph<'_>> = Vec::new();
+        let mut line_global = 0.0_f32;
+        for (line_idx, line) in self.shaped_lines.iter().enumerate() {
+            let line_top = pad_top + line_idx as f32 * self.line_height;
+            for glyph in &line.glyphs {
+                let cx = line_global + glyph.left + glyph.width * 0.5;
+                let baseline_y = line_top + glyph.baseline_y;
+                let color_mix = sweep_color_mix(front_x, cx, feather);
+                let (lift, scale, glow) = glyph_wave(cx, front_x, wave_radius, max_lift, crest_gate);
+                let lit_mix = if self.animate && active {
+                    color_mix.max(glow * 0.92)
+                } else {
+                    color_mix
+                };
+                items.push(RenderGlyph {
+                    path: &glyph.path,
+                    cx,
+                    baseline_y,
+                    color: mix_color(self.base, self.highlight, lit_mix),
+                    lift,
+                    scale,
+                    glow,
+                });
+            }
+            line_global += line.width.max(1.0);
+        }
+
+        // Soft accent bloom behind only the crest glyphs (never duplicate text).
+        if self.animate && active {
+            for item in &items {
+                if item.glow <= 0.02 {
+                    continue;
+                }
+                let cy = item.baseline_y - self.font_size * 0.40 + item.lift;
+                for ring in 0..8 {
+                    let radius = self.font_size * (0.26 + ring as f32 * 0.085) * item.scale;
+                    let alpha = self.accent.a * item.glow * (0.038 / (1.0 + ring as f32 * 0.20));
+                    let color = Color { a: alpha.clamp(0.0, 1.0), ..self.accent };
+                    frame.fill(&canvas::Path::circle(Point::new(item.cx, cy), radius.max(0.5)), color);
+                }
+            }
+        }
+
+        // Every glyph is drawn exactly once at its shaped position; only the
+        // glyph under the front receives lift/scale, anchored at its baseline.
+        for item in &items {
+            frame.with_save(|f| {
+                f.translate(Vector::new(item.cx, item.baseline_y + item.lift));
+                f.scale(item.scale);
+                f.translate(Vector::new(-item.cx, -item.baseline_y));
+                f.fill(item.path, item.color);
+            });
+        }
+
         vec![frame.into_geometry()]
     }
 }
 
 fn mix_color(a: Color, b: Color, t: f32) -> Color {
     let k = t.clamp(0.0, 1.0);
-    Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: a.a + (b.a - a.a) * k }
+    Color {
+        r: a.r + (b.r - a.r) * k,
+        g: a.g + (b.g - a.g) * k,
+        b: a.b + (b.b - a.b) * k,
+        a: a.a + (b.a - a.a) * k,
+    }
 }
 
-/// Returns (lift_px, scale, glow) for a word at `age_chars` from the sweep front.
-pub fn pop_physics(age_chars: f32, lit: f32, font_size: f32, full_mode: bool) -> (f32, f32, f32) {
-    let pop = (-((age_chars - 0.15) / 1.45).powi(2)).exp();
-    let lift_em = if full_mode { 0.34 } else { 0.25 };
-    let max_scale_gain = if full_mode { 0.15 } else { 0.125 };
-    let settled = 0.04 * lit * (1.0 - pop);
-    let lift = -font_size * lift_em * pop * (0.96 + 0.16 * lit);
-    let scale = 1.0 + max_scale_gain * pop + settled;
-    (lift, scale, pop)
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if (edge1 - edge0).abs() < f32::EPSILON {
+        return if x < edge0 { 0.0 } else { 1.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn sweep_front_x(progress: f32, total_width: f32) -> f32 {
+    progress.clamp(0.0, 1.0) * total_width.max(0.0)
+}
+
+/// Continuous single-front color factor: 0 = dim ahead, 1 = lit passed.
+pub fn sweep_color_mix(front_x: f32, glyph_cx: f32, feather: f32) -> f32 {
+    if feather <= 0.0 {
+        return if glyph_cx <= front_x { 1.0 } else { 0.0 };
+    }
+    let raw = ((front_x + feather * 0.5 - glyph_cx) / feather).clamp(0.0, 1.0);
+    smoothstep(0.0, 1.0, raw)
+}
+
+/// Highlights exactly the letter(s) currently under the moving sweep front.
+/// Returns `(lift_px, scale, glow)`. Lift is negative (upward); scale is
+/// anchored at the shaped glyph center/baseline by the caller.
+pub fn glyph_wave(
+    glyph_cx: f32,
+    front_x: f32,
+    wave_radius: f32,
+    max_lift_px: f32,
+    crest_gate: f32,
+) -> (f32, f32, f32) {
+    if crest_gate <= 0.0 || wave_radius <= 0.0 || max_lift_px <= 0.0 {
+        return (0.0, 1.0, 0.0);
+    }
+    let d = (glyph_cx - front_x) / wave_radius;
+    let w = (-1.8 * d * d).exp() * crest_gate.clamp(0.0, 1.0);
+    (-w * max_lift_px, 1.0 + 0.14 * w, w)
 }
 
 pub fn sweep_gradient_count(progress: f32) -> usize {
@@ -1238,32 +1373,77 @@ pub fn sweep_gradient_count(progress: f32) -> usize {
 #[cfg(test)]
 mod sweep_tests {
     use super::*;
+
     #[test]
     fn single_gradient_front_only_mid_line() {
         assert_eq!(sweep_gradient_count(0.0), 0);
         for i in 1..100 { assert_eq!(sweep_gradient_count(i as f32 / 100.0), 1); }
         assert_eq!(sweep_gradient_count(1.0), 0);
     }
+
     #[test]
-    fn pop_physics_has_visible_peak_and_settles() {
-        let (lift, scale, glow) = pop_physics(0.15, 0.5, 22.0, true);
-        assert!(lift <= -6.0, "full mode lift should be visibly strong: {lift}");
-        assert!(scale >= 1.12 && scale <= 1.18, "peak overshoot: {scale}");
-        assert!(glow > 0.8);
-        let (far_lift, far_scale, _) = pop_physics(8.0, 1.0, 22.0, true);
-        assert!(far_lift.abs() < 2.0);
-        assert!((far_scale - 1.04).abs() < 0.02);
-        let (drawer_lift, drawer_scale, _) = pop_physics(0.15, 0.5, 20.0, false);
-        assert!(drawer_lift <= -4.5 && drawer_lift >= -7.5);
-        assert!(drawer_scale >= 1.10);
-        let (off_lift, off_scale, off_glow) = pop_physics(0.15, 1.0, 22.0, true);
-        assert!(off_lift < 0.0);
-        assert!(off_scale > 1.0 && off_glow > 0.0);
+    fn sweep_zones_are_exclusive_and_monotonic_across_wrapped_lines() {
+        let feather = 24.0;
+        let front = 120.0;
+        assert_eq!(sweep_color_mix(front, front - feather * 0.5 - 1.0, feather), 1.0);
+        assert_eq!(sweep_color_mix(front, front + feather * 0.5 + 1.0, feather), 0.0);
+        let mid = sweep_color_mix(front, front, feather);
+        assert!(mid > 0.0 && mid < 1.0);
+        // A glyph can only be in one zone; values rise monotonically as the
+        // glyph moves from ahead of the front to behind it.
+        let mut last = -1.0;
+        for i in 0..=24 {
+            // Walk from ahead of the front to behind it: lit factor rises.
+            let cx = 148.0 - i as f32 * 2.0;
+            let mix = sweep_color_mix(front, cx, feather);
+            assert!(mix >= last);
+            last = mix;
+        }
+        // Wrapped lines share one global front across their widths.
+        let widths = [200.0_f32, 180.0_f32];
+        let total: f32 = widths.iter().sum();
+        assert_eq!(sweep_front_x(0.0, total), 0.0);
+        assert!((sweep_front_x(0.5, total) - 190.0).abs() < 0.001);
+        assert!((sweep_front_x(1.0, total) - total).abs() < 0.001);
+        let line2_cx = widths[0] + 10.0;
+        assert_eq!(sweep_color_mix(sweep_front_x(0.5, total), line2_cx, feather), 0.0);
+        assert_eq!(sweep_color_mix(sweep_front_x(1.0, total), line2_cx, feather), 1.0);
     }
+
     #[test]
-    fn disabled_animation_is_checked_by_caller() {
-        let enabled = false;
-        let (lift, scale, glow) = if enabled { pop_physics(0.15, 0.5, 22.0, true) } else { (0.0, 1.0, 0.0) };
+    fn glyph_wave_peaks_only_at_front_and_returns_to_rest_baseline() {
+        let (lift, scale, glow) = glyph_wave(100.0, 100.0, 20.0, 8.0, 1.0);
+        assert!((lift + 8.0).abs() < 0.001, "peak lift: {lift}");
+        assert!((scale - 1.14).abs() < 0.001, "peak overshoot: {scale}");
+        assert!((glow - 1.0).abs() < 0.001);
+        let (ahead_lift, ahead_scale, ahead_glow) = glyph_wave(160.0, 100.0, 20.0, 8.0, 1.0);
+        assert!(ahead_lift.abs() < 0.01);
+        assert!(ahead_scale < 1.001);
+        assert!(ahead_glow < 0.001);
+        let (behind_lift, behind_scale, behind_glow) = glyph_wave(40.0, 100.0, 20.0, 8.0, 1.0);
+        assert!(behind_lift.abs() < 0.01);
+        assert!(behind_scale < 1.001);
+        assert!(behind_glow < 0.001);
+        // Only a tight cluster (~2-3 glyphs) is lifted, never the whole word.
+        let (near_lift, _, _) = glyph_wave(112.0, 100.0, 20.0, 8.0, 1.0);
+        assert!(near_lift < -4.0 && near_lift > -8.0);
+        let (far_lift, _, _) = glyph_wave(140.0, 100.0, 20.0, 8.0, 1.0);
+        assert!(far_lift > -1.0);
+        // Completion fades crest and glow cleanly to zero.
+        let (end_lift, end_scale, end_glow) = glyph_wave(100.0, 100.0, 20.0, 8.0, 0.0);
+        assert_eq!((end_lift, end_scale, end_glow), (0.0, 1.0, 0.0));
+        let (drawer_lift, drawer_scale, _) = glyph_wave(0.0, 0.0, 20.0, 20.0 * 0.24, 1.0);
+        assert!((drawer_lift + 4.8).abs() < 0.001);
+        assert!((drawer_scale - 1.14).abs() < 0.001);
+    }
+
+    #[test]
+    fn animations_off_settles_glyphs_instantly_but_keeps_highlight_zones() {
+        let animate = false;
+        let (lift, scale, glow) = glyph_wave(100.0, 100.0, 20.0, 8.0, if animate { 1.0 } else { 0.0 });
         assert_eq!((lift, scale, glow), (0.0, 1.0, 0.0));
+        // Color zones still track playback without any particle/wave motion.
+        assert_eq!(sweep_color_mix(120.0, 90.0, 24.0), 1.0);
+        assert_eq!(sweep_color_mix(120.0, 150.0, 24.0), 0.0);
     }
 }
