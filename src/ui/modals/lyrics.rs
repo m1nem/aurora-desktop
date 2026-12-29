@@ -22,7 +22,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             background: Some(Background::Color(c(if glass {
                 g.scrim
             } else {
-                crate::theme::Rgba::rgba(0, 0, 0, 0.7)
+                t.bg.mix(crate::theme::Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.62)
             }))),
             text_color: Color::TRANSPARENT,
             border: Border::default(),
