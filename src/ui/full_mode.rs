@@ -1,7 +1,8 @@
+use iced::widget::canvas::{LineCap, LineJoin, Path as CanvasPath, Stroke};
 use iced::widget::{button, canvas, column, container, image, row, slider, space, stack};
 use iced::{
     mouse, Alignment, Background, Border, Color, ContentFit, Element, Fill, FillPortion, Length,
-    Point, Rectangle, Renderer, Shadow, Theme, Vector,
+    Point, Rectangle, Renderer, Shadow, Size, Theme, Vector,
 };
 
 use crate::icons;
@@ -11,7 +12,7 @@ use crate::ui::common::{
     btn_style, ButtonKind, c, icon, logo_mark, regular, slider_style, txt, ui_regular, ui_weight,
 };
 use crate::ui::lyrics_view;
-use crate::ui::visualizer::{RectF, VisualizerProgram};
+use crate::ui::visualizer::{RectF, VisualizerProgram, VisualizerReactivity};
 
 const TITLEBAR_HEIGHT: f32 = 36.0;
 
@@ -62,6 +63,84 @@ impl canvas::Program<Message> for StageGlowProgram {
     }
 }
 
+const COVER_OUTLINE_PAD: f32 = 18.0;
+const COVER_RADIUS: f32 = 16.0;
+
+struct CoverOutlineProgram {
+    accent: Color,
+    reactivity: VisualizerReactivity,
+    cover_size: f32,
+    pad: f32,
+    glass: bool,
+    animate: bool,
+}
+
+impl canvas::Program<Message> for CoverOutlineProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return vec![frame.into_geometry()];
+        }
+        let reactive = &self.reactivity;
+        let finite = |v: f32| if v.is_finite() { v.clamp(0.0, 1.3) } else { 0.0 };
+        let pulse = finite(reactive.pulse).min(1.0);
+        let bass = finite(reactive.bass).min(1.2);
+        let beat = finite(reactive.beat_flash);
+        let wobble = if reactive.wobble.is_finite() { reactive.wobble.abs() } else { 0.0 };
+        let expansion = if self.animate {
+            (bass * 2.0 + pulse * 3.2 + beat * 1.2 + wobble * pulse * 1.4).clamp(0.0, 5.0)
+        } else {
+            0.0
+        };
+        let base_gap = 6.5_f32;
+        let max_gap = (self.pad - 5.0).max(base_gap);
+        let gap = (base_gap + expansion).min(max_gap);
+        let outline_w = self.cover_size + 2.0 * gap;
+        let outline_h = self.cover_size + 2.0 * gap;
+        let x = (bounds.width - outline_w) / 2.0;
+        let y = (bounds.height - outline_h) / 2.0;
+        let radius = COVER_RADIUS + gap;
+        let path = CanvasPath::rounded_rectangle(
+            Point::new(x, y),
+            Size::new(outline_w, outline_h),
+            radius.into(),
+        );
+        let dim = if self.glass { 0.78 } else { 1.0 };
+        let line_width = 1.2 + bass * 0.8 + pulse * 0.8;
+        let alpha = ((0.26 + bass * 0.18 + pulse * 0.22) * dim).min(0.72);
+        if self.animate && (pulse > 0.03 || beat > 0.02) {
+            frame.stroke(
+                &path,
+                Stroke::default()
+                    .with_color(Color {
+                        a: (alpha * 0.26).min(0.20),
+                        ..self.accent
+                    })
+                    .with_width((line_width * 3.4).min(8.0))
+                    .with_line_cap(LineCap::Round)
+                    .with_line_join(LineJoin::Round),
+            );
+        }
+        frame.stroke(
+            &path,
+            Stroke::default()
+                .with_color(Color { a: alpha, ..self.accent })
+                .with_width(line_width.max(1.0))
+                .with_line_cap(LineCap::Round)
+                .with_line_join(LineJoin::Round),
+        );
+        vec![frame.into_geometry()]
+    }
+}
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
@@ -290,13 +369,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let stage_inner_w = (stage_w - 32.0).max(200.0);
     let stage_inner_h = (stage_h - 32.0).max(200.0);
     let target_art = (window_h * 0.48).min(t.s(28.0)).max(150.0);
-    let art_size = target_art.min((stage_inner_h - 256.0).max(140.0));
+    let art_size = target_art.min((stage_inner_h - 256.0 - 2.0 * COVER_OUTLINE_PAD).max(120.0));
+    let cover_stack_size = art_size + 2.0 * COVER_OUTLINE_PAD;
     let controls_h = 132.0_f32;
     let title_block_h = 48.0_f32;
     let column_gap = 30.0_f32;
-    let total_h = art_size + column_gap + title_block_h + column_gap + controls_h;
+    let total_h = cover_stack_size + column_gap + title_block_h + column_gap + controls_h;
     let start_y = ((stage_inner_h - total_h) / 2.0).max(8.0);
-    let art_x = ((stage_inner_w - art_size) / 2.0).max(0.0);
 
     // Artwork
     let cover_handle = app
@@ -356,6 +435,37 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 }
             }
         });
+
+    let cover_outline = canvas(CoverOutlineProgram {
+        accent: c(if glass {
+            g.accent
+        } else {
+            crate::theme::hex(&app.settings.player_customization.accent_color)
+        }),
+        reactivity: app.visualizer.reactivity.clone(),
+        cover_size: art_size,
+        pad: COVER_OUTLINE_PAD,
+        glass,
+        animate: app.settings.animations_enabled,
+    })
+    .width(Length::Fixed(cover_stack_size))
+    .height(Length::Fixed(cover_stack_size));
+    let cover_stack: Element<'_, Message> = stack(vec![
+        container(space())
+            .width(Length::Fixed(cover_stack_size))
+            .height(Length::Fixed(cover_stack_size))
+            .into(),
+        cover_outline.into(),
+        container(artwork)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .into(),
+    ])
+    .width(Length::Fixed(cover_stack_size))
+    .height(Length::Fixed(cover_stack_size))
+    .into();
 
     // Transport controls
     let glass_round_btn = |bytes: &'static [u8], icon_size: f32, button_size: f32, msg: Message| -> Element<'_, Message> {
@@ -619,7 +729,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let stage_content: Element<'_, Message> = container(
         column![
-            container(artwork).center_x(Fill),
+            container(cover_stack).width(Fill).center_x(Fill),
             title_block,
             controls,
         ]
@@ -643,7 +753,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         stage_layers.push(canvas(glow_program).width(Fill).height(Fill).into());
     }
     if app.settings.visualization_enabled {
-        let controls_y = start_y + art_size + column_gap + title_block_h + column_gap;
+        let controls_y = start_y + cover_stack_size + column_gap + title_block_h + column_gap;
         let program = VisualizerProgram {
             reactivity: app.visualizer.reactivity.clone(),
             accent: c(if glass {
@@ -651,7 +761,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             } else {
                 crate::theme::hex(&app.settings.player_customization.accent_color)
             }),
-            artwork: RectF { x: art_x, y: start_y, w: art_size, h: art_size },
+            artwork: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
             artwork_radius: 16.0,
             controls: RectF {
                 x: 0.0,
