@@ -346,6 +346,7 @@ pub struct App {
     pub lyrics_viewport_h: f32,
     pub lyrics_content_h: f32,
     pub lyrics_scroll_programmatic_at: Option<Instant>,
+    pub lyrics_scroll_last_send_at: Option<Instant>,
     pub anim_values: HashMap<String, f32>,
     pub anim_targets: HashMap<String, f32>,
     pub last_anim_at: Option<Instant>,
@@ -757,6 +758,7 @@ impl App {
             lyrics_viewport_h: 0.0,
             lyrics_content_h: 0.0,
             lyrics_scroll_programmatic_at: None,
+            lyrics_scroll_last_send_at: None,
             anim_values: HashMap::new(),
             anim_targets: HashMap::new(),
             last_anim_at: None,
@@ -918,6 +920,7 @@ impl App {
         // Always invalidate/regenerate the cached frosted backdrop snapshot on
         // theme, Glass/Terminal mode, and Glass Effects changes.
         self.refresh_glass_snapshot();
+        crate::ui::lyrics_view::schedule_lyrics_layout_prewarm(self);
     }
 
     fn overlay_glass_active(&self) -> bool {
@@ -1488,6 +1491,7 @@ impl App {
             }
             Message::WindowResized(size) => {
                 self.window_size = size;
+                crate::ui::lyrics_view::schedule_lyrics_layout_prewarm(self);
                 Task::none()
             }
             Message::ResizeWindow(direction) => {
@@ -2256,6 +2260,7 @@ impl App {
                     self.lyrics_last_scroll_sent = self.lyrics_scroll_y;
                     self.lyrics_scroll_programmatic_at = None;
                     self.lyrics_scroll_last_at = None;
+                    self.lyrics_scroll_last_send_at = None;
                 }
                 self.apply_settings_change()
             }
@@ -2301,6 +2306,7 @@ impl App {
                 self.lyrics_last_scroll_sent = -1.0;
                 self.lyrics_scroll_programmatic_at = None;
                 self.lyrics_scroll_last_at = None;
+                self.lyrics_scroll_last_send_at = None;
                 Task::none()
             }
             Message::SetTheme(theme) => {
@@ -3375,6 +3381,8 @@ impl App {
         self.lyrics_content_h = 0.0;
         self.lyrics_manual_until = None;
         self.update_lyrics_romanization();
+        self.lyrics_scroll_last_send_at = None;
+        crate::ui::lyrics_view::schedule_lyrics_layout_prewarm(self);
     }
 
     fn update_lyrics_romanization(&mut self) {
@@ -3883,6 +3891,9 @@ impl App {
         let debug_scroll = std::env::var_os("AURORA_DEBUG_SCROLL").is_some();
         if self.lyrics.last_scroll_line != Some(active as usize) {
             self.lyrics.last_scroll_line = Some(active as usize);
+            if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+                log::info!("perf lyrics_transition line={} pos={:.3}", active, self.playback.position);
+            }
             if debug_scroll {
                 log::info!(
                     "scroll: active_line={} pos={:.2} viewport={:.1} content={:.1}",
@@ -3910,11 +3921,16 @@ impl App {
         let target = crate::ui::lyrics_view::centered_scroll_target(self, active as usize, viewport_h);
         self.lyrics_scroll_target = target;
         let now = Instant::now();
+        let can_send = self
+            .lyrics_scroll_last_send_at
+            .map(|at| now.saturating_duration_since(at) >= Duration::from_millis(12))
+            .unwrap_or(true);
         if !self.settings.animations_enabled {
             self.lyrics_scroll_y = target;
             self.lyrics_scroll_last_at = None;
             if (target - self.lyrics_last_scroll_sent).abs() > 0.35 || self.lyrics_last_scroll_sent < 0.0 {
                 self.lyrics_last_scroll_sent = target;
+                self.lyrics_scroll_last_send_at = Some(now);
                 self.lyrics_scroll_programmatic_at = Some(now);
                 if debug_scroll {
                     log::info!("scroll: snap send y={target:.1} active={active}");
@@ -3936,10 +3952,13 @@ impl App {
                 next = target;
             }
             self.lyrics_scroll_y = next;
-            if (self.lyrics_scroll_y - self.lyrics_last_scroll_sent).abs() > 0.4
-                || ((target - self.lyrics_scroll_y).abs() <= 0.25 && (target - self.lyrics_last_scroll_sent).abs() > 0.35)
+            if can_send
+                && ((self.lyrics_scroll_y - self.lyrics_last_scroll_sent).abs() > 0.4
+                    || ((target - self.lyrics_scroll_y).abs() <= 0.25
+                        && (target - self.lyrics_last_scroll_sent).abs() > 0.35))
             {
                 self.lyrics_last_scroll_sent = self.lyrics_scroll_y;
+                self.lyrics_scroll_last_send_at = Some(now);
                 self.lyrics_scroll_programmatic_at = Some(now);
                 if debug_scroll {
                     log::info!("scroll: send y={:.1} target={:.1} active={}", self.lyrics_scroll_y, target, active);
@@ -3948,8 +3967,9 @@ impl App {
             }
         } else {
             self.lyrics_scroll_y = target;
-            if (target - self.lyrics_last_scroll_sent).abs() > 0.35 {
+            if can_send && (target - self.lyrics_last_scroll_sent).abs() > 0.35 {
                 self.lyrics_last_scroll_sent = target;
+                self.lyrics_scroll_last_send_at = Some(now);
                 self.lyrics_scroll_programmatic_at = Some(now);
                 if debug_scroll {
                     log::info!("scroll: settle send y={target:.1} active={active}");

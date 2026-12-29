@@ -69,6 +69,22 @@ fn perf_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("AURORA_DEBUG_PERF").is_some())
 }
 
+static PERF_LAST_UPDATE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PERF_LAST_VIEW_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PERF_LAST_CANVAS_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn perf_last_frame_at() -> &'static std::sync::Mutex<Option<std::time::Instant>> {
+    static AT: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> = std::sync::OnceLock::new();
+    AT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Records a lyrics canvas draw duration for the next `perf frame` log line.
+pub fn perf_record_canvas_draw(micros: u64) {
+    if perf_enabled() {
+        PERF_LAST_CANVAS_US.fetch_add(micros, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn spawn_gpu_probe() {
     std::thread::Builder::new()
         .name("aurora-gpu-probe".to_string())
@@ -177,9 +193,30 @@ fn update(app: &mut App, message: Message) -> iced::Task<Message> {
     if perf_enabled() {
         let start = std::time::Instant::now();
         let is_frame = matches!(message, Message::Frame);
+        if is_frame {
+            let prev_update = PERF_LAST_UPDATE_US.swap(0, std::sync::atomic::Ordering::Relaxed);
+            let prev_view = PERF_LAST_VIEW_US.swap(0, std::sync::atomic::Ordering::Relaxed);
+            let prev_canvas = PERF_LAST_CANVAS_US.swap(0, std::sync::atomic::Ordering::Relaxed);
+            let now = std::time::Instant::now();
+            let delta_ms = {
+                let mut last = perf_last_frame_at().lock().unwrap_or_else(|e| e.into_inner());
+                let delta = last
+                    .map(|at| now.saturating_duration_since(at).as_secs_f32() * 1000.0)
+                    .unwrap_or(0.0);
+                *last = Some(now);
+                delta
+            };
+            log::info!(
+                "perf frame update_us={prev_update} view_us={prev_view} canvas_us={prev_canvas} delta_ms={delta_ms:.2}"
+            );
+        }
         let task = app.update(message);
         let us = start.elapsed().as_secs_f32() * 1_000_000.0;
-        if us >= 8000.0 { log::info!("perf update_slow {:.2}ms", us / 1000.0); }
+        if is_frame {
+            PERF_LAST_UPDATE_US.store(us as u64, std::sync::atomic::Ordering::Relaxed);
+        } else if us >= 2000.0 {
+            log::info!("perf update_slow {:.2}ms", us / 1000.0);
+        }
         if is_frame || us >= 2000.0 { perf_record_update(&Message::Frame, us); }
         task
     } else { app.update(message) }
@@ -190,6 +227,7 @@ fn view(app: &App) -> iced::Element<'_, Message> {
         let start = std::time::Instant::now();
         let element = ui::view(app);
         let us = start.elapsed().as_secs_f32() * 1_000_000.0;
+        PERF_LAST_VIEW_US.store(us as u64, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut stats) = perf_stats().lock() {
             stats.view_us.push(us);
             if stats.view_us.len() > 240 { stats.view_us.drain(..120); }

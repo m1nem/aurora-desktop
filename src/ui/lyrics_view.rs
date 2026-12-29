@@ -601,6 +601,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let depth = if active_line < 0 { 0 } else { (line_idx as i32 - active_line).unsigned_abs() as usize };
         line_elements.push(lyric_line(
             app,
+            line_idx,
             line,
             &display_text,
             &words,
@@ -609,6 +610,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             app.playback.position,
             next_start,
             depth,
+            show_romanized,
         ));
     }
 
@@ -1043,6 +1045,7 @@ fn line_style(
 
 fn lyric_line<'a>(
     app: &App,
+    line_idx: usize,
     line: &LyricLine,
     display_text: &str,
     words: &[WordTiming],
@@ -1051,6 +1054,7 @@ fn lyric_line<'a>(
     position: f64,
     next_line_start: Option<f64>,
     depth: usize,
+    show_romanized: bool,
 ) -> Element<'a, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
@@ -1160,9 +1164,25 @@ fn lyric_line<'a>(
     let visual_lines = wrap_visual_lines(display_text, max_chars);
     let line_height = line_font_size * 1.3;
     let line_font = ui_weight(mode, iced::font::Weight::Semibold);
+    let track_id = app
+        .current
+        .as_ref()
+        .map(|track| track.id.as_str())
+        .unwrap_or("");
     let shaped_lines: Vec<Arc<ShapedLine>> = visual_lines
         .iter()
-        .map(|line| shaped_line_cached(line, line_font, line_font_size, line_height))
+        .map(|line| {
+            shaped_line_cached(
+                line,
+                line_font,
+                line_font_size,
+                line_height,
+                track_id,
+                line_idx,
+                avail_width.to_bits(),
+                show_romanized,
+            )
+        })
         .collect();
     let canvas_h = visual_lines.len() as f32 * line_height + LYRICS_CANVAS_EXTRA;
     let active_row_h = base_row_h.max(canvas_h);
@@ -1215,6 +1235,81 @@ fn lyric_line<'a>(
         }
     });
     iced::widget::mouse_area(content).on_press(Message::SeekTo(line.time)).into()
+}
+
+/// Pre-computes shaped glyph layouts off the UI thread for every lyric line
+/// (prioritizing the active line and upcoming lines) so a line transition never
+/// triggers synchronous cosmic-text shaping or outline extraction in `view()`.
+pub fn schedule_lyrics_layout_prewarm(app: &App) {
+    let Some(parsed) = app.lyrics.parsed.as_ref() else {
+        return;
+    };
+    let lines = &parsed.lines;
+    if lines.is_empty() {
+        return;
+    }
+    let track_id = app
+        .current
+        .as_ref()
+        .map(|track| track.id.clone())
+        .unwrap_or_default();
+    let mode = app.settings.ui_mode;
+    let font_size = lyric_font_size(app);
+    let line_height = font_size * 1.3;
+    let font = ui_weight(mode, iced::font::Weight::Semibold);
+    let glass = mode == UiMode::Glass;
+    let char_width = font_size * if glass { 0.53 } else { 0.60 };
+    let show_romanized = app.settings.lyrics_display_mode == "romanized"
+        && app.lyrics.romanized.is_some();
+    let active = active_line_index(lines, app.playback.position).max(0) as usize;
+    let n = lines.len();
+    let mut entries: Vec<(String, usize, u32, bool)> = Vec::new();
+    for full_mode in [true, false] {
+        let avail_width: f32 = if full_mode {
+            (app.window_size.width * 0.55 - 88.0).max(220.0)
+        } else {
+            (520.0_f32 - 96.0).max(220.0)
+        };
+        let max_chars = ((avail_width / char_width).floor() as usize).max(12);
+        let width_bits = avail_width.to_bits();
+        for offset in 0..n {
+            let idx = (active + offset) % n;
+            let line = &lines[idx];
+            let text = if show_romanized {
+                app.lyrics
+                    .romanized
+                    .as_ref()
+                    .and_then(|romanized| romanized.lines.get(idx))
+                    .cloned()
+                    .unwrap_or_else(|| line.text.clone())
+            } else {
+                line.text.clone()
+            };
+            for visual in wrap_visual_lines(&text, max_chars) {
+                entries.push((visual, idx, width_bits, show_romanized));
+            }
+        }
+    }
+    let generation = PREWARM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let _ = std::thread::Builder::new()
+        .name("aurora-lyrics-prewarm".to_string())
+        .spawn(move || {
+            for (text, line_idx, width_bits, romanized) in entries {
+                if PREWARM_GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                    break;
+                }
+                let _ = shaped_line_cached(
+                    &text,
+                    font,
+                    font_size,
+                    line_height,
+                    &track_id,
+                    line_idx,
+                    width_bits,
+                    romanized,
+                );
+            }
+        });
 }
 
 fn wrap_visual_lines(text: &str, max_chars: usize) -> Vec<String> {
@@ -1271,16 +1366,34 @@ struct ShapeKey {
     size_bits: u32,
     line_height_bits: u32,
     font: String,
+    track_id: String,
+    line_idx: usize,
+    width_bits: u32,
+    romanized: bool,
 }
 
 static SHAPE_CACHE: OnceLock<Mutex<HashMap<ShapeKey, Arc<ShapedLine>>>> = OnceLock::new();
+static PREWARM_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn shaped_line_cached(text: &str, font: Font, font_size: f32, line_height: f32) -> Arc<ShapedLine> {
+fn shaped_line_cached(
+    text: &str,
+    font: Font,
+    font_size: f32,
+    line_height: f32,
+    track_id: &str,
+    line_idx: usize,
+    width_bits: u32,
+    romanized: bool,
+) -> Arc<ShapedLine> {
     let key = ShapeKey {
         text: text.to_string(),
         size_bits: font_size.to_bits(),
         line_height_bits: line_height.to_bits(),
         font: format!("{:?}", font),
+        track_id: track_id.to_string(),
+        line_idx,
+        width_bits,
+        romanized,
     };
     let cache = SHAPE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
@@ -1288,9 +1401,18 @@ fn shaped_line_cached(text: &str, font: Font, font_size: f32, line_height: f32) 
             return Arc::clone(hit);
         }
     }
+    let shape_started = std::time::Instant::now();
     let shaped = Arc::new(shape_line(text, font, font_size, line_height));
+    if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+        log::info!(
+            "perf lyric_shape_miss chars={} glyphs={} us={}",
+            text.chars().count(),
+            shaped.glyphs.len(),
+            shape_started.elapsed().as_micros()
+        );
+    }
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 256 {
+        if guard.len() >= 2048 {
             guard.clear();
         }
         guard.insert(key, Arc::clone(&shaped));
@@ -1401,6 +1523,7 @@ impl canvas::Program<Message> for LyricSweepProgram {
         bounds: iced::Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        let draw_started = std::time::Instant::now();
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let pad_top = 10.0_f32;
         let progress = (self.progress_chars / self.total_chars.max(1.0)).clamp(0.0, 1.0);
@@ -1477,7 +1600,18 @@ impl canvas::Program<Message> for LyricSweepProgram {
             });
         }
 
-        vec![frame.into_geometry()]
+        let geometry = vec![frame.into_geometry()];
+        let elapsed_us = draw_started.elapsed().as_micros() as u64;
+        crate::perf_record_canvas_draw(elapsed_us);
+        if std::env::var_os("AURORA_DEBUG_PERF").is_some() && elapsed_us >= 1000 {
+            log::info!(
+                "perf lyric_canvas_draw us={} glyphs={} lines={}",
+                elapsed_us,
+                items.len(),
+                self.shaped_lines.len()
+            );
+        }
+        geometry
     }
 }
 
