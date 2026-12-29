@@ -14,10 +14,6 @@ logs/
 .vscode/
 .idea/
 
-# Local reference/legacy folders (kept on disk, never tracked)
-/old-version/
-/old-project/
-
 # QA captures, recordings, and temporary local artifacts
 /tmp/
 aurora-qa*
