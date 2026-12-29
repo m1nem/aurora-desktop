@@ -67,6 +67,7 @@ enum MediaUpdate {
     ClearMetadata,
     Playback { state: String, position_secs: f64 },
     Volume(f64),
+    AttachHwnd(usize),
     Shutdown,
 }
 
@@ -96,10 +97,33 @@ impl MediaControlsHandle {
                     }
                     return;
                 }
+                #[cfg(windows)]
+                let mut backlog: VecDeque<MediaUpdate> = VecDeque::new();
+                #[cfg(windows)]
+                let configured_hwnd = match hwnd {
+                    Some(value) => Some(value),
+                    None => match wait_for_windows_hwnd(&receiver, &mut backlog) {
+                        Some(value) => Some(value),
+                        None => {
+                            log::error!(
+                                "OS media controls unavailable: no window handle was provided for Windows SMTC"
+                            );
+                            while let Ok(update) = receiver.recv_timeout(Duration::from_secs(2)) {
+                                if matches!(update, MediaUpdate::Shutdown) {
+                                    break;
+                                }
+                            }
+                            return;
+                        }
+                    },
+                };
+                #[cfg(not(windows))]
+                let configured_hwnd = hwnd;
+
                 let mut controls = match MediaControls::new(PlatformConfig {
                     display_name: DISPLAY_NAME,
                     dbus_name: DBUS_NAME,
-                    hwnd: hwnd.map(|value| value as *mut c_void),
+                    hwnd: configured_hwnd.map(|value| value as *mut c_void),
                 }) {
                     Ok(controls) => controls,
                     Err(error) => {
@@ -154,6 +178,13 @@ impl MediaControlsHandle {
                     );
                 }
 
+                #[cfg(windows)]
+                for pending in backlog {
+                    if !matches!(pending, MediaUpdate::AttachHwnd(_) | MediaUpdate::Shutdown) {
+                        apply_update(&mut controls, &pending);
+                    }
+                }
+
                 let mut last_meta: Option<String> = None;
                 let mut last_play: Option<String> = None;
                 let mut last_vol: Option<i64> = None;
@@ -189,6 +220,7 @@ impl MediaControlsHandle {
                             last_play = Some(key); dup
                         }
                         MediaUpdate::Volume(v) => { let key=(v.clamp(0.0,1.5)*100.0).round() as i64; let dup=last_vol==Some(key); last_vol=Some(key); dup }
+                        MediaUpdate::AttachHwnd(_) => true,
                         MediaUpdate::Shutdown => false,
                     };
                     if duplicate { continue; }
@@ -244,6 +276,11 @@ impl MediaControlsHandle {
         self.update(MediaUpdate::Volume(volume));
     }
 
+    /// Hands the native window handle to the Windows SMTC worker.
+    pub fn attach_window(&self, hwnd: usize) {
+        let _ = self.sender.send(MediaUpdate::AttachHwnd(hwnd));
+    }
+
     pub fn shutdown(&self) {
         let _ = self.sender.send(MediaUpdate::Shutdown);
     }
@@ -296,9 +333,45 @@ fn apply_update(controls: &mut MediaControls, update: &MediaUpdate) {
                 Ok(())
             }
         }
-        MediaUpdate::Shutdown => Ok(()),
+        MediaUpdate::AttachHwnd(_) | MediaUpdate::Shutdown => Ok(()),
     };
     if let Err(error) = result {
         log::warn!("OS media control update failed: {error}");
+    }
+}
+
+/// Waits for the iced window to hand over its native HWND on Windows.
+///
+/// `souvlaki` requires a valid HWND for System Media Transport Controls and
+/// panics inside `MediaControls::new` when none is supplied. Updates that
+/// arrive while waiting are buffered and replayed once the controls exist.
+#[cfg(windows)]
+fn wait_for_windows_hwnd(
+    receiver: &mpsc::Receiver<MediaUpdate>,
+    backlog: &mut VecDeque<MediaUpdate>,
+) -> Option<usize> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            log::warn!("timed out waiting for the AuroraMP window handle");
+            return None;
+        }
+        let wait = (deadline - now).min(Duration::from_millis(100));
+        match receiver.recv_timeout(wait) {
+            Ok(MediaUpdate::AttachHwnd(hwnd)) => {
+                log::info!("OS media controls received AuroraMP window handle 0x{hwnd:x}");
+                return Some(hwnd);
+            }
+            Ok(MediaUpdate::Shutdown) => return None,
+            Ok(update) => {
+                if backlog.len() >= 128 {
+                    backlog.pop_front();
+                }
+                backlog.push_back(update);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
     }
 }

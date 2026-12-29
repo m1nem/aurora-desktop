@@ -26,7 +26,145 @@ const SANS_REGULAR: &[u8] = include_bytes!("assets/fonts/LiberationSans-Regular.
 const SANS_BOLD: &[u8] = include_bytes!("assets/fonts/LiberationSans-Bold.ttf");
 const ICON_BYTES: &[u8] = include_bytes!("assets/icons/icon.png");
 
+#[cfg(windows)]
+mod windows_startup {
+    use std::io::Write;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(
+            hwnd: *mut std::ffi::c_void,
+            text: *const u16,
+            caption: *const u16,
+            utype: u32,
+        ) -> i32;
+    }
+
+    static DIALOG_SHOWN: AtomicBool = AtomicBool::new(false);
+
+    pub fn log_path() -> PathBuf {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| dirs::data_local_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("aurora-desktop").join("startup.log")
+    }
+
+    pub fn reset_log() {
+        let path = log_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    pub fn log_event(kind: &str, message: &str) {
+        let path = log_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(file, "[{timestamp}] {kind}: {message}");
+        }
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub fn show_error_dialog(title: &str, message: &str) {
+        if DIALOG_SHOWN.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let text = wide(message);
+        let caption = wide(title);
+        const MB_OK: u32 = 0x0000_0000;
+        const MB_ICONERROR: u32 = 0x0000_0010;
+        const MB_SETFOREGROUND: u32 = 0x0001_0000;
+        const MB_TOPMOST: u32 = 0x0004_0000;
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                caption.as_ptr(),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+            );
+        }
+    }
+
+    pub fn report_fatal(title: &str, message: &str, show_dialog: bool) {
+        let path = log_path();
+        log_event("fatal", &format!("{message} (log: {})", path.display()));
+        if show_dialog {
+            show_error_dialog(
+                title,
+                &format!("{message}\n\nDetails were written to:\n{}", path.display()),
+            );
+        }
+    }
+
+    pub fn install_panic_hook() {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let payload = if let Some(message) = info.payload().downcast_ref::<&str>() {
+                (*message).to_string()
+            } else if let Some(message) = info.payload().downcast_ref::<String>() {
+                message.clone()
+            } else {
+                "unknown panic payload".to_string()
+            };
+            let location = info
+                .location()
+                .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+                .unwrap_or_else(|| "unknown location".to_string());
+            let thread = std::thread::current();
+            let thread_name = thread.name().unwrap_or("<unnamed>").to_string();
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            log_event(
+                "panic",
+                &format!("panic in thread '{thread_name}' at {location}: {payload}\n{backtrace}"),
+            );
+            if std::env::var_os("AURORA_NO_PANIC_DIALOG").is_none() {
+                show_error_dialog(
+                    "AuroraMP",
+                    &format!(
+                        "AuroraMP encountered a fatal error and must close.\n\n{payload}\n\nDetails were written to:\n{}",
+                        log_path().display()
+                    ),
+                );
+            }
+            default_hook(info);
+        }));
+    }
+}
+
+/// Records a fatal startup error and alerts the user on Windows, where release
+/// builds use the GUI subsystem and have no visible console output.
+#[cfg(windows)]
+pub fn report_fatal_startup(message: &str) {
+    windows_startup::report_fatal("AuroraMP", message, true);
+}
+
 pub fn run() -> iced::Result {
+    #[cfg(windows)]
+    {
+        windows_startup::reset_log();
+        windows_startup::install_panic_hook();
+    }
     let mut builder = env_logger::Builder::new();
     let debug_perf = std::env::var_os("AURORA_DEBUG_PERF").is_some();
     if std::env::var_os("RUST_LOG").is_some() { builder.parse_default_env(); } else if debug_perf {
@@ -55,7 +193,7 @@ pub fn run() -> iced::Result {
     };
     settings.icon = window::icon::from_file_data(ICON_BYTES, None).ok();
 
-    iced::application(App::boot, update, view)
+    let result = iced::application(App::boot, update, view)
         .title(App::title)
         .theme(App::theme)
         .subscription(subscription)
@@ -68,7 +206,16 @@ pub fn run() -> iced::Result {
         .font(SANS_BOLD)
         .default_font(Font::with_name(FONT_NAME))
         .antialiasing(true)
-        .run()
+        .run();
+    #[cfg(windows)]
+    if let Err(error) = &result {
+        windows_startup::report_fatal(
+            "AuroraMP",
+            &format!("AuroraMP failed to start: {error}"),
+            true,
+        );
+    }
+    result
 }
 
 fn perf_enabled() -> bool {

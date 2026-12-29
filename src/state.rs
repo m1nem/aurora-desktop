@@ -476,6 +476,7 @@ pub struct App {
 #[derive(Clone)]
 pub enum Message {
     WindowReady(Option<window::Id>),
+    WindowHandleResolved,
     WindowMaximized(bool),
     WindowResized(Size),
     ResizeWindow(window::Direction),
@@ -720,6 +721,10 @@ impl App {
             Ok(paths) => paths,
             Err(error) => {
                 eprintln!("AuroraMP: could not initialise data directory: {error}");
+                #[cfg(windows)]
+                crate::report_fatal_startup(&format!(
+                    "AuroraMP could not initialise its data directory: {error}"
+                ));
                 std::process::exit(1);
             }
         };
@@ -1574,8 +1579,28 @@ impl App {
         match message {
             Message::WindowReady(id) => {
                 self.window = id;
+                #[cfg(windows)]
+                if let Some(id) = id {
+                    let media = self.media.clone();
+                    return window::run(id, move |window| {
+                        use iced::window::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                        match window.window_handle().map(|handle| handle.as_raw()) {
+                            Ok(RawWindowHandle::Win32(handle)) => {
+                                media.attach_window(handle.hwnd.get() as usize);
+                            }
+                            Ok(other) => {
+                                log::warn!("OS media controls: unsupported window handle {other:?}");
+                            }
+                            Err(error) => {
+                                log::warn!("OS media controls: could not read window handle: {error}");
+                            }
+                        }
+                        Message::WindowHandleResolved
+                    });
+                }
                 Task::none()
             }
+            Message::WindowHandleResolved => Task::none(),
             Message::WindowMaximized(value) => {
                 self.maximized = value;
                 Task::none()
