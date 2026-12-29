@@ -15,7 +15,20 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Prepare release notes from tag compare
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: AuroraMP ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+
   linux-x86_64:
+    needs: prepare-release
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -104,6 +117,7 @@ jobs:
             dist/*.AppImage
 
   flatpak-x86_64:
+    needs: prepare-release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -156,7 +170,7 @@ jobs:
           mv "AuroraMP-${VER}-x86_64.flatpak" dist/
           mv app.auroramp.desktop.flatpakref dist/
           if [ -n "$SIGN_ARGS" ]; then
-            gpg --export-secret-keys "${{ secrets.FLATPAK_GPG_KEY_ID }}" > repo/gpg-key.asc || true
+            gpg --armor --export "${{ secrets.FLATPAK_GPG_KEY_ID }}" > repo/gpg-key.asc || true
           fi
       - name: Publish OSTree repository to gh-pages
         uses: peaceiris/actions-gh-pages@v4
@@ -175,6 +189,7 @@ jobs:
             dist/*.flatpakref
 
   windows-x86_64:
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -195,6 +210,7 @@ jobs:
           files: dist/*.zip
 
   macos:
+    needs: prepare-release
     strategy:
       matrix:
         include:

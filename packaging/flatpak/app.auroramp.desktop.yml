@@ -8,7 +8,7 @@ command: auroramp
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
-    CARGO_HOME: /run/build/aurora/cargo
+    CARGO_HOME: /run/build/auroramp/cargo
 finish-args:
   - --share=ipc
   - --socket=fallback-x11
