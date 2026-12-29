@@ -64,7 +64,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let route_progress = crate::state::ease_out_cubic(app.route_anim_progress());
     let route_slide = if app.settings.animations_enabled && app.settings.ui_mode == UiMode::Glass {
-        (1.0 - route_progress) * 10.0
+        (1.0 - route_progress) * 6.0
     } else { 0.0 };
     let page: Element<'_, Message> = if app.full_mode_open { space().width(Fill).into() } else { container(views::view(app))
         .width(Fill)
@@ -119,19 +119,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     layers.push(content);
-    if app.settings.animations_enabled && route_progress < 0.999 {
-        let fade = (1.0 - route_progress) * 0.55;
-        layers.push(
-            container(space())
-                .width(Fill)
-                .height(Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c(t.bg.with_alpha(fade)))),
-                    ..Default::default()
-                })
-                .into(),
-        );
-    }
     layers.push(resize::overlay(app));
     let root = container(stack(layers))
         .width(Fill)

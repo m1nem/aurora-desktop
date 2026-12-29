@@ -342,6 +342,7 @@ pub struct App {
     pub lyrics_scroll_target: f32,
     pub lyrics_manual_until: Option<Instant>,
     pub lyrics_last_scroll_sent: f32,
+    pub lyrics_scroll_last_at: Option<Instant>,
     pub anim_values: HashMap<String, f32>,
     pub anim_targets: HashMap<String, f32>,
     pub last_anim_at: Option<Instant>,
@@ -380,6 +381,7 @@ pub struct App {
     pub play_in_flight: bool,
     pub perf_auto_switched: bool,
     pub perf_auto_resume_stage: u8,
+    pub perf_route_cycles: u8,
     pub playback: PlaybackSnapshot,
     pub pending_seek: Option<f32>,
     pub seeking: bool,
@@ -482,6 +484,7 @@ pub enum Message {
     PlayStarted(Result<f64, String>),
     PerfSwitchTrack,
     PerfResumeTest,
+    PerfCycleRoute,
     Seeked(Result<f64, String>),
     Bootstrapped(Box<BootData>),
     ThumbnailsLoaded(Vec<(String, ImageHandle)>),
@@ -746,6 +749,7 @@ impl App {
             lyrics_scroll_target: 0.0,
             lyrics_manual_until: None,
             lyrics_last_scroll_sent: 0.0,
+            lyrics_scroll_last_at: None,
             anim_values: HashMap::new(),
             anim_targets: HashMap::new(),
             last_anim_at: None,
@@ -784,6 +788,7 @@ impl App {
             play_in_flight: false,
             perf_auto_switched: false,
             perf_auto_resume_stage: 0,
+            perf_route_cycles: 0,
             playback: PlaybackSnapshot::default(),
             pending_seek: None,
             seeking: false,
@@ -1800,7 +1805,33 @@ impl App {
                     self.visualizer.reset();
                     tasks.push(self.ensure_lyrics_loaded(false));
                 }
+                if std::env::var_os("AURORA_PERF_ROUTE_TEST").is_some() {
+                    tasks.push(Task::perform(
+                        async { tokio::time::sleep(Duration::from_millis(700)).await; },
+                        |_| Message::PerfCycleRoute,
+                    ));
+                }
                 Task::batch(tasks)
+            }
+            Message::PerfCycleRoute => {
+                if std::env::var_os("AURORA_PERF_ROUTE_TEST").is_some() && self.perf_route_cycles < 60 {
+                    self.perf_route_cycles = self.perf_route_cycles.wrapping_add(1);
+                    let routes = [Route::Library, Route::Home, Route::Playlists, Route::Settings];
+                    let route = routes[(self.perf_route_cycles as usize) % routes.len()].clone();
+                    let changed = self.route != route;
+                    if changed && self.settings.animations_enabled {
+                        self.route_anim_started = Some(Instant::now());
+                    }
+                    self.route = route;
+                    if std::env::var_os("AURORA_DEBUG_PERF").is_some() && self.perf_route_cycles == 1 {
+                        log::info!("perf route_cycle_started");
+                    }
+                    return Task::perform(
+                        async { tokio::time::sleep(Duration::from_millis(130)).await; },
+                        |_| Message::PerfCycleRoute,
+                    );
+                }
+                Task::none()
             }
             Message::ThumbnailsLoaded(items) => {
                 for (id, handle) in items {
@@ -2189,7 +2220,7 @@ impl App {
             }
             Message::RouteAnimTick => {
                 if let Some(start) = self.route_anim_started {
-                    if start.elapsed() >= Duration::from_millis(220) {
+                    if start.elapsed() >= Duration::from_millis(160) {
                         self.route_anim_started = None;
                     }
                 }
@@ -2526,7 +2557,7 @@ impl App {
                     let _ = self.update_lyrics_scroll();
                 }
                 if let Some(start) = self.route_anim_started {
-                    if start.elapsed() >= Duration::from_millis(220) { self.route_anim_started = None; }
+                    if start.elapsed() >= Duration::from_millis(160) { self.route_anim_started = None; }
                 }
                 if self.full_mode_open && self.settings.visualization_enabled {
                     let levels = audio_get_visualization(&self.audio);
@@ -3696,7 +3727,7 @@ impl App {
     pub fn route_anim_progress(&self) -> f32 {
         if !self.settings.animations_enabled { return 1.0; }
         match self.route_anim_started {
-            Some(start) => (start.elapsed().as_secs_f32() / 0.2).clamp(0.0, 1.0),
+            Some(start) => (start.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0),
             None => 1.0,
         }
     }
@@ -3726,14 +3757,23 @@ impl App {
         if !self.settings.animations_enabled {
             self.lyrics_scroll_y = target;
             self.lyrics_last_scroll_sent = target;
+            self.lyrics_scroll_last_at = None;
             return crate::ui::lyrics_view::scroll_to_y_task(target);
         }
-        // Smooth exponential approach; frames drive this to convergence.
+        let now = Instant::now();
+        let dt = self
+            .lyrics_scroll_last_at
+            .map(|t| now.saturating_duration_since(t).as_secs_f32())
+            .filter(|dt| *dt > 0.0 && *dt < 0.5)
+            .unwrap_or(1.0 / 60.0);
+        self.lyrics_scroll_last_at = Some(now);
+        // Smooth exponential approach in real time; frames drive this to convergence.
         let diff = target - self.lyrics_scroll_y;
         if diff.abs() > 0.25 {
-            let step = diff * 0.12;
-            self.lyrics_scroll_y += step;
-            if (self.lyrics_scroll_y - self.lyrics_last_scroll_sent).abs() > 0.35 {
+            let mut next = smooth_dt(self.lyrics_scroll_y, target, dt, 0.055);
+            if (target - next).abs() < 0.25 { next = target; }
+            self.lyrics_scroll_y = next;
+            if (self.lyrics_scroll_y - self.lyrics_last_scroll_sent).abs() > 0.6 {
                 self.lyrics_last_scroll_sent = self.lyrics_scroll_y;
                 return crate::ui::lyrics_view::scroll_to_y_task(self.lyrics_scroll_y);
             }
@@ -3759,7 +3799,11 @@ impl App {
 
     fn advance_animations(&mut self) {
         let now = Instant::now();
-        let dt = self.last_anim_at.map(|t| now.saturating_duration_since(t).as_secs_f32().min(0.05)).unwrap_or(1.0 / 60.0);
+        let dt = self
+            .last_anim_at
+            .map(|t| now.saturating_duration_since(t).as_secs_f32())
+            .filter(|dt| *dt > 0.0 && *dt < 0.5)
+            .unwrap_or(1.0 / 60.0);
         self.last_anim_at = Some(now);
         if !self.settings.animations_enabled {
             for (k, v) in self.anim_targets.clone() { self.anim_values.insert(k, v); }
@@ -3770,10 +3814,14 @@ impl App {
         for key in keys {
             let target = self.anim_targets.get(&key).copied().unwrap_or(0.0);
             let current = self.anim_values.get(&key).copied().unwrap_or(0.0);
-            let next = smooth_dt(current, target, dt, 0.075);
+            let mut next = smooth_dt(current, target, dt, 0.045);
+            if (target - next).abs() < 0.001 { next = target; }
             self.anim_values.insert(key, next);
         }
-        self.nav_pill = smooth_dt(self.nav_pill, self.nav_pill_target(), dt, 0.11);
+        let pill_target = self.nav_pill_target();
+        let mut next_pill = smooth_dt(self.nav_pill, pill_target, dt, 0.065);
+        if (pill_target - next_pill).abs() < 0.001 { next_pill = pill_target; }
+        self.nav_pill = next_pill;
     }
 
     fn compute_pending_version(&self) -> Option<String> {
@@ -4545,7 +4593,7 @@ pub fn ease_out_cubic(t: f32) -> f32 {
 
 pub fn smooth_dt(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
     if !dt.is_finite() || tau <= 0.0 { return target; }
-    let alpha = 1.0 - (-dt.clamp(0.0, 0.05) / tau).exp();
+    let alpha = 1.0 - (-dt.clamp(0.0, 0.1) / tau).exp();
     current + (target - current) * alpha
 }
 

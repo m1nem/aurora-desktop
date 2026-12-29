@@ -6,7 +6,8 @@ use crate::ui::common::{btn_style, ButtonKind, c, icon, panel_style, scroll_styl
 use crate::icons;
 
 pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
-    if !app.queue_drawer_open { return None; }
+    let open_value = if app.settings.animations_enabled { app.anim_value("drawer") } else { if app.queue_drawer_open { 1.0 } else { 0.0 } };
+    if !app.queue_drawer_open && open_value <= 0.01 { return None; }
     let t = app.tokens; let mode = app.settings.ui_mode; let glass = mode == UiMode::Glass; let g = t.glass;
     let bright = if glass { g.text_bright } else { t.text_bright }; let muted = if glass { g.text_muted } else { t.text_muted };
     let pill_btn = |label: &'static str, msg: Message, color: crate::theme::Rgba, enabled: bool| -> Element<'static, Message> {
@@ -68,8 +69,9 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     ].spacing(8).align_y(Alignment::Center).width(Fill);
     let panel = container(column![header,list,container(sleep).padding(iced::Padding{top:10.0,right:0.0,bottom:0.0,left:0.0})].width(Fill).height(Fill)).width(Length::Fixed(430.0)).height(Fill).padding(14.0)
         .style(move |_| { if glass { let mut s=panel_style(t,mode,false); s.background=Some(Background::Color(c(g.modal))); s.border=Border{color:c(g.border_strong),width:1.0,radius:20.0.into()}; s.shadow=Shadow{color:c(g.shadow),offset:iced::Vector::new(0.0,16.0),blur_radius:36.0}; s } else { panel_style(t,mode,false) } });
-    let backdrop = button(space()).width(Fill).height(Fill).on_press(Message::CloseQueueDrawer).style(|_,_| button::Style{background:Some(Background::Color(Color::from_rgba8(0,0,0,0.55))),text_color:Color::TRANSPARENT,border:Border::default(),shadow:Shadow::default(),snap:true});
-    let open_t = if app.settings.animations_enabled { crate::state::ease_out_cubic(app.anim_value("drawer")) } else { 1.0 };
+    let open_t = crate::state::ease_out_cubic(open_value.clamp(0.0, 1.0));
+    let backdrop_alpha = (if glass { 0.46 } else { 0.55 }) * open_t;
+    let backdrop = button(space()).width(Fill).height(Fill).on_press(Message::CloseQueueDrawer).style(move |_,_| button::Style{background:Some(Background::Color(Color::from_rgba(0.0,0.0,0.0,backdrop_alpha))),text_color:Color::TRANSPARENT,border:Border::default(),shadow:Shadow::default(),snap:true});
     let layer = container(row![space().width(Fill),panel].width(Fill).height(Fill).padding(iced::Padding{top:12.0 + (1.0 - open_t) * 8.0, right:12.0 + (1.0 - open_t) * 28.0, bottom:100.0, left:0.0})).width(Fill).height(Fill);
     Some(stack(vec![backdrop.into(),layer.into()]).into())
 }

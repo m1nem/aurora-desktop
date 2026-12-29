@@ -94,22 +94,29 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
     });
 
     let row_h = 40.0_f32;
+    let last_index = NAV_ITEMS.len().saturating_sub(1) as f32;
     let pill_index = if app.settings.animations_enabled { app.nav_pill } else { app.route.sidebar_index().unwrap_or(0) as f32 };
+    let pill_y = (pill_index.clamp(0.0, last_index) * row_h).max(0.0);
+    let pill_box: Element<'_, Message> = container(space())
+        .width(Fill)
+        .height(Length::Fixed(row_h))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(g.accent_soft))),
+            border: Border { color: c(g.accent.with_alpha(0.35)), width: 1.0, radius: 12.0.into() },
+            shadow: Shadow { color: c(g.accent.with_alpha(0.10)), offset: Vector::new(0.0, 2.0), blur_radius: 10.0 },
+            ..Default::default()
+        })
+        .into();
     let pill_layer: Element<'_, Message> = container(
-        container(space())
-            .width(Fill)
-            .height(Length::Fixed(row_h))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(c(g.accent_soft))),
-                border: Border { color: c(g.accent.with_alpha(0.35)), width: 1.0, radius: 12.0.into() },
-                shadow: Shadow { color: c(g.accent.with_alpha(0.10)), offset: Vector::new(0.0, 2.0), blur_radius: 10.0 },
-                ..Default::default()
-            }),
+        column![
+            space().height(Length::Fixed(pill_y)),
+            pill_box,
+        ]
+        .width(Fill)
+        .height(Length::Fixed(NAV_ITEMS.len() as f32 * row_h)),
     )
     .width(Fill)
     .height(Length::Fixed(NAV_ITEMS.len() as f32 * row_h))
-    .align_y(Alignment::Start)
-    .padding(iced::Padding { top: (pill_index * row_h).max(0.0), right: 0.0, bottom: 0.0, left: 0.0 })
     .into();
     let mut nav_rows: Vec<Element<'_, Message>> = Vec::new();
     for (idx, ((_, _, title, icon_name), route)) in NAV_ITEMS.iter().zip(NAV_ROUTES.iter()).enumerate() {

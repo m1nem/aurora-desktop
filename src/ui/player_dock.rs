@@ -154,26 +154,45 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     } else {
         icons::PLAY_FILLED
     };
+    let play_hover = if app.settings.animations_enabled {
+        app.anim_value("dock-play").clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let play_btn = button(icon(play_icon, 16.0, c(g.accent_contrast)))
         .width(38)
         .height(38)
         .padding(11)
         .on_press(Message::PlayPause)
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(c(g.accent))),
-            text_color: c(g.accent_contrast),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 999.0.into(),
-            },
-            shadow: Shadow {
-                color: c(g.accent_glow),
-                offset: Vector::new(0.0, 6.0),
-                blur_radius: 22.0,
-            },
-            snap: true,
+        .style(move |_, status| {
+            let h = if app.settings.animations_enabled {
+                play_hover
+            } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                1.0
+            } else {
+                0.0
+            };
+            let bg = g.accent.mix(crate::theme::Rgba::rgba(255, 255, 255, g.accent.a), 0.14 * h);
+            button::Style {
+                background: Some(Background::Color(c(bg))),
+                text_color: c(g.accent_contrast),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 999.0.into(),
+                },
+                shadow: Shadow {
+                    color: c(g.accent_glow).scale_alpha(0.65 + 0.35 * h),
+                    offset: Vector::new(0.0, 6.0 + 2.0 * h),
+                    blur_radius: 22.0 + 10.0 * h,
+                },
+                snap: true,
+            }
         });
+    let play_btn: Element<'_, Message> = iced::widget::mouse_area(play_btn)
+        .on_enter(Message::AnimHover { id: "dock-play".to_string(), on: true })
+        .on_exit(Message::AnimHover { id: "dock-play".to_string(), on: false })
+        .into();
 
     let repeat_active = app.repeat != RepeatMode::Off;
     let transport = row![

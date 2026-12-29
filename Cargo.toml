@@ -14,7 +14,7 @@ name = "aurora-native"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14", features = ["svg", "image", "tokio", "canvas", "x11", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "advanced", "crisp", "web-colors", "thread-pool", "linux-theme-detection", "svg", "image", "tokio", "canvas", "x11", "wayland"] }
 image = "0.25"
 rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "flac", "isomp4", "vorbis", "wav", "pcm", "adpcm"] }

@@ -28,10 +28,14 @@ const ICON_BYTES: &[u8] = include_bytes!("assets/icons/icon.png");
 
 pub fn run() -> iced::Result {
     let mut builder = env_logger::Builder::new();
-    if std::env::var_os("RUST_LOG").is_some() { builder.parse_default_env(); } else {
+    let debug_perf = std::env::var_os("AURORA_DEBUG_PERF").is_some();
+    if std::env::var_os("RUST_LOG").is_some() { builder.parse_default_env(); } else if debug_perf {
+        builder.parse_filters("aurora_native=info,iced_wgpu=info,wgpu=info,zbus=warn,zbus::object_server=error,tracing=warn,naga=warn,iced=warn,reqwest=warn,sqlx=warn,symphonia=warn,cpal=warn,rodio=warn,souvlaki=warn");
+    } else {
         builder.parse_filters("aurora_native=info,zbus=warn,zbus::object_server=error,tracing=warn,wgpu=warn,naga=warn,iced=warn,reqwest=warn,sqlx=warn,symphonia=warn,cpal=warn,rodio=warn,souvlaki=warn");
     }
     let _ = builder.try_init();
+    if debug_perf { spawn_gpu_probe(); }
 
     let mut settings = window::Settings {
         size: Size::new(1280.0, 860.0),
@@ -44,7 +48,7 @@ pub fn run() -> iced::Result {
     };
     settings.icon = window::icon::from_file_data(ICON_BYTES, None).ok();
 
-    iced::application(App::boot, update, ui::view)
+    iced::application(App::boot, update, view)
         .title(App::title)
         .theme(App::theme)
         .subscription(subscription)
@@ -60,13 +64,138 @@ pub fn run() -> iced::Result {
         .run()
 }
 
+fn perf_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("AURORA_DEBUG_PERF").is_some())
+}
+
+fn spawn_gpu_probe() {
+    std::thread::Builder::new()
+        .name("aurora-gpu-probe".to_string())
+        .spawn(|| {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                log::warn!("perf gpu probe runtime unavailable");
+                return;
+            };
+            rt.block_on(async {
+                let backends = iced::wgpu::Backends::from_env().unwrap_or(iced::wgpu::Backends::PRIMARY);
+                let instance = iced::wgpu::Instance::new(&iced::wgpu::InstanceDescriptor {
+                    backends,
+                    flags: iced::wgpu::InstanceFlags::empty(),
+                    ..Default::default()
+                });
+                match instance
+                    .request_adapter(&iced::wgpu::RequestAdapterOptions {
+                        power_preference: iced::wgpu::PowerPreference::HighPerformance,
+                        force_fallback_adapter: false,
+                        compatible_surface: None,
+                    })
+                    .await
+                {
+                    Ok(adapter) => {
+                        let info = adapter.get_info();
+                        log::info!(
+                            "perf gpu adapter backend={:?} name=\"{}\" device_type={:?} vendor=0x{:x} device=0x{:x} configured_present_mode=AutoVsync(FIFO) backends_requested={:?}",
+                            info.backend,
+                            info.name,
+                            info.device_type,
+                            info.vendor,
+                            info.device,
+                            backends
+                        );
+                    }
+                    Err(error) => log::warn!("perf gpu adapter probe failed: {error}"),
+                }
+            });
+        })
+        .ok();
+}
+
+struct PerfStats {
+    view_us: Vec<f32>,
+    update_us: Vec<f32>,
+    frame_ms: Vec<f32>,
+    last_frame: Option<std::time::Instant>,
+    frames: u32,
+}
+
+static PERF_STATS: std::sync::OnceLock<std::sync::Mutex<PerfStats>> = std::sync::OnceLock::new();
+
+fn perf_stats() -> &'static std::sync::Mutex<PerfStats> {
+    PERF_STATS.get_or_init(|| {
+        std::sync::Mutex::new(PerfStats {
+            view_us: Vec::with_capacity(256),
+            update_us: Vec::with_capacity(256),
+            frame_ms: Vec::with_capacity(256),
+            last_frame: None,
+            frames: 0,
+        })
+    })
+}
+
+fn p95(values: &[f32]) -> f32 {
+    if values.is_empty() { return 0.0; }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted[((sorted.len() - 1) as f32 * 0.95).round() as usize]
+}
+
+fn perf_record_update(message: &Message, elapsed_us: f32) {
+    let mut stats = perf_stats().lock().unwrap_or_else(|e| e.into_inner());
+    stats.update_us.push(elapsed_us);
+    if matches!(message, Message::Frame) {
+        let now = std::time::Instant::now();
+        if let Some(last) = stats.last_frame {
+            let ms = now.saturating_duration_since(last).as_secs_f32() * 1000.0;
+            if ms.is_finite() && ms > 0.0 { stats.frame_ms.push(ms); }
+        }
+        stats.last_frame = Some(now);
+        stats.frames += 1;
+        if stats.frames % 60 == 0 {
+            let avg = |v: &[f32]| if v.is_empty() { 0.0 } else { v.iter().sum::<f32>() / v.len() as f32 };
+            let frame_avg = avg(&stats.frame_ms);
+            log::info!(
+                "perf frame_stats frames=60 view_avg={:.3}ms view_p95={:.3}ms update_avg={:.3}ms update_p95={:.3}ms frame_avg={:.2}ms frame_p95={:.2}ms fps={:.1}",
+                avg(&stats.view_us) / 1000.0,
+                p95(&stats.view_us) / 1000.0,
+                avg(&stats.update_us) / 1000.0,
+                p95(&stats.update_us) / 1000.0,
+                frame_avg,
+                p95(&stats.frame_ms),
+                if frame_avg > 0.0 { 1000.0 / frame_avg } else { 0.0 }
+            );
+            stats.view_us.clear();
+            stats.update_us.clear();
+            stats.frame_ms.clear();
+        }
+    } else if stats.update_us.len() >= 240 {
+        stats.update_us.drain(..120);
+    }
+}
+
 fn update(app: &mut App, message: Message) -> iced::Task<Message> {
-    if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+    if perf_enabled() {
         let start = std::time::Instant::now();
+        let is_frame = matches!(message, Message::Frame);
         let task = app.update(message);
-        if start.elapsed().as_millis() >= 8 { log::info!("perf update {}us", start.elapsed().as_micros()); }
+        let us = start.elapsed().as_secs_f32() * 1_000_000.0;
+        if us >= 8000.0 { log::info!("perf update_slow {:.2}ms", us / 1000.0); }
+        if is_frame || us >= 2000.0 { perf_record_update(&Message::Frame, us); }
         task
     } else { app.update(message) }
+}
+
+fn view(app: &App) -> iced::Element<'_, Message> {
+    if perf_enabled() {
+        let start = std::time::Instant::now();
+        let element = ui::view(app);
+        let us = start.elapsed().as_secs_f32() * 1_000_000.0;
+        if let Ok(mut stats) = perf_stats().lock() {
+            stats.view_us.push(us);
+            if stats.view_us.len() > 240 { stats.view_us.drain(..120); }
+        }
+        element
+    } else { ui::view(app) }
 }
 
 fn subscription(app: &App) -> Subscription<Message> {
@@ -86,6 +215,10 @@ fn subscription(app: &App) -> Subscription<Message> {
         event_sub,
         iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size)),
     ];
-    if app.playback.is_playing && (app.full_mode_open || app.lyrics.open || app.settings.visualization_enabled && app.full_mode_open) { subscriptions.push(iced::window::frames().map(|_| Message::Frame)); }
+    let playing_animation = app.playback.is_playing
+        && (app.full_mode_open || app.lyrics.open || (app.settings.visualization_enabled && app.full_mode_open));
+    if playing_animation || app.animations_active() {
+        subscriptions.push(iced::window::frames().map(|_| Message::Frame));
+    }
     Subscription::batch(subscriptions)
 }
