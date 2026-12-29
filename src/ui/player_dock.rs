@@ -11,6 +11,7 @@ use crate::ui::common::{
 };
 use crate::icons;
 use crate::ui::widgets::{anim_icon_button, anim_pill_button, AnimButtonKind};
+use std::time::Duration;
 
 fn cover<'a>(app: &App, t: Tokens, glass: bool, size: f32) -> Element<'a, Message> {
     let track_id = app.current.as_ref().map(|track| track.id.as_str());
@@ -132,10 +133,12 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
         true,
         Some(Message::PlayPause),
     );
-    let repeat_control: Element<'_, Message> = anim_icon_button(
+    let (repeat_icon, _repeat_one) = icons::repeat_icon_for(app.repeat);
+    let repeat_label = icons::repeat_tooltip_label(app.repeat);
+    let repeat_button = anim_icon_button(
         app,
         "dock-repeat",
-        icons::REPEAT,
+        repeat_icon,
         16.0,
         30.0,
         AnimButtonKind::Pill,
@@ -143,6 +146,29 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
         true,
         Some(Message::CycleRepeat),
     );
+    let repeat_control: Element<'_, Message> = iced::widget::tooltip(
+        repeat_button,
+        container(
+            iced::widget::text(repeat_label)
+                .size(10.0)
+                .font(sans())
+                .color(c(g.text)),
+        )
+        .padding([4, 8])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(g.surface_solid))),
+            border: Border {
+                color: c(g.border_strong),
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }),
+        iced::widget::tooltip::Position::Top,
+    )
+    .gap(6.0)
+    .delay(Duration::from_millis(450))
+    .into();
 
     let transport = row![
         anim_icon_button(

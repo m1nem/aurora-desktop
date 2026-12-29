@@ -24,6 +24,7 @@ pub const PLAY: &[u8] = include_bytes!("assets/icons/lucide/play.svg");
 pub const PLUS: &[u8] = include_bytes!("assets/icons/lucide/plus.svg");
 pub const REFRESH_CW: &[u8] = include_bytes!("assets/icons/lucide/refresh-cw.svg");
 pub const REPEAT: &[u8] = include_bytes!("assets/icons/lucide/repeat.svg");
+pub const REPEAT_ONE: &[u8] = include_bytes!("assets/icons/lucide/repeat-one.svg");
 pub const ROTATE_CCW: &[u8] = include_bytes!("assets/icons/lucide/rotate-ccw.svg");
 pub const SEARCH: &[u8] = include_bytes!("assets/icons/lucide/search.svg");
 pub const SETTINGS: &[u8] = include_bytes!("assets/icons/lucide/settings.svg");
@@ -70,6 +71,7 @@ pub fn by_name(name: &str) -> Option<&'static [u8]> {
         "plus" => PLUS,
         "refresh-cw" => REFRESH_CW,
         "repeat" => REPEAT,
+        "repeat-one" => REPEAT_ONE,
         "rotate-ccw" => ROTATE_CCW,
         "search" => SEARCH,
         "settings" => SETTINGS,
@@ -94,4 +96,48 @@ pub fn by_name(name: &str) -> Option<&'static [u8]> {
         "grip-vertical" => GRIP_VERTICAL,
         _ => return None,
     })
+}
+
+
+/// Maps the repeat playback state to the dock icon and whether it carries the
+/// centered "1" Repeat One indicator.
+pub fn repeat_icon_for(mode: crate::state::RepeatMode) -> (&'static [u8], bool) {
+    match mode {
+        crate::state::RepeatMode::Off => (REPEAT, false),
+        crate::state::RepeatMode::All => (REPEAT, false),
+        crate::state::RepeatMode::One => (REPEAT_ONE, true),
+    }
+}
+
+pub fn repeat_tooltip_label(mode: crate::state::RepeatMode) -> &'static str {
+    match mode {
+        crate::state::RepeatMode::Off => "Repeat: Off",
+        crate::state::RepeatMode::All => "Repeat: All",
+        crate::state::RepeatMode::One => "Repeat: One",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::RepeatMode;
+
+    #[test]
+    fn repeat_icon_mode_mapping_distinguishes_one_with_centered_indicator() {
+        let (off_icon, off_one) = repeat_icon_for(RepeatMode::Off);
+        let (all_icon, all_one) = repeat_icon_for(RepeatMode::All);
+        let (one_icon, one_one) = repeat_icon_for(RepeatMode::One);
+        assert_eq!(off_icon, REPEAT);
+        assert_eq!(all_icon, REPEAT);
+        assert!(!off_one && !all_one);
+        assert_eq!(one_icon, REPEAT_ONE);
+        assert!(one_one);
+        assert_ne!(REPEAT, REPEAT_ONE);
+        assert_eq!(repeat_tooltip_label(RepeatMode::Off), "Repeat: Off");
+        assert_eq!(repeat_tooltip_label(RepeatMode::All), "Repeat: All");
+        assert_eq!(repeat_tooltip_label(RepeatMode::One), "Repeat: One");
+        let svg = std::str::from_utf8(REPEAT_ONE).unwrap();
+        assert!(svg.contains("M10.9 10.6 12.9 9.2v5.7"), "centered 1 glyph path missing");
+        assert!(svg.contains("m17 2 4 4-4 4") && svg.contains("m7 22-4-4 4-4"));
+    }
 }
