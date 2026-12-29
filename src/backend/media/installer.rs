@@ -8,6 +8,7 @@ use tokio::process::Command;
 
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::media::ytdlp;
+use crate::backend::process::HideConsole;
 
 
 type Progress = Arc<dyn Fn(String) + Send + Sync>;
@@ -147,6 +148,7 @@ async fn run_streaming(
     progress(format!("$ {display}"));
     let mut command = Command::new(program);
     command
+        .hide_console()
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

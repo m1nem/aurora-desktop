@@ -7,6 +7,7 @@ use tokio::sync::RwLock;
 
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::models::track::SearchResult;
+use crate::backend::process::HideConsole;
 use crate::backend::networking::youtube::{clean_artist_name, clean_track_title};
 use crate::backend::storage::paths::AppPaths;
 
@@ -161,6 +162,7 @@ fn refresh_windows_path() {
         ] {
             let _ = (key, hive);
             let output = std::process::Command::new("reg")
+                .hide_console()
                 .args(["query", key, "/v", "Path"])
                 .output();
             if let Ok(output) = output {
@@ -212,6 +214,7 @@ async fn run_collect(
 ) -> Result<(i32, String, String), String> {
     let mut command = Command::new(program);
     command
+        .hide_console()
         .args(args)
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())

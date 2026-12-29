@@ -28,6 +28,8 @@ use crate::backend::networking::lyrics::BestLyrics;
 use crate::backend::networking::lyrics_parse::{ParsedLyrics, parse_lyrics};
 use crate::backend::networking::romanization::{Detection, RomanizedLyrics, detect, romanize_lines};
 use crate::backend::networking::ytmusic;
+#[cfg(target_os = "windows")]
+use crate::backend::process::HideConsole;
 use crate::backend::storage::paths::AppPaths;
 use crate::changelog::{ChangelogResult, compare_versions, fetch_changelog};
 use crate::persistence::{
@@ -5036,9 +5038,15 @@ fn open_external_path(path: &str, reveal: bool) {
     #[cfg(target_os = "windows")]
     {
         if reveal {
-            let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+            let _ = std::process::Command::new("explorer")
+                .hide_console()
+                .arg(format!("/select,{path}"))
+                .spawn();
         } else {
-            let _ = std::process::Command::new("cmd").args(["/C", "start", "", path]).spawn();
+            let _ = std::process::Command::new("cmd")
+                .hide_console()
+                .args(["/C", "start", "", path])
+                .spawn();
         }
     }
     #[cfg(target_os = "macos")]

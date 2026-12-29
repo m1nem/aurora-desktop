@@ -11,5 +11,6 @@ pub mod media;
 pub mod media_controls;
 pub mod models;
 pub mod networking;
+pub mod process;
 pub mod services;
 pub mod storage;
