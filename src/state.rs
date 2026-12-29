@@ -349,6 +349,8 @@ pub struct App {
     pub lyrics_scroll_last_send_at: Option<Instant>,
     pub anim_values: HashMap<String, f32>,
     pub anim_targets: HashMap<String, f32>,
+    pub hover_active: Option<String>,
+    pub hover_keys: HashSet<String>,
     pub last_anim_at: Option<Instant>,
     pub nav_pill: f32,
     pub maximized: bool,
@@ -761,6 +763,8 @@ impl App {
             lyrics_scroll_last_send_at: None,
             anim_values: HashMap::new(),
             anim_targets: HashMap::new(),
+            hover_active: None,
+            hover_keys: HashSet::new(),
             last_anim_at: None,
             nav_pill: 0.0,
             maximized: false,
@@ -1504,7 +1508,11 @@ impl App {
             }
             Message::FocusWindow => self.window.map(window::gain_focus).unwrap_or_else(Task::none),
             Message::CursorMoved(pos) => { self.cursor_position = pos; Task::none() }
-            Message::WindowFocused(focused) => { self.window_focused = focused; Task::none() }
+            Message::WindowFocused(focused) => {
+                self.window_focused = focused;
+                if !focused { self.clear_hover_targets(); }
+                Task::none()
+            }
             Message::TimelineScrolled(delta) => {
                 let steps = take_wheel_steps(&mut self.wheel_seek_accum, scroll_delta_units(delta));
                 if steps != 0 { return self.seek_relative(steps as f64 * 5.0); }
@@ -1555,8 +1563,11 @@ impl App {
             Message::WindowClose => self.close_window(),
             Message::Route(route) => {
                 let changed = self.route != route;
-                if changed && self.settings.animations_enabled {
-                    self.route_anim_started = Some(Instant::now());
+                if changed {
+                    self.clear_hover_targets();
+                    if self.settings.animations_enabled {
+                        self.route_anim_started = Some(Instant::now());
+                    }
                 }
                 let refresh_status = route == Route::Settings;
                 if let Route::Track(id) = &route {
@@ -1976,6 +1987,7 @@ impl App {
                 Task::none()
             }
             Message::ImportRequested(kind) => {
+                self.clear_hover_targets();
                 self.import_kind = Some(kind);
                 self.import_path_value = if kind == ImportKind::Csv {
                     self.playlist_import_path.clone()
@@ -1989,6 +2001,7 @@ impl App {
                 Task::none()
             }
             Message::ImportCancel => {
+                self.clear_hover_targets();
                 self.import_kind = None;
                 Task::none()
             }
@@ -2081,6 +2094,7 @@ impl App {
                 }
             },
             Message::RemoveTrack(id) => {
+                self.clear_hover_targets();
                 self.tracks.retain(|track| track.id != id);
                 for playlist in &mut self.playlists {
                     playlist
@@ -2101,6 +2115,7 @@ impl App {
                 Task::none()
             }
             Message::CreatePlaylist => {
+                self.clear_hover_targets();
                 let name = self.playlist_new_name.trim().to_string();
                 if name.is_empty() {
                     return Task::none();
@@ -2111,6 +2126,7 @@ impl App {
                 self.spawn_library_save()
             }
             Message::SelectPlaylist(id) => {
+                self.clear_hover_targets();
                 self.selected_playlist = id;
                 self.playlist_visible_count = 100;
                 self.playlist_renaming = None;
@@ -2118,6 +2134,7 @@ impl App {
                 Task::none()
             }
             Message::DeletePlaylist(id) => {
+                self.clear_hover_targets();
                 self.playlists.retain(|p| p.id != id);
                 if self.selected_playlist.as_deref() == Some(id.as_str()) {
                     self.selected_playlist = None;
@@ -2157,6 +2174,7 @@ impl App {
                 Task::none()
             }
             Message::AddMenuToggle(track_id) => {
+                self.clear_hover_targets();
                 if self.add_menu_track.as_deref() == Some(track_id.as_str()) {
                     self.add_menu_track = None;
                 } else {
@@ -2173,6 +2191,7 @@ impl App {
                 playlist_id,
                 track_id,
             } => {
+                self.clear_hover_targets();
                 self.add_track_to_playlist_internal(&playlist_id, &track_id);
                 self.add_menu_track = None;
                 self.playlist_picker_track = None;
@@ -2180,6 +2199,7 @@ impl App {
                 self.spawn_library_save()
             }
             Message::CreatePlaylistAndAdd(track_id) => {
+                self.clear_hover_targets();
                 let name = self.add_menu_new_name.trim().to_string();
                 if name.is_empty() {
                     return Task::none();
@@ -2196,6 +2216,7 @@ impl App {
                 playlist_id,
                 entry_id,
             } => {
+                self.clear_hover_targets();
                 if let Some(playlist) = self.playlists.iter_mut().find(|p| p.id == playlist_id) {
                     playlist.normalize_entries();
                     if let Some(index) = playlist.entry_ids.iter().position(|e| e == &entry_id) {
@@ -2211,6 +2232,7 @@ impl App {
                 from,
                 to,
             } => {
+                self.clear_hover_targets();
                 if let Some(playlist) = self.playlists.iter_mut().find(|p| p.id == playlist_id) {
                     playlist.normalize_entries();
                     let len = playlist.track_ids.len();
@@ -2444,11 +2466,13 @@ impl App {
                 Task::batch([save, task])
             }
             Message::OpenEqualizer => {
+                self.clear_hover_targets();
                 self.equalizer_open = true;
                 self.refresh_glass_snapshot();
                 Task::none()
             }
             Message::CloseEqualizer => {
+                self.clear_hover_targets();
                 self.equalizer_open = false;
                 Task::none()
             }
@@ -2460,6 +2484,7 @@ impl App {
                 self.spawn_settings_save()
             }
             Message::ClearLibrary | Message::ResetLibrary => {
+                self.clear_hover_targets();
                 self.tracks.clear();
                 self.playlists.clear();
                 self.selected_playlist = None;
@@ -2474,11 +2499,13 @@ impl App {
                 self.spawn_library_save()
             }
             Message::OpenOnboarding => {
+                self.clear_hover_targets();
                 self.onboarding = Some(OnboardingState::default());
                 self.refresh_glass_snapshot();
                 Task::none()
             }
             Message::CloseOnboarding => {
+                self.clear_hover_targets();
                 self.onboarding = None;
                 Task::none()
             }
@@ -2497,6 +2524,7 @@ impl App {
                 Task::none()
             }
             Message::OnboardingSkip => {
+                self.clear_hover_targets();
                 self.settings.onboarding_completed = true;
                 self.onboarding = None;
                 self.toast = Some(
@@ -2505,6 +2533,7 @@ impl App {
                 self.spawn_settings_save()
             }
             Message::OnboardingFinish => {
+                self.clear_hover_targets();
                 self.settings.onboarding_completed = true;
                 self.onboarding = None;
                 self.toast = Some(
@@ -2513,6 +2542,7 @@ impl App {
                 self.apply_settings_change()
             }
             Message::OpenChangelog => {
+                self.clear_hover_targets();
                 let force = self.changelog.open;
                 self.changelog.open = true;
                 self.refresh_glass_snapshot();
@@ -2525,6 +2555,7 @@ impl App {
                 self.fetch_changelog_task()
             }
             Message::DismissChangelog => {
+                self.clear_hover_targets();
                 self.changelog.open = false;
                 self.changelog.unread = false;
                 if let Some(pending) = self.changelog.pending_version.take() {
@@ -2556,11 +2587,13 @@ impl App {
             }
             // ---- Milestone C: lyrics ----
             Message::OpenLyrics => {
+                self.clear_hover_targets();
                 self.lyrics.open = true;
                 self.refresh_glass_snapshot();
                 self.ensure_lyrics_loaded(false)
             }
             Message::CloseLyrics => {
+                self.clear_hover_targets();
                 self.lyrics.open = false;
                 Task::none()
             }
@@ -2621,11 +2654,13 @@ impl App {
             }
             // ---- Milestone C: full mode, visualizer, keyboard ----
             Message::OpenFullMode => {
+                self.clear_hover_targets();
                 self.full_mode_open = true;
                 self.visualizer.reset();
                 self.ensure_lyrics_loaded(false)
             }
             Message::CloseFullMode => {
+                self.clear_hover_targets();
                 self.full_mode_open = false;
                 Task::none()
             }
@@ -3179,40 +3214,44 @@ impl App {
                 }
                 Task::none()
             }
-            Message::OpenContextMenu { track_id, source, playlist_id } => { let x=self.cursor_position.x.clamp(8.0,(self.window_size.width-244.0).max(8.0)); let y=self.cursor_position.y.clamp(8.0,(self.window_size.height-388.0).max(8.0)); self.context_menu=Some(ContextMenuState{track_id,source,playlist_id,x,y}); Task::none() }
-            Message::CloseContextMenu => { self.context_menu=None; Task::none() }
+            Message::OpenContextMenu { track_id, source, playlist_id } => { self.clear_hover_targets(); let x=self.cursor_position.x.clamp(8.0,(self.window_size.width-244.0).max(8.0)); let y=self.cursor_position.y.clamp(8.0,(self.window_size.height-388.0).max(8.0)); self.context_menu=Some(ContextMenuState{track_id,source,playlist_id,x,y}); Task::none() }
+            Message::CloseContextMenu => { self.clear_hover_targets(); self.context_menu=None; Task::none() }
             Message::ContextLike => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.toggle_liked(&id)).unwrap_or_else(Task::none) }
             Message::ContextPlay => { let Some(m)=self.context_menu.take() else {return Task::none();}; if self.tracks.iter().any(|t|t.id==m.track_id){self.play_track_by_id(&m.track_id)}else{self.download_single_internal(&m.track_id)} }
             Message::ToggleLikeTrack(id) => self.toggle_liked(&id),
             Message::ContextPlayNext => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.push_queue_entry(&id,true)).unwrap_or_else(Task::none) }
             Message::ContextAddToQueue => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.push_queue_entry(&id,false)).unwrap_or_else(Task::none) }
-            Message::ContextAddToPlaylist => { if let Some(m)=self.context_menu.take(){self.playlist_picker_track=Some(m.track_id);} Task::none() }
-            Message::ClosePlaylistPicker => { self.playlist_picker_track=None; Task::none() }
-            Message::ContextRemoveFromPlaylist => { if let Some(m)=self.context_menu.take(){ if let Some(pid)=m.playlist_id { if let Some(p)=self.playlists.iter_mut().find(|p|p.id==pid){ p.normalize_entries(); if let Some(i)=p.track_ids.iter().position(|t|t==&m.track_id){p.track_ids.remove(i); if i<p.entry_ids.len(){p.entry_ids.remove(i);}} } self.now_ms=now_ms(); return self.spawn_library_save(); } } Task::none() }
+            Message::ContextAddToPlaylist => { if let Some(m)=self.context_menu.take(){self.clear_hover_targets();self.playlist_picker_track=Some(m.track_id);} Task::none() }
+            Message::ClosePlaylistPicker => { self.clear_hover_targets(); self.playlist_picker_track=None; Task::none() }
+            Message::ContextRemoveFromPlaylist => { if let Some(m)=self.context_menu.take(){ self.clear_hover_targets(); if let Some(pid)=m.playlist_id { if let Some(p)=self.playlists.iter_mut().find(|p|p.id==pid){ p.normalize_entries(); if let Some(i)=p.track_ids.iter().position(|t|t==&m.track_id){p.track_ids.remove(i); if i<p.entry_ids.len(){p.entry_ids.remove(i);}} } self.now_ms=now_ms(); return self.spawn_library_save(); } } Task::none() }
             Message::ContextTrackDetails => { if let Some(m)=self.context_menu.take(){self.inspect_track_id=None; self.route=Route::Track(m.track_id);} Task::none() }
             Message::ContextOpenLocation => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id){ if let Some(dir)=t.file_path.as_ref().and_then(|p| PathBuf::from(p).parent().map(|p|p.to_path_buf())){ open_external_path(&dir.to_string_lossy(), false); } else { self.push_toast("No local file is available for this track.".to_string()); } } } Task::none() }
             Message::ContextCopyTitleArtist => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id).cloned().or_else(|| self.current.clone().filter(|t|t.id==m.track_id)){ let text=format!("{} – {}",t.title,t.author); self.push_toast("Copied title and artist.".to_string()); return iced::clipboard::write::<Message>(text); } } Task::none() }
-            Message::ToggleQueueDrawer => { self.queue_drawer_open=!self.queue_drawer_open; if self.queue_drawer_open { self.refresh_glass_snapshot(); self.last_anim_at = None; } self.anim_targets.insert("drawer".to_string(), if self.queue_drawer_open {1.0} else {0.0}); Task::none() }
+            Message::ToggleQueueDrawer => { self.clear_hover_targets(); self.queue_drawer_open=!self.queue_drawer_open; if self.queue_drawer_open { self.refresh_glass_snapshot(); self.last_anim_at = None; } self.anim_targets.insert("drawer".to_string(), if self.queue_drawer_open {1.0} else {0.0}); Task::none() }
             Message::AnimHover { id, on } => {
-                let value = if on { 1.0 } else { 0.0 };
-                self.anim_targets.insert(id.clone(), value);
-                if !self.settings.animations_enabled {
-                    self.anim_values.insert(id, value);
-                }
+                apply_hover_event(
+                    &mut self.anim_targets,
+                    &mut self.anim_values,
+                    &mut self.hover_active,
+                    &mut self.hover_keys,
+                    id,
+                    on,
+                    self.settings.animations_enabled,
+                );
                 Task::none()
             }
-            Message::CloseQueueDrawer => { self.queue_drawer_open=false; self.anim_targets.insert("drawer".to_string(), 0.0); Task::none() }
-            Message::QueueMove { entry_id, direction } => { if let Some(i)=self.queue.iter().position(|e|e.entry_id==entry_id){ let target=if direction<0 {i.saturating_sub(1)} else {(i+1).min(self.queue.len().saturating_sub(1))}; if target!=i { let e=self.queue.remove(i); self.queue.insert(target,e); self.rebuild_play_order(); } } Task::none() }
-            Message::QueueRemove(id) => { self.queue.retain(|e|e.entry_id!=id); self.rebuild_play_order(); Task::none() }
-            Message::QueueClear => { self.queue.clear(); self.play_order.clear(); self.queue_playlist_id=None; self.current_entry_id=None; self.push_toast("Queue cleared.".to_string()); Task::none() }
+            Message::CloseQueueDrawer => { self.clear_hover_targets(); self.queue_drawer_open=false; self.anim_targets.insert("drawer".to_string(), 0.0); Task::none() }
+            Message::QueueMove { entry_id, direction } => { self.clear_hover_targets(); if let Some(i)=self.queue.iter().position(|e|e.entry_id==entry_id){ let target=if direction<0 {i.saturating_sub(1)} else {(i+1).min(self.queue.len().saturating_sub(1))}; if target!=i { let e=self.queue.remove(i); self.queue.insert(target,e); self.rebuild_play_order(); } } Task::none() }
+            Message::QueueRemove(id) => { self.clear_hover_targets(); self.queue.retain(|e|e.entry_id!=id); self.rebuild_play_order(); Task::none() }
+            Message::QueueClear => { self.clear_hover_targets(); self.queue.clear(); self.play_order.clear(); self.queue_playlist_id=None; self.current_entry_id=None; self.push_toast("Queue cleared.".to_string()); Task::none() }
             Message::PlayQueueEntry(id) => { if let Some(e)=self.queue.iter().find(|e|e.entry_id==id).cloned(){ self.start_queue_entry(e) } else { Task::none() } }
             Message::PlayNextTrack(id) => self.push_queue_entry(&id,true),
             Message::AddTrackToQueue(id) => self.push_queue_entry(&id,false),
             Message::CycleLibrarySort => { self.library_sort=self.library_sort.next(); self.library_visible_count=100; self.push_toast(format!("Sorted by {}",self.library_sort.label())); Task::none() }
             Message::ToggleLikedFilter => { self.liked_only=!self.liked_only; self.library_visible_count=100; Task::none() }
             Message::CycleSleepTimer => { self.sleep_timer=match self.sleep_timer { SleepTimer::Off=>SleepTimer::Minutes{minutes:15,ends_at:Instant::now()+Duration::from_secs(900)}, SleepTimer::Minutes{minutes:15,..}=>SleepTimer::Minutes{minutes:30,ends_at:Instant::now()+Duration::from_secs(1800)}, SleepTimer::Minutes{minutes:30,..}=>SleepTimer::Minutes{minutes:45,ends_at:Instant::now()+Duration::from_secs(2700)}, SleepTimer::Minutes{minutes:45,..}=>SleepTimer::Minutes{minutes:60,ends_at:Instant::now()+Duration::from_secs(3600)}, SleepTimer::Minutes{..}=>SleepTimer::EndOfTrack, SleepTimer::EndOfTrack=>SleepTimer::Off }; self.push_toast(format!("Sleep timer: {}",self.sleep_timer_label())); Task::none() }
-            Message::ToggleShortcuts => { self.shortcuts_open=!self.shortcuts_open; if self.shortcuts_open { self.refresh_glass_snapshot(); } Task::none() }
-            Message::CloseShortcuts => { self.shortcuts_open=false; Task::none() }
+            Message::ToggleShortcuts => { self.clear_hover_targets(); self.shortcuts_open=!self.shortcuts_open; if self.shortcuts_open { self.refresh_glass_snapshot(); } Task::none() }
+            Message::CloseShortcuts => { self.clear_hover_targets(); self.shortcuts_open=false; Task::none() }
             Message::RefreshDesktopStatus => { self.desktop_status=Some(crate::backend::desktop::status()); Task::none() }
             Message::DesktopStatusLoaded(st) => { self.desktop_status=Some(st); Task::none() }
             Message::SetDefaultPlayer => { let dir=self.paths.data_dir.clone(); match crate::backend::desktop::set_default_player(&dir){ Ok(st)=>{self.desktop_status=Some(st); self.push_toast("AuroraMP registered as default audio player.".to_string());}, Err(e)=>self.push_toast(format!("Desktop integration failed: {e}")) } Task::none() }
@@ -3729,6 +3768,7 @@ impl App {
     }
 
     fn open_installer_internal(&mut self) -> Task<Message> {
+        self.clear_hover_targets();
         self.installer.open = true;
         self.refresh_glass_snapshot();
         self.installer.loading = true;
@@ -3744,6 +3784,7 @@ impl App {
         if self.installer.busy {
             return Task::none();
         }
+        self.clear_hover_targets();
         self.installer.open = false;
         self.refresh_ytdlp_status_internal()
     }
@@ -3860,6 +3901,7 @@ impl App {
         self.now_ms = now_ms(); self.spawn_library_save()
     }
     fn push_queue_entry(&mut self, id: &str, front: bool) -> Task<Message> {
+        self.clear_hover_targets();
         let Some(track)=self.tracks.iter().find(|t| t.id==id).cloned() else { return Task::none(); };
         let mut eid=format!("manual:{}",track.id); let mut n=1; while self.queue.iter().any(|e| e.entry_id==eid){eid=format!("manual:{}:{n}",track.id);n+=1;}
         let entry=QueueEntry{entry_id:eid,track_id:track.id.clone(),playlist_id:None};
@@ -3991,6 +4033,27 @@ impl App {
 
     pub fn anim_value(&self, id: &str) -> f32 {
         self.anim_values.get(id).copied().unwrap_or(0.0)
+    }
+
+    pub fn set_anim_target(&mut self, id: impl Into<String>, value: f32) {
+        let id = id.into();
+        set_anim_target_value(
+            &mut self.anim_targets,
+            &mut self.anim_values,
+            id,
+            value,
+            self.settings.animations_enabled,
+        );
+    }
+
+    pub fn clear_hover_targets(&mut self) {
+        clear_hover_state(
+            &mut self.anim_targets,
+            &mut self.anim_values,
+            &mut self.hover_active,
+            &mut self.hover_keys,
+            self.settings.animations_enabled,
+        );
     }
 
     pub fn anim_active(&self) -> bool {
@@ -4891,9 +4954,112 @@ pub fn smooth_dt(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
 }
 
 
+pub fn set_anim_target_value(
+    targets: &mut HashMap<String, f32>,
+    values: &mut HashMap<String, f32>,
+    id: String,
+    value: f32,
+    animations_enabled: bool,
+) {
+    targets.insert(id.clone(), value);
+    if !animations_enabled {
+        values.insert(id, value);
+    }
+}
+
+pub fn apply_hover_event(
+    targets: &mut HashMap<String, f32>,
+    values: &mut HashMap<String, f32>,
+    active: &mut Option<String>,
+    keys: &mut HashSet<String>,
+    id: String,
+    on: bool,
+    animations_enabled: bool,
+) {
+    if on {
+        keys.insert(id.clone());
+        if let Some(prev) = active.take() {
+            if prev != id {
+                set_anim_target_value(targets, values, prev, 0.0, animations_enabled);
+            }
+        }
+        *active = Some(id.clone());
+        set_anim_target_value(targets, values, id, 1.0, animations_enabled);
+    } else {
+        if active.as_deref() == Some(id.as_str()) {
+            *active = None;
+        }
+        if active.as_deref() != Some(id.as_str()) {
+            set_anim_target_value(targets, values, id, 0.0, animations_enabled);
+        }
+    }
+}
+
+pub fn clear_hover_state(
+    targets: &mut HashMap<String, f32>,
+    values: &mut HashMap<String, f32>,
+    active: &mut Option<String>,
+    keys: &mut HashSet<String>,
+    animations_enabled: bool,
+) {
+    if let Some(prev) = active.take() {
+        set_anim_target_value(targets, values, prev, 0.0, animations_enabled);
+    }
+    for key in keys.iter() {
+        set_anim_target_value(targets, values, key.clone(), 0.0, animations_enabled);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reorder_hover_clear_prevents_stuck_glow_targets() {
+        let mut targets = HashMap::new();
+        let mut values = HashMap::new();
+        let mut active = None;
+        let mut keys = HashSet::new();
+        let up = "playlist-up-p-e1".to_string();
+        let down = "playlist-down-p-e1".to_string();
+        let row = "playlist-row-p-e1".to_string();
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, up.clone(), true, true);
+        assert_eq!(targets.get(&up), Some(&1.0));
+        assert_eq!(active.as_deref(), Some(up.as_str()));
+        // Entering another control logically releases the previous one while its value fades.
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, row.clone(), true, true);
+        assert_eq!(targets.get(&up), Some(&0.0));
+        assert_eq!(targets.get(&row), Some(&1.0));
+        assert_eq!(active.as_deref(), Some(row.as_str()));
+        values.insert(up.clone(), 0.8);
+        clear_hover_state(&mut targets, &mut values, &mut active, &mut keys, true);
+        assert!(active.is_none());
+        assert!(targets.values().all(|v| *v == 0.0));
+        assert!(values.get(&up).copied().unwrap_or(0.0) > 0.0, "fade-out value is retained for dt interpolation");
+        // Moving up then back down / deleting / changing route / unfocusing all clear every hover key.
+        for _ in 0..2 {
+            apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, down.clone(), true, true);
+            apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, row.clone(), true, true);
+            assert_eq!(targets.get(&row), Some(&1.0));
+            assert_eq!(targets.get(&down), Some(&0.0));
+            clear_hover_state(&mut targets, &mut values, &mut active, &mut keys, true);
+            assert!(active.is_none());
+            assert!(targets.values().all(|v| *v == 0.0));
+        }
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, up.clone(), true, false);
+        assert_eq!(targets.get(&up), Some(&1.0));
+        assert_eq!(values.get(&up), Some(&1.0));
+        clear_hover_state(&mut targets, &mut values, &mut active, &mut keys, false);
+        assert!(active.is_none());
+        assert!(targets.values().all(|v| *v == 0.0));
+        assert!(values.values().all(|v| *v == 0.0));
+        // Stale exits cannot clear a newly active hover key.
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, up.clone(), true, true);
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, down.clone(), true, true);
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, up.clone(), false, true);
+        assert_eq!(active.as_deref(), Some(down.as_str()));
+        assert_eq!(targets.get(&down), Some(&1.0));
+    }
 
     #[test]
     fn dt_smoothing_is_frame_rate_independent_and_instant_when_disabled() {
