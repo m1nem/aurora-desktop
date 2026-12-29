@@ -29,6 +29,8 @@ QA_*.png
 !src/assets/**
 !assets/**
 !icons/**
+!docs/screenshots/
+!docs/screenshots/*.png
 
 # Local databases, secrets, and environment files
 .env
