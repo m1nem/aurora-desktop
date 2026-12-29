@@ -29,28 +29,37 @@
 
 ## Screenshots
 
+<p align="center">
+  <img src="docs/screenshots/theme-ultraviolet-glass.png" alt="AuroraMP Home in Liquid Glass mode with the Ultraviolet theme" width="100%" />
+  <br />
+  <sub><strong>Home — Liquid Glass (Ultraviolet)</strong> · real library, full-color artwork</sub>
+</p>
+
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/home-glass.png" alt="AuroraMP Home in Liquid Glass mode" /><br />
-      <sub><strong>Home</strong> — Liquid Glass</sub>
+      <img src="docs/screenshots/full-mode-lyrics-original.png" alt="AuroraMP Full Mode with original Japanese synced lyrics" /><br />
+      <sub><strong>Full Mode</strong> — synced lyrics, original Japanese</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/full-mode-lyrics.png" alt="AuroraMP Full Mode with synced lyrics" /><br />
-      <sub><strong>Full Mode</strong> — synced lyrics &amp; reactive visuals</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/themes.png" alt="AuroraMP Theme Gallery with six themes" /><br />
-      <sub><strong>Theme Gallery</strong> — six presets incl. light Paper Mono</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/terminal-mode.png" alt="AuroraMP Audio Terminal mode" /><br />
-      <sub><strong>Audio Terminal</strong> — high-contrast classic mode</sub>
+      <img src="docs/screenshots/full-mode-lyrics-romanized.png" alt="AuroraMP Full Mode with romanized synced lyrics" /><br />
+      <sub><strong>Full Mode</strong> — synced lyrics, romanized</sub>
     </td>
   </tr>
 </table>
+
+### Six themes, two interfaces
+
+Every theme is available in both **Liquid Glass** and **Audio Terminal**:
+
+| Liquid Glass | Audio Terminal |
+| :---: | :---: |
+| <img src="docs/screenshots/theme-green-phosphor-glass.png" alt="Green Phosphor theme in Liquid Glass mode" /><br /><sub><strong>Green Phosphor</strong> — Liquid Glass</sub> | <img src="docs/screenshots/theme-green-phosphor-terminal.png" alt="Green Phosphor theme in Audio Terminal mode" /><br /><sub><strong>Green Phosphor</strong> — Audio Terminal</sub> |
+| <img src="docs/screenshots/theme-cool-monospace-glass.png" alt="Cool Monospace theme in Liquid Glass mode" /><br /><sub><strong>Cool Monospace</strong> — Liquid Glass</sub> | <img src="docs/screenshots/theme-cool-monospace-terminal.png" alt="Cool Monospace theme in Audio Terminal mode" /><br /><sub><strong>Cool Monospace</strong> — Audio Terminal</sub> |
+| <img src="docs/screenshots/theme-amber-crt-glass.png" alt="Amber CRT theme in Liquid Glass mode" /><br /><sub><strong>Amber CRT</strong> — Liquid Glass</sub> | <img src="docs/screenshots/theme-amber-crt-terminal.png" alt="Amber CRT theme in Audio Terminal mode" /><br /><sub><strong>Amber CRT</strong> — Audio Terminal</sub> |
+| <img src="docs/screenshots/theme-crimson-night-glass.png" alt="Crimson Night theme in Liquid Glass mode" /><br /><sub><strong>Crimson Night</strong> — Liquid Glass</sub> | <img src="docs/screenshots/theme-crimson-night-terminal.png" alt="Crimson Night theme in Audio Terminal mode" /><br /><sub><strong>Crimson Night</strong> — Audio Terminal</sub> |
+| <img src="docs/screenshots/theme-ultraviolet-glass.png" alt="Ultraviolet theme in Liquid Glass mode" /><br /><sub><strong>Ultraviolet</strong> — Liquid Glass</sub> | <img src="docs/screenshots/theme-ultraviolet-terminal.png" alt="Ultraviolet theme in Audio Terminal mode" /><br /><sub><strong>Ultraviolet</strong> — Audio Terminal</sub> |
+| <img src="docs/screenshots/theme-paper-mono-glass.png" alt="Paper Mono theme in Liquid Glass mode" /><br /><sub><strong>Paper Mono</strong> — Liquid Glass</sub> | <img src="docs/screenshots/theme-paper-mono-terminal.png" alt="Paper Mono theme in Audio Terminal mode" /><br /><sub><strong>Paper Mono</strong> — Audio Terminal</sub> |
 
 ## Features
 
