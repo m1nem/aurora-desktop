@@ -181,7 +181,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fixed(1.0))
             .style(move |_| container::Style {
                 background: Some(Background::Color(c(if glass_effects {
-                    Rgba::rgba(255, 255, 255, 0.30)
+                    t.overlay_rim()
                 } else {
                     g.highlight
                 }))),
@@ -192,7 +192,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fixed(1.0))
             .style(move |_| container::Style {
                 background: Some(Background::Color(c(if glass_effects {
-                    Rgba::rgba(255, 255, 255, 0.10)
+                    if t.dark { t.glass.border } else { t.glass.border_strong }
                 } else {
                     g.border
                 }))),
@@ -220,13 +220,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .width(Fill)
                     .height(Fill)
                     .content_fit(ContentFit::Cover)
-                    .opacity(0.78)
+                    .opacity(if t.dark { 0.78 } else { 0.50 })
                     .into(),
                 None => image(app.aurora_backdrop.clone())
                     .width(Fill)
                     .height(Fill)
                     .content_fit(ContentFit::Cover)
-                    .opacity(0.88)
+                    .opacity(if t.dark { 0.88 } else { 0.72 })
                     .into(),
             };
             let tint: Element<'_, Message> = container(space())
@@ -237,15 +237,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
                             iced::gradient::ColorStop {
                                 offset: 0.0,
-                                color: c(Rgba::rgba(10, 30, 35, 0.62)),
+                                color: c(t.overlay_tint_top().with_alpha(if t.dark { 0.62 } else { 0.78 })),
                             },
                             iced::gradient::ColorStop {
                                 offset: 0.55,
-                                color: c(Rgba::rgba(7, 21, 25, 0.48)),
+                                color: c(t.overlay_tint_mid().with_alpha(if t.dark { 0.48 } else { 0.68 })),
                             },
                             iced::gradient::ColorStop {
                                 offset: 1.0,
-                                color: c(Rgba::rgba(4, 14, 17, 0.36)),
+                                color: c(t.overlay_tint_bottom().with_alpha(if t.dark { 0.36 } else { 0.60 })),
                             },
                         ]),
                     ))),
@@ -747,8 +747,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             background: if glass {
                 Some(Background::Gradient(iced::Gradient::Linear(
                     iced::gradient::Linear::new(0.0).add_stops([
-                        iced::gradient::ColorStop { offset: 0.0, color: c(if glass_effects { t.bg.mix(g.accent, 0.24) } else { t.bg }) },
-                        iced::gradient::ColorStop { offset: 0.46, color: c(if glass_effects { t.bg.mix(g.accent, 0.12) } else { t.bg }) },
+                        iced::gradient::ColorStop { offset: 0.0, color: c(if glass_effects { t.bg.mix(g.accent, if t.dark { 0.24 } else { 0.07 }) } else { t.bg }) },
+                        iced::gradient::ColorStop { offset: 0.46, color: c(if glass_effects { t.bg.mix(g.accent, if t.dark { 0.12 } else { 0.04 }) } else { t.bg }) },
                         iced::gradient::ColorStop { offset: 0.62, color: c(t.bg) },
                         iced::gradient::ColorStop { offset: 1.0, color: c(t.bg) },
                     ]),

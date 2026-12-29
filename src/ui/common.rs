@@ -183,13 +183,8 @@ pub fn frosted_panel_style(
 ) -> container::Style {
     match mode {
         UiMode::Glass if glass_effects => {
-            let tint = if t.dark {
-                Rgba::rgba(11, 30, 34, 1.0)
-            } else {
-                t.bg.mix(t.glass.accent, 0.05)
-            };
-            let top = tint.mix(t.glass.text, 0.06).with_alpha(if t.dark { 0.52 } else { 0.66 });
-            let bottom = t.bg.mix(Rgba::rgba(5, 16, 19, 1.0), 0.45).with_alpha(if t.dark { 0.38 } else { 0.52 });
+            let top = t.overlay_tint_top();
+            let bottom = t.overlay_tint_bottom();
             container::Style {
                 text_color: Some(c(t.glass.text)),
                 background: Some(Background::Gradient(iced::Gradient::Linear(
@@ -199,12 +194,12 @@ pub fn frosted_panel_style(
                     ]),
                 ))),
                 border: Border {
-                    color: c(Rgba::rgba(255, 255, 255, if t.dark { 0.24 } else { 0.58 })),
+                    color: c(t.overlay_rim()),
                     width: 1.0,
                     radius: radius.into(),
                 },
                 shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.52 } else { 0.22 }),
+                    color: c(t.overlay_shadow()),
                     offset: Vector::new(0.0, 18.0),
                     blur_radius: 46.0,
                 },
@@ -276,16 +271,8 @@ pub fn frosted_surface<'a>(
         .width(Fill)
         .height(Fill)
         .style(move |_| {
-            let tint = if t.dark {
-                Rgba::rgba(11, 30, 34, 1.0)
-            } else {
-                t.bg.mix(t.glass.accent, 0.05)
-            };
-            let top = tint.mix(t.glass.text, 0.06).with_alpha(if t.dark { 0.50 } else { 0.62 });
-            let bottom = t
-                .bg
-                .mix(Rgba::rgba(5, 16, 19, 1.0), 0.45)
-                .with_alpha(if t.dark { 0.36 } else { 0.50 });
+            let top = t.overlay_tint_top();
+            let bottom = t.overlay_tint_bottom();
             container::Style {
                 background: Some(Background::Gradient(iced::Gradient::Linear(
                     iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
@@ -311,12 +298,12 @@ pub fn frosted_surface<'a>(
             text_color: Some(c(t.glass.text)),
             background: Some(Background::Color(Color::TRANSPARENT)),
             border: Border {
-                color: c(Rgba::rgba(255, 255, 255, if t.dark { 0.24 } else { 0.58 })),
+                color: c(t.overlay_rim()),
                 width: 1.0,
                 radius: radius.into(),
             },
             shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.52 } else { 0.22 }),
+                color: c(t.overlay_shadow()),
                 offset: Vector::new(0.0, 18.0),
                 blur_radius: 46.0,
             },

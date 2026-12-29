@@ -11,12 +11,17 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     let liked = app.is_track_liked(&track_id);
     let in_playlist = menu.source == ContextSource::Playlist && menu.playlist_id.is_some();
     let has_file = app.tracks.iter().find(|x| x.id == track_id).and_then(|x| x.file_path.as_ref()).is_some();
+    let danger_color = if glass {
+        t.danger.mix(g.text, 0.30)
+    } else {
+        t.danger.mix(t.text_bright, 0.25)
+    };
     let item = |label: String, msg: Message, danger: bool| -> Element<'_, Message> {
-        button(txt(label, 12.0, if danger { crate::theme::hex("#fca5a5") } else if glass { g.text } else { t.text }, ui_regular(mode)))
+        button(txt(label, 12.0, if danger { danger_color } else if glass { g.text } else { t.text }, ui_regular(mode)))
             .width(Fill).padding(if glass { [7, 10] } else { [5, 9] }).on_press(msg)
             .style(move |_, status| { let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                if glass { button::Style { background: Some(Background::Color(c(if hovered { g.row_hover } else { Rgba::rgba(0,0,0,0.0) }))), text_color: c(if danger { crate::theme::hex("#fca5a5") } else { g.text }), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 8.0.into() }, shadow: Shadow::default(), snap: true } }
-                else { let mut s = btn_style(t, mode, ButtonKind::Ghost, status); s.background = if hovered { Some(Background::Color(c(t.hover))) } else { None }; if danger { s.text_color = c(crate::theme::hex("#fca5a5")); } s } })
+                if glass { button::Style { background: Some(Background::Color(c(if hovered { g.row_hover } else { Rgba::rgba(0,0,0,0.0) }))), text_color: c(if danger { danger_color } else { g.text }), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 8.0.into() }, shadow: Shadow::default(), snap: true } }
+                else { let mut s = btn_style(t, mode, ButtonKind::Ghost, status); s.background = if hovered { Some(Background::Color(c(t.hover))) } else { None }; if danger { s.text_color = c(danger_color); } s } })
             .into()
     };
     let mut rows: Vec<Element<'_, Message>> = vec![

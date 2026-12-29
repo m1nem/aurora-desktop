@@ -74,8 +74,16 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
         .width(Length::Fixed(430.0))
         .height(Fill);
     let open_t = crate::state::ease_out_cubic(open_value.clamp(0.0, 1.0));
-    let backdrop_alpha = (if glass { if app.settings.glass_effects { 0.28 } else { 0.38 } } else { 0.46 }) * open_t;
-    let backdrop = button(space()).width(Fill).height(Fill).on_press(Message::CloseQueueDrawer).style(move |_,_| button::Style{background:Some(Background::Color(Color::from_rgba(0.0,0.0,0.0,backdrop_alpha))),text_color:Color::TRANSPARENT,border:Border::default(),shadow:Shadow::default(),snap:true});
+    let scrim_base = if glass {
+        g.scrim
+    } else {
+        t.bg.mix(crate::theme::Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.52)
+    };
+    let backdrop_color = Color {
+        a: (scrim_base.a * open_t).clamp(0.0, 1.0),
+        ..c(scrim_base)
+    };
+    let backdrop = button(space()).width(Fill).height(Fill).on_press(Message::CloseQueueDrawer).style(move |_,_| button::Style{background:Some(Background::Color(backdrop_color)),text_color:Color::TRANSPARENT,border:Border::default(),shadow:Shadow::default(),snap:true});
     let layer = container(row![space().width(Fill),panel].width(Fill).height(Fill).padding(iced::Padding{top:12.0 + (1.0 - open_t) * 8.0, right:12.0 + (1.0 - open_t) * 28.0, bottom:100.0, left:0.0})).width(Fill).height(Fill);
     Some(stack(vec![backdrop.into(), layer.into()]).into())
 }

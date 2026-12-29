@@ -286,6 +286,7 @@ pub struct Tokens {
     pub invert_bg: Rgba,
     pub invert_text: Rgba,
     pub accent: Rgba,
+    pub accent_secondary: Rgba,
     pub tag_bg: Rgba,
     pub danger: Rgba,
     pub selection_bg: Rgba,
@@ -318,8 +319,6 @@ impl Tokens {
         };
         let hover_hex = mix_hex(background, accent, 0.13);
         let border_hex = mix_hex(background, accent, 0.24);
-        let aurora_a_hex = mix_hex(accent, if dark { "#7c3aed" } else { "#0ea5e9" }, 0.55);
-        let aurora_b_hex = mix_hex(accent, if dark { "#22d3ee" } else { "#f59e0b" }, 0.4);
         let text_bright_hex = if dark { "#ffffff" } else { "#000000" };
         let glass_base_hex = if dark {
             mix_hex(background, "#ffffff", 0.08)
@@ -358,14 +357,31 @@ impl Tokens {
             mix_hex(glass_text_hex, &glass_base_hex, 0.38)
         };
         let accent_rgba = hex(accent);
+        let accent_secondary = accent_rgba.mix(
+            Rgba::rgb(255, 255, 255),
+            if dark { 0.20 } else { 0.28 },
+        );
+        let bg = hex(background);
+        let aurora_1 = accent_rgba.with_alpha(if dark { 0.30 } else { 0.22 });
+        let aurora_2 = accent_secondary.with_alpha(if dark { 0.22 } else { 0.18 });
+        let aurora_3 = accent_secondary
+            .mix(bg, if dark { 0.20 } else { 0.35 })
+            .with_alpha(if dark { 0.16 } else { 0.12 });
         let glass_base = hex(&glass_base_hex);
         let glass_elevated = hex(&glass_elevated_hex);
         let glass_input = hex(&glass_input_hex);
         let muted_hex = mix_hex(text_hex, background, 0.34);
         let dim_hex = mix_hex(text_hex, background, 0.52);
         let text = hex(text_hex);
-        let bg = hex(background);
         let invert_text = hex(accent_text_hex);
+        let scrim = if dark {
+            bg.mix(Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.40)
+        } else {
+            bg.mix(Rgba::rgb(0, 0, 0), 0.35).with_alpha(0.24)
+        };
+        let shadow_rgba = bg
+            .mix(Rgba::rgb(0, 0, 0), 0.65)
+            .with_alpha(if dark { 0.45 } else { 0.16 });
 
         Self {
             bg,
@@ -381,6 +397,7 @@ impl Tokens {
             invert_bg: accent_rgba,
             invert_text,
             accent: accent_rgba,
+            accent_secondary,
             tag_bg: hex(&mix_hex(background, accent, 0.14)),
             danger: hex("#ef4444"),
             selection_bg: accent_rgba,
@@ -397,11 +414,7 @@ impl Tokens {
                 border: glass_border,
                 border_strong: glass_border_strong,
                 highlight: glass_highlight,
-                shadow: if dark {
-                    Rgba::rgba(0, 0, 0, 0.45)
-                } else {
-                    Rgba::rgba(15, 23, 42, 0.14)
-                },
+                shadow: shadow_rgba,
                 text: hex(glass_text_hex),
                 text_bright: hex(text_bright_hex),
                 text_muted: hex(&glass_muted_hex),
@@ -410,20 +423,12 @@ impl Tokens {
                 accent_soft: accent_rgba.with_alpha(if dark { 0.20 } else { 0.16 }),
                 accent_glow: accent_rgba.with_alpha(if dark { 0.38 } else { 0.28 }),
                 accent_contrast: invert_text,
-                aurora_1: accent_rgba.with_alpha(if dark { 0.28 } else { 0.22 }),
-                aurora_2: hex(&aurora_a_hex).with_alpha(if dark { 0.22 } else { 0.16 }),
-                aurora_3: hex(&aurora_b_hex).with_alpha(if dark { 0.14 } else { 0.10 }),
-                scrim: if dark {
-                    Rgba::rgba(3, 7, 18, 0.40)
-                } else {
-                    Rgba::rgba(15, 23, 42, 0.24)
-                },
+                aurora_1,
+                aurora_2,
+                aurora_3,
+                scrim,
                 modal: glass_elevated.with_alpha(if dark { 0.94 } else { 0.96 }),
-                modal_border: if dark {
-                    Rgba::rgba(255, 255, 255, 0.18)
-                } else {
-                    Rgba::rgba(15, 23, 42, 0.14)
-                },
+                modal_border: glass_border_strong,
             },
         }
     }
@@ -454,9 +459,76 @@ impl Tokens {
         self.glass.aurora_2 = self.bg.with_alpha(0.0);
         self.glass.aurora_3 = self.bg.with_alpha(0.0);
         self.glass.modal = self.glass.surface_solid;
-        self.glass.scrim = Rgba::rgba(0, 0, 0, 0.50);
+        self.glass.scrim = if self.dark {
+            self.bg.mix(Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.48)
+        } else {
+            self.bg.mix(Rgba::rgb(0, 0, 0), 0.35).with_alpha(0.34)
+        };
         self.glass.modal_border = self.glass.border_strong;
         self
+    }
+
+    pub fn overlay_tint_top(&self) -> Rgba {
+        if self.dark {
+            self.bg
+                .mix(self.accent, 0.10)
+                .mix(self.glass.text, 0.06)
+                .with_alpha(0.56)
+        } else {
+            self.bg
+                .mix(Rgba::rgb(255, 255, 255), 0.82)
+                .mix(self.accent, 0.035)
+                .with_alpha(0.76)
+        }
+    }
+
+    pub fn overlay_tint_mid(&self) -> Rgba {
+        if self.dark {
+            self.bg
+                .mix(self.accent, 0.07)
+                .mix(self.glass.text, 0.03)
+                .with_alpha(0.48)
+        } else {
+            self.bg
+                .mix(Rgba::rgb(255, 255, 255), 0.76)
+                .mix(self.accent, 0.03)
+                .with_alpha(0.68)
+        }
+    }
+
+    pub fn overlay_tint_bottom(&self) -> Rgba {
+        if self.dark {
+            self.bg.mix(self.accent, 0.045).with_alpha(0.40)
+        } else {
+            self.bg
+                .mix(Rgba::rgb(255, 255, 255), 0.68)
+                .mix(self.accent, 0.025)
+                .with_alpha(0.62)
+        }
+    }
+
+    pub fn overlay_rim(&self) -> Rgba {
+        if self.dark {
+            self.glass.text.with_alpha(0.24)
+        } else {
+            self.glass.border_strong.mix(self.glass.text, 0.18)
+        }
+    }
+
+    pub fn overlay_shadow(&self) -> Rgba {
+        if self.dark {
+            self.bg.mix(Rgba::rgb(0, 0, 0), 0.65).with_alpha(0.55)
+        } else {
+            self.bg.mix(Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.22)
+        }
+    }
+
+    pub fn overlay_fade(&self) -> Rgba {
+        if self.dark {
+            self.bg.mix(self.accent, 0.06)
+        } else {
+            self.bg.mix(Rgba::rgb(255, 255, 255), 0.78).mix(self.accent, 0.02)
+        }
     }
 
     pub fn from_theme(theme: ThemeId, background: Option<&str>, accent: Option<&str>, font_size: u32) -> Self {
@@ -574,11 +646,14 @@ pub fn modal_glass_backdrop(
     let h = 200u32;
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let bg = tokens.bg;
-    let cool_a = if tokens.dark { Rgba::rgba(20, 86, 96, 1.0) } else { tokens.glass.aurora_1 };
-    let cool_b = if tokens.dark { Rgba::rgba(28, 112, 124, 1.0) } else { tokens.glass.aurora_2 };
+    let base = if tokens.dark {
+        bg.mix(tokens.accent, 0.06)
+    } else {
+        bg.mix(Rgba::rgb(255, 255, 255), 0.58)
+    };
     let layers = [
-        (0.18f32, 0.12f32, 0.62f32, 0.58f32, cool_a, 0.72f32),
-        (0.84f32, 0.18f32, 0.58f32, 0.54f32, cool_b, 0.68f32),
+        (0.18f32, 0.12f32, 0.62f32, 0.58f32, tokens.glass.aurora_1, 0.72f32),
+        (0.84f32, 0.18f32, 0.58f32, 0.54f32, tokens.glass.aurora_2, 0.68f32),
         (0.52f32, 1.02f32, 0.74f32, 0.60f32, tokens.glass.aurora_3, 0.78f32),
     ];
     let cover_rgba: Option<(u32, u32, &[u8])> = match cover {
@@ -588,20 +663,16 @@ pub fn modal_glass_backdrop(
         }
         _ => None,
     };
-    let tint = if tokens.dark { [10.0f32, 31.0, 36.0] } else { [bg.r as f32, bg.g as f32, bg.b as f32] };
+    let theme_tint = if tokens.dark {
+        bg.mix(tokens.accent, 0.08)
+    } else {
+        bg.mix(Rgba::rgb(255, 255, 255), 0.70).mix(tokens.accent, 0.025)
+    };
     for y in 0..h {
         for x in 0..w {
             let fx = (x as f32 + 0.5) / w as f32;
             let fy = (y as f32 + 0.5) / h as f32;
-            let mut rgb = if tokens.dark {
-                [
-                    bg.r as f32 * 0.55 + tint[0] * 0.45,
-                    bg.g as f32 * 0.55 + tint[1] * 0.45,
-                    bg.b as f32 * 0.55 + tint[2] * 0.45,
-                ]
-            } else {
-                [bg.r as f32, bg.g as f32, bg.b as f32]
-            };
+            let mut rgb = [base.r as f32, base.g as f32, base.b as f32];
             for (cx, cy, rx, ry, color, stop) in layers {
                 let dx = (fx - cx) / rx;
                 let dy = (fy - cy) / ry;
@@ -626,18 +697,16 @@ pub fn modal_glass_backdrop(
                 let sy = (oy.floor() as i64).clamp(0, ch as i64 - 1) as usize;
                 let idx = (sy * cw as usize + sx) * 4;
                 if idx + 3 < data.len() {
-                    let blend = 0.58f32;
+                    let blend = if tokens.dark { 0.42f32 } else { 0.18f32 };
                     rgb[0] = rgb[0] * (1.0 - blend) + data[idx] as f32 * blend;
                     rgb[1] = rgb[1] * (1.0 - blend) + data[idx + 1] as f32 * blend;
                     rgb[2] = rgb[2] * (1.0 - blend) + data[idx + 2] as f32 * blend;
                 }
             }
-            // Liquid Glass cool tint overlay.
-            let cool_mix = if tokens.dark { 0.20f32 } else { 0.08f32 };
-            let cool = if tokens.dark { [12.0f32, 36.0, 42.0] } else { [bg.r as f32, bg.g as f32, bg.b as f32] };
-            rgb[0] = rgb[0] * (1.0 - cool_mix) + cool[0] * cool_mix;
-            rgb[1] = rgb[1] * (1.0 - cool_mix) + cool[1] * cool_mix;
-            rgb[2] = rgb[2] * (1.0 - cool_mix) + cool[2] * cool_mix;
+            let tint_mix = if tokens.dark { 0.20f32 } else { 0.32f32 };
+            rgb[0] = rgb[0] * (1.0 - tint_mix) + theme_tint.r as f32 * tint_mix;
+            rgb[1] = rgb[1] * (1.0 - tint_mix) + theme_tint.g as f32 * tint_mix;
+            rgb[2] = rgb[2] * (1.0 - tint_mix) + theme_tint.b as f32 * tint_mix;
             let idx = ((y * w + x) * 4) as usize;
             pixels[idx] = rgb[0].round().clamp(0.0, 255.0) as u8;
             pixels[idx + 1] = rgb[1].round().clamp(0.0, 255.0) as u8;
@@ -689,4 +758,49 @@ pub fn aurora_backdrop(tokens: &Tokens) -> iced::widget::image::Handle {
         }
     }
     iced::widget::image::Handle::from_rgba(w, h, pixels)
+}
+
+
+#[cfg(test)]
+mod overlay_theme_tests {
+    use super::*;
+
+    #[test]
+    fn overlay_glass_palette_adapts_to_all_six_themes() {
+        for id in ThemeId::ALL {
+            let preset = id.preset();
+            let t = Tokens::from_palette(preset.background, preset.accent, 16);
+            let top = t.overlay_tint_top();
+            let bottom = t.overlay_tint_bottom();
+            let rim = t.overlay_rim();
+            assert_eq!(t.dark, id != ThemeId::Paper, "{id:?} light/dark mismatch");
+            if t.dark {
+                assert!(top.a < 0.75 && top.a > 0.35, "{id:?} top tint alpha {}", top.a);
+                assert!(bottom.a < 0.60 && bottom.a > 0.20, "{id:?} bottom tint alpha {}", bottom.a);
+                assert!(rim.a > 0.15, "{id:?} rim alpha {}", rim.a);
+            } else {
+                assert!(top.r > 200 && top.g > 200 && top.b > 190, "Paper top must be light cream: {top:?}");
+                assert!(rim.r < 120 && rim.g < 120, "Paper rim must be dark hairline: {rim:?}");
+            }
+            match id {
+                ThemeId::Green => assert!(top.g > top.b, "green tint should stay green, got {top:?}"),
+                ThemeId::Cool => assert!(top.b > top.g, "cool tint should stay frost blue, got {top:?}"),
+                ThemeId::Amber => assert!(top.r > top.b, "amber tint should stay warm, got {top:?}"),
+                ThemeId::Crimson => assert!(top.r > top.g && top.r > top.b, "crimson tint should stay red, got {top:?}"),
+                ThemeId::Violet => assert!(top.b > top.g, "ultraviolet tint should stay violet, got {top:?}"),
+                ThemeId::Paper => assert!(top.r > 200 && top.g > 200 && top.b > 190),
+            }
+            let handle = modal_glass_backdrop(&t, None);
+            if let iced::widget::image::Handle::Rgba { width, height, pixels, .. } = handle {
+                let idx = (((height / 2) * width + width / 2) * 4) as usize;
+                let bytes = pixels.as_ref();
+                let luminance = (bytes[idx] as u16 + bytes[idx + 1] as u16 + bytes[idx + 2] as u16) / 3;
+                if t.dark {
+                    assert!(luminance < 150, "{id:?} blurred backdrop should stay dark, got {luminance}");
+                } else {
+                    assert!(luminance > 165, "Paper blurred backdrop should be light cream, got {luminance}");
+                }
+            }
+        }
+    }
 }

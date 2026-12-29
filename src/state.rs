@@ -915,9 +915,9 @@ impl App {
     pub fn recompute_tokens(&mut self) {
         self.tokens = tokens_for(&self.settings);
         self.aurora_backdrop = crate::theme::aurora_backdrop(&self.tokens);
-        if self.overlay_glass_active() {
-            self.refresh_glass_snapshot();
-        }
+        // Always invalidate/regenerate the cached frosted backdrop snapshot on
+        // theme, Glass/Terminal mode, and Glass Effects changes.
+        self.refresh_glass_snapshot();
     }
 
     fn overlay_glass_active(&self) -> bool {

@@ -110,9 +110,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding(24)
         .style(move |_| container::Style {
             background: Some(Background::Color(if glass {
-                if app.settings.glass_effects { c(g.scrim) } else { Color::from_rgba8(0, 0, 0, 0.46) }
+                c(g.scrim)
             } else {
-                Color::from_rgba8(0, 0, 0, 0.58)
+                c(t.bg.mix(crate::theme::Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.58))
             })),
             ..Default::default()
         })

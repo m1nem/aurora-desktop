@@ -228,7 +228,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .style(scroll_style(t, app.settings.ui_mode));
     let fade_color = if glass {
         if glass_effects {
-            Color::from_rgba8(7, 19, 23, 0.90)
+            c(t.overlay_fade().with_alpha(if t.dark { 0.94 } else { 0.92 }))
         } else {
             c(g.modal)
         }
@@ -369,16 +369,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
             left: 24.0,
         })
         .into();
-    let scrim_alpha = (if glass {
-        if glass_effects { 0.26 } else { 0.46 }
+    let scrim_base = if glass {
+        g.scrim
     } else {
-        0.58
-    }) * open_t;
+        t.bg.mix(crate::theme::Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.58)
+    };
+    let scrim_color = Color {
+        a: (scrim_base.a * open_t).clamp(0.0, 1.0),
+        ..c(scrim_base)
+    };
     let scrim: Element<'_, Message> = container(space())
         .width(Fill)
         .height(Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba8(2, 7, 10, scrim_alpha))),
+            background: Some(Background::Color(scrim_color)),
             ..Default::default()
         })
         .into();

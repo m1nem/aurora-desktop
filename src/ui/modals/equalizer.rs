@@ -320,7 +320,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let panel = container(frosted_surface(app, card.into(), 24.0, iced::Padding::ZERO))
         .width(Length::Fixed(760.0));
 
-    let scrim_alpha = if glass { if app.settings.glass_effects { 0.26 } else { 0.42 } } else { 0.56 };
+    let scrim_color = if glass {
+        c(g.scrim)
+    } else {
+        c(t.bg.mix(crate::theme::Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.56))
+    };
     let panel_layer: Element<'_, Message> = container(panel)
         .width(Fill)
         .height(Fill)
@@ -331,7 +335,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .height(Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, scrim_alpha))),
+            background: Some(Background::Color(scrim_color)),
             ..Default::default()
         })
         .into();
