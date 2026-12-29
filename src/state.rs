@@ -2632,9 +2632,11 @@ impl App {
             Message::Frame => {
                 self.advance_playback_clock();
                 self.advance_animations();
-                if self.lyrics.open || self.full_mode_open {
-                    let _ = self.update_lyrics_scroll();
-                }
+                let scroll_task = if self.lyrics.open || self.full_mode_open {
+                    self.update_lyrics_scroll()
+                } else {
+                    Task::none()
+                };
                 if let Some(start) = self.route_anim_started {
                     if start.elapsed() >= Duration::from_millis(160) { self.route_anim_started = None; }
                 }
@@ -2643,7 +2645,7 @@ impl App {
                     self.visualizer
                         .tick([levels.bass, levels.mid, levels.treble, levels.rms]);
                 }
-                Task::none()
+                scroll_task
             }
             Message::Key(key, modifiers) => {
                 let debug_keys = std::env::var_os("AURORA_DEBUG_KEYS").is_some();
