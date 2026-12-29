@@ -1,15 +1,48 @@
-# Build outputs
+# Build outputs and tooling
 /target/
-**/*.rs.bk
 dist/
 build/
+node_modules/
+**/*.rs.bk
 *.local
 *.log
-logs
-.DS_Store
-Thumbs.db
+logs/
+*.tmp
 *.swp
 *.swo
 *~
-.vscode/*
+.vscode/
 .idea/
+
+# Local reference/legacy folders (kept on disk, never tracked)
+/old-version/
+/old-project/
+
+# QA captures, recordings, and temporary local artifacts
+/tmp/
+aurora-qa*
+qa_*.png
+QA_*.png
+/qa/
+/captures/
+/screenshots/
+/recordings/
+*.mp4
+*.mkv
+*.webm
+!src/assets/**
+!assets/**
+!icons/**
+
+# Local databases, secrets, and environment files
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.sqlite3*
+
+# Editor and OS junk
+.DS_Store
+Thumbs.db
