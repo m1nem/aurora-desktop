@@ -9,9 +9,10 @@ use iced::widget::image::Handle as ImageHandle;
 
 use crate::backend::audio_engine::{
     AudioEngineState, AudioOutputState, AudioPlaybackState, audio_get_state,
-    audio_get_visualization, audio_list_output_devices, audio_pause, audio_play,
-    audio_resume, audio_seek, audio_set_equalizer, audio_set_normalization_enabled,
-    audio_set_output_device, audio_set_visualization_enabled, audio_set_volume, audio_stop,
+    audio_get_visualization, audio_list_output_devices, audio_pause_send,
+    audio_play_request, audio_restore_output_device, audio_resume_send, audio_seek,
+    audio_set_equalizer, audio_set_normalization_enabled, audio_set_output_device,
+    audio_set_visualization_enabled, audio_set_volume, audio_stop_send, wait_audio_play_reply,
 };
 use crate::backend::database::{Db, now_ms};
 use crate::backend::discord::{DiscordHandle, DiscordStatus};
@@ -375,6 +376,10 @@ pub struct App {
     pub current_entry_id: Option<String>,
     pub current: Option<Track>,
     pub engine_loaded_track_id: Option<String>,
+    pub play_dispatch_at: Option<Instant>,
+    pub play_in_flight: bool,
+    pub perf_auto_switched: bool,
+    pub perf_auto_resume_stage: u8,
     pub playback: PlaybackSnapshot,
     pub pending_seek: Option<f32>,
     pub seeking: bool,
@@ -475,6 +480,8 @@ pub enum Message {
     Tick,
     AudioStateLoaded(PlaybackSnapshot),
     PlayStarted(Result<f64, String>),
+    PerfSwitchTrack,
+    PerfResumeTest,
     Seeked(Result<f64, String>),
     Bootstrapped(Box<BootData>),
     ThumbnailsLoaded(Vec<(String, ImageHandle)>),
@@ -773,6 +780,10 @@ impl App {
             current_entry_id: None,
             current: None,
             engine_loaded_track_id: None,
+            play_dispatch_at: None,
+            play_in_flight: false,
+            perf_auto_switched: false,
+            perf_auto_resume_stage: 0,
             playback: PlaybackSnapshot::default(),
             pending_seek: None,
             seeking: false,
@@ -992,7 +1003,11 @@ impl App {
     }
 
     fn pause_playback(&mut self) -> Task<Message> {
-        let _ = audio_pause(&self.audio);
+        let pause_started = Instant::now();
+        let _ = audio_pause_send(&self.audio);
+        if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+            log::info!("perf pause_send {:.3}ms", pause_started.elapsed().as_secs_f64() * 1000.0);
+        }
         self.playback.is_playing = false;
         self.reset_playback_anchor(self.playback.position);
         self.media.set_playback("paused", self.playback.position);
@@ -1008,7 +1023,11 @@ impl App {
         if self.current.is_some() && self.playback.ended {
             return self.replay_current();
         }
-        let _ = audio_resume(&self.audio);
+        let resume_started = Instant::now();
+        let _ = audio_resume_send(&self.audio);
+        if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+            log::info!("perf resume_send {:.3}ms", resume_started.elapsed().as_secs_f64() * 1000.0);
+        }
         self.playback.is_playing = true;
         self.reset_playback_anchor(self.playback.position);
         self.media.set_playback("playing", self.playback.position);
@@ -1045,7 +1064,8 @@ impl App {
     }
 
     fn stop_playback(&mut self) -> Task<Message> {
-        let _ = audio_stop(&self.audio);
+        let _ = audio_stop_send(&self.audio);
+        self.play_in_flight = false;
         self.engine_loaded_track_id = None;
         self.playback.is_playing = false;
         self.playback.position = 0.0;
@@ -1204,6 +1224,12 @@ impl App {
             ));
             return Task::none();
         };
+        let dispatch_at = Instant::now();
+        if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+            log::info!("perf play_dispatch track={}", track.id);
+        }
+        self.play_dispatch_at = Some(dispatch_at);
+        self.play_in_flight = true;
         self.current = Some(track.clone());
         self.engine_loaded_track_id = Some(track.id.clone());
         self.playback.ended = false;
@@ -1211,8 +1237,36 @@ impl App {
         self.seeking = false;
         self.pending_seek = None;
         self.playback.position = 0.0;
+        self.playback.is_playing = true;
         self.reset_playback_anchor(0.0);
         self.playback.duration = track.duration as f64;
+
+        // Enqueue the audio engine command before any metadata, cover, lyrics,
+        // database, or UI bookkeeping work so playback starts as early as possible.
+        let path_string = path.to_string_lossy().to_string();
+        let duration_hint = if track.duration > 0 {
+            Some(track.duration as f64)
+        } else {
+            None
+        };
+        let play_task = match audio_play_request(
+            &self.audio,
+            path_string,
+            Some(self.volume),
+            duration_hint,
+            Some(dispatch_at),
+        ) {
+            Ok(reply_rx) => Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || wait_audio_play_reply(reply_rx))
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string()))
+                },
+                Message::PlayStarted,
+            ),
+            Err(error) => Task::done(Message::PlayStarted(Err(error))),
+        };
+
         self.media.set_metadata(
             &track.title,
             &track.author,
@@ -1242,29 +1296,6 @@ impl App {
         } else {
             Task::none()
         };
-
-        let audio = Arc::clone(&self.audio);
-        let volume = self.volume;
-        let path_string = path.to_string_lossy().to_string();
-        let duration_hint = if track.duration > 0 {
-            Some(track.duration as f64)
-        } else {
-            None
-        };
-        let preferred_device = self.settings.audio_output_device_id.clone();
-        let play_task = Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    if let Some(device_id) = preferred_device {
-                        let _ = audio_set_output_device(&audio, Some(device_id));
-                    }
-                    audio_play(&audio, path_string, Some(volume), duration_hint)
-                })
-                .await
-                .unwrap_or_else(|error| Err(error.to_string()))
-            },
-            Message::PlayStarted,
-        );
 
         let cover_task = if self.cover_track_id.as_deref() == Some(&track.id) {
             Task::none()
@@ -1509,7 +1540,7 @@ impl App {
             Message::Tick => {
                 self.advance_playback_clock();
                 self.advance_animations();
-                if let SleepTimer::Minutes { ends_at, .. } = self.sleep_timer { if Instant::now() >= ends_at { self.sleep_timer=SleepTimer::Off; self.push_toast("Sleep timer finished. Playback paused.".to_string()); let _=audio_pause(&self.audio); self.playback.is_playing=false; self.reset_playback_anchor(self.playback.position); self.media.set_playback("paused", self.playback.position); } }
+                if let SleepTimer::Minutes { ends_at, .. } = self.sleep_timer { if Instant::now() >= ends_at { self.sleep_timer=SleepTimer::Off; self.push_toast("Sleep timer finished. Playback paused.".to_string()); let _=audio_pause_send(&self.audio); self.playback.is_playing=false; self.reset_playback_anchor(self.playback.position); self.media.set_playback("paused", self.playback.position); } }
                 if self.jam_joined && self.jam_is_host {
                     if let Some(id) = self.jam_session_id.clone() {
                         if let Ok(count) = self.jam.publish(crate::backend::jam::PublishInput {
@@ -1566,7 +1597,9 @@ impl App {
                 if snapshot.duration > 0.0 {
                     self.playback.duration = snapshot.duration;
                 }
-                self.playback.is_playing = snapshot.is_playing;
+                if !self.play_in_flight || snapshot.is_playing {
+                    self.playback.is_playing = snapshot.is_playing;
+                }
                 if !self.seeking && snapshot.position >= 0.0 {
                     let predicted = self.playback_anchor_position + self.playback_anchor_at.elapsed().as_secs_f64();
                     let drift = snapshot.position - predicted;
@@ -1592,10 +1625,16 @@ impl App {
                 Task::none()
             }
             Message::PlayStarted(result) => {
+                if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+                    if let Some(dispatch) = self.play_dispatch_at {
+                        log::info!("perf play_started_callback {:.2}ms ok={}", dispatch.elapsed().as_secs_f64() * 1000.0, result.is_ok());
+                    }
+                }
+                let was_ok = result.is_ok();
+                self.play_in_flight = false;
                 match result {
                     Ok(duration) => {
                         self.playback.is_playing = true;
-                        self.reset_playback_anchor(self.playback.position);
                         self.playback.ended = false;
                         self.ended_handled = false;
                         if duration > 0.0 {
@@ -1604,8 +1643,45 @@ impl App {
                     }
                     Err(error) => {
                         self.playback.is_playing = false;
+                        self.engine_loaded_track_id = None;
                         self.toast = Some(format!("Playback error: {error}"));
                     }
+                }
+                if was_ok && std::env::var_os("AURORA_PERF_SWITCH_TEST").is_some() && !self.perf_auto_switched {
+                    self.perf_auto_switched = true;
+                    return Task::perform(
+                        async { tokio::time::sleep(Duration::from_millis(400)).await; },
+                        |_| Message::PerfSwitchTrack,
+                    );
+                }
+                if was_ok && std::env::var_os("AURORA_PERF_RESUME_TEST").is_some() && self.perf_auto_resume_stage == 0 {
+                    self.perf_auto_resume_stage = 1;
+                    return Task::perform(
+                        async { tokio::time::sleep(Duration::from_millis(500)).await; },
+                        |_| Message::PerfResumeTest,
+                    );
+                }
+                Task::none()
+            }
+            Message::PerfSwitchTrack => {
+                if std::env::var_os("AURORA_DEBUG_PERF").is_some() { log::info!("perf track_switch_triggered"); }
+                self.next_track()
+            }
+            Message::PerfResumeTest => {
+                match self.perf_auto_resume_stage {
+                    1 => {
+                        self.perf_auto_resume_stage = 2;
+                        log::info!("perf resume_test_pause_triggered");
+                        self.pause_playback();
+                        return Task::perform(async { tokio::time::sleep(Duration::from_millis(350)).await; }, |_| Message::PerfResumeTest);
+                    }
+                    2 => {
+                        self.perf_auto_resume_stage = 3;
+                        log::info!("perf resume_test_resume_triggered");
+                        let task = self.resume_playback();
+                        return task;
+                    }
+                    _ => {}
                 }
                 Task::none()
             }
@@ -1628,6 +1704,10 @@ impl App {
                 self.settings = data.settings;
                 self.last_seen_version = self.settings.last_seen_version.clone();
                 self.recompute_tokens();
+                let _ = audio_restore_output_device(
+                    &self.audio,
+                    self.settings.audio_output_device_id.clone(),
+                );
                 self.tracks = data.library.tracks;
                 self.playlists = data.library.playlists;
                 self.volume = data.library.volume;
@@ -1935,7 +2015,7 @@ impl App {
                     playlist.normalize_entries();
                 }
                 if self.current.as_ref().map(|t| t.id.as_str()) == Some(id.as_str()) {
-                    let _ = audio_stop(&self.audio);
+                    let _ = audio_stop_send(&self.audio);
                     self.current = None;
                     self.playback.is_playing = false;
                 }
@@ -2286,7 +2366,7 @@ impl App {
                 self.queue_playlist_id = None;
                 self.current_entry_id = None;
                 self.current = None;
-                let _ = audio_stop(&self.audio);
+                let _ = audio_stop_send(&self.audio);
                 self.playback = PlaybackSnapshot::default();
                 self.now_ms = now_ms();
                 self.spawn_library_save()

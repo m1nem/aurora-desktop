@@ -18,6 +18,27 @@ use souvlaki::{
 const DBUS_NAME: &str = "auroramp";
 const DISPLAY_NAME: &str = "AuroraMP";
 
+#[cfg(target_os = "linux")]
+fn mpris_name_owned(name: &str) -> bool {
+    use zbus::blocking::{fdo::DBusProxy, Connection};
+    use zbus::names::BusName;
+    let Ok(connection) = Connection::session() else {
+        return false;
+    };
+    let Ok(proxy) = DBusProxy::new(&connection) else {
+        return false;
+    };
+    let Ok(bus_name) = BusName::try_from(name) else {
+        return false;
+    };
+    proxy.name_has_owner(bus_name).unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mpris_name_owned(_name: &str) -> bool {
+    false
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MediaEvent {
     Play,
@@ -64,6 +85,17 @@ impl MediaControlsHandle {
         std::thread::Builder::new()
             .name("aurora-media-controls".to_string())
             .spawn(move || {
+                if mpris_name_owned(&format!("org.mpris.MediaPlayer2.{DBUS_NAME}")) {
+                    log::info!(
+                        "OS media controls skipped: org.mpris.MediaPlayer2.{DBUS_NAME} is already registered"
+                    );
+                    while let Ok(update) = receiver.recv_timeout(Duration::from_secs(2)) {
+                        if matches!(update, MediaUpdate::Shutdown) {
+                            break;
+                        }
+                    }
+                    return;
+                }
                 let mut controls = match MediaControls::new(PlatformConfig {
                     display_name: DISPLAY_NAME,
                     dbus_name: DBUS_NAME,

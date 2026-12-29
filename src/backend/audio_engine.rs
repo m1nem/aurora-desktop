@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::audio_analysis::{AudioAnalysisData, AudioAnalyzer, SharedAudioAnalysis};
 use crate::audio_dsp::{EqualizerProcessor, EqualizerSettings};
@@ -72,6 +72,7 @@ enum AudioCommand {
         path: String,
         volume: f32,
         duration_hint: Option<f64>,
+        origin: Option<Instant>,
         reply: SyncSender<Result<f64, String>>,
     },
     Pause(SyncSender<Result<(), String>>),
@@ -88,6 +89,7 @@ enum AudioCommand {
         device_id: Option<String>,
         reply: SyncSender<Result<AudioOutputState, String>>,
     },
+    SetSelectedDevice(Option<String>),
     GetPosition(SyncSender<f64>),
 }
 
@@ -1193,6 +1195,7 @@ impl EngineWorker {
             .unwrap_or(true);
 
         if needs_recreate {
+            let open_started = Instant::now();
             if let Some(dead) = self.output.take() {
                 if let Some(err) = dead.last_error() {
                     log::warn!("Recreating audio output after stream error: {err}");
@@ -1238,6 +1241,9 @@ impl EngineWorker {
             };
             self.output = Some(output);
             self.active_device_name = name;
+            if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+                log::info!("perf audio output_stream_opened {:.2}ms", open_started.elapsed().as_secs_f64() * 1000.0);
+            }
         }
 
         self.output
@@ -1304,6 +1310,18 @@ impl EngineWorker {
         device_id: Option<String>,
     ) -> Result<AudioOutputState, String> {
         let normalized = device_id.filter(|id| !id.trim().is_empty());
+        let set_started = Instant::now();
+
+        if normalized == self.selected_device_id
+            && (self.active_path.is_none()
+                || self.output.as_ref().is_some_and(|output| output.is_alive()))
+        {
+            let state = self.output_state();
+            if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+                log::info!("perf audio set_output_device noop in {:.2}ms", set_started.elapsed().as_secs_f64() * 1000.0);
+            }
+            return state;
+        }
 
         let previous_position = self
             .active_controls
@@ -1341,7 +1359,11 @@ impl EngineWorker {
             }
         }
 
-        self.output_state()
+        let resolved = self.output_state();
+        if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+            log::info!("perf audio set_output_device done in {:.2}ms", set_started.elapsed().as_secs_f64() * 1000.0);
+        }
+        resolved
     }
 
     fn open_and_attach(
@@ -1411,7 +1433,9 @@ impl EngineWorker {
         raw_path: String,
         volume: f32,
         duration_hint: Option<f64>,
+        origin: Option<Instant>,
     ) -> Result<f64, String> {
+        let cmd_received = Instant::now();
         self.stop_active();
         self.current_volume = volume.clamp(0.0, 1.5);
 
@@ -1420,7 +1444,19 @@ impl EngineWorker {
             return Err("No audio file path was provided".to_string());
         }
 
-        let (detected_dur, _) = self.open_and_attach(&clean_path, None, false, duration_hint)?;
+        let attach_started = Instant::now();
+        let attach_result = self.open_and_attach(&clean_path, None, false, duration_hint);
+        if let Some(origin) = origin {
+            if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+                log::info!(
+                    "perf audio sink_started open_attach={:.2}ms dispatch_to_sink={:.2}ms path={}",
+                    attach_started.elapsed().as_secs_f64() * 1000.0,
+                    origin.elapsed().as_secs_f64() * 1000.0,
+                    clean_path
+                );
+            }
+        }
+        let (detected_dur, _) = attach_result?;
 
         {
             let mut st = lock_unpoisoned(&self.shared);
@@ -1745,9 +1781,15 @@ fn run_worker(
                     path,
                     volume,
                     duration_hint,
+                    origin,
                     reply,
                 } => {
-                    let res = worker.handle_play(path, volume, duration_hint);
+                    if let Some(origin) = origin {
+                        if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+                            log::info!("perf audio cmd_received {:.2}ms", origin.elapsed().as_secs_f64() * 1000.0);
+                        }
+                    }
+                    let res = worker.handle_play(path, volume, duration_hint, origin);
                     let _ = reply.send(res);
                 }
                 AudioCommand::Pause(reply) => {
@@ -1776,6 +1818,9 @@ fn run_worker(
                 }
                 AudioCommand::SetOutputDevice { device_id, reply } => {
                     let _ = reply.send(worker.handle_set_output_device(device_id));
+                }
+                AudioCommand::SetSelectedDevice(device_id) => {
+                    worker.selected_device_id = device_id.filter(|id| !id.trim().is_empty());
                 }
                 AudioCommand::GetPosition(reply) => {
                     worker.poll_tick();
@@ -1846,6 +1891,16 @@ pub fn audio_play(
     volume: Option<f32>,
     duration_hint: Option<f64>,
 ) -> Result<f64, String> {
+    audio_play_timed(state, path, volume, duration_hint, None)
+}
+
+pub fn audio_play_request(
+    state: &AudioEngineState,
+    path: String,
+    volume: Option<f32>,
+    duration_hint: Option<f64>,
+    origin: Option<Instant>,
+) -> Result<mpsc::Receiver<Result<f64, String>>, String> {
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     state
         .tx
@@ -1853,13 +1908,69 @@ pub fn audio_play(
             path,
             volume: volume.unwrap_or(1.0),
             duration_hint,
+            origin,
             reply: reply_tx,
         })
         .map_err(|_| "Audio engine worker thread has stopped".to_string())?;
+    if let Some(origin) = origin {
+        if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
+            log::info!("perf audio cmd_sent {:.2}ms", origin.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    Ok(reply_rx)
+}
 
+pub fn wait_audio_play_reply(
+    reply_rx: mpsc::Receiver<Result<f64, String>>,
+) -> Result<f64, String> {
     reply_rx
         .recv_timeout(COMMAND_TIMEOUT)
         .map_err(|_| "Timed out while initializing audio playback".to_string())?
+}
+
+pub fn audio_play_timed(
+    state: &AudioEngineState,
+    path: String,
+    volume: Option<f32>,
+    duration_hint: Option<f64>,
+    origin: Option<Instant>,
+) -> Result<f64, String> {
+    let reply_rx = audio_play_request(state, path, volume, duration_hint, origin)?;
+    wait_audio_play_reply(reply_rx)
+}
+
+pub fn audio_pause_send(state: &AudioEngineState) -> Result<(), String> {
+    let (reply_tx, _reply_rx) = mpsc::sync_channel(1);
+    state
+        .tx
+        .send(AudioCommand::Pause(reply_tx))
+        .map_err(|_| "Failed to send Pause command to audio engine".to_string())
+}
+
+pub fn audio_resume_send(state: &AudioEngineState) -> Result<(), String> {
+    let (reply_tx, _reply_rx) = mpsc::sync_channel(1);
+    state
+        .tx
+        .send(AudioCommand::Resume(reply_tx))
+        .map_err(|_| "Failed to send Resume command to audio engine".to_string())
+}
+
+pub fn audio_stop_send(state: &AudioEngineState) -> Result<(), String> {
+    let (reply_tx, _reply_rx) = mpsc::sync_channel(1);
+    state
+        .tx
+        .send(AudioCommand::Stop(reply_tx))
+        .map_err(|_| "Failed to send Stop command to audio engine".to_string())
+}
+
+pub fn audio_restore_output_device(
+    state: &AudioEngineState,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state
+        .tx
+        .send(AudioCommand::SetSelectedDevice(device_id))
+        .map_err(|_| "Failed to send selected audio device to audio engine".to_string())
 }
 
 pub fn audio_pause(state: &AudioEngineState) -> Result<(), String> {
@@ -2283,7 +2394,7 @@ mod tests {
             .handle_set_output_device(Some(unavailable_id.clone()))
             .expect("remember unavailable output preference");
         worker
-            .handle_play(wav_path.to_string_lossy().into_owned(), 1.0, None)
+            .handle_play(wav_path.to_string_lossy().into_owned(), 1.0, None, None)
             .expect("start playback on fallback output");
         assert_eq!(
             worker.selected_device_id.as_deref(),
