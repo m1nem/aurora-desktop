@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -115,7 +116,8 @@ jobs:
           manifest = yaml.safe_load(open('packaging/flatpak/app.auroramp.desktop.yml'))
           sources = json.load(open('/tmp/cargo-sources.json'))
           manifest['modules'][0]['sources'].extend(sources)
-          yaml.safe_dump(manifest, open('/tmp/app.auroramp.desktop.yml', 'w'), sort_keys=False)
+          # Keep the generated manifest beside its relative dir source (../.. = repo root).
+          yaml.safe_dump(manifest, open('packaging/flatpak/app.auroramp.desktop.yml', 'w'), sort_keys=False)
           PY
       - name: Build Flatpak and OSTree repository
         run: |
@@ -132,7 +134,7 @@ jobs:
             echo "::warning::FLATPAK_GPG_PRIVATE_KEY / FLATPAK_GPG_KEY_ID not configured; publishing unsigned Flatpak OSTree repo (gpg-verify=false fallback)."
           fi
           rm -rf build-dir repo
-          flatpak-builder --user --force-clean --repo=repo --default-branch=stable build-dir /tmp/app.auroramp.desktop.yml
+          flatpak-builder --user --force-clean --repo=repo --default-branch=stable build-dir packaging/flatpak/app.auroramp.desktop.yml
           flatpak build-update-repo --generate-static-deltas $SIGN_ARGS repo
           if [ -n "$SIGN_ARGS" ]; then flatpak build-update-repo $SIGN_ARGS repo; fi
           flatpak build-bundle repo "AuroraMP-${VER}-x86_64.flatpak" app.auroramp.desktop stable
@@ -182,10 +184,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - runs-on: macos-14
+          - runs-on: macos-15
             target: aarch64-apple-darwin
             arch: aarch64
-          - runs-on: macos-13
+          - runs-on: macos-15-intel
             target: x86_64-apple-darwin
             arch: x86_64
     runs-on: ${{ matrix.runs-on }}

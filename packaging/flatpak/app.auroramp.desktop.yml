@@ -42,3 +42,5 @@ modules:
           - dist
           - build-dir
           - repo
+          - old-version
+          - old-project
