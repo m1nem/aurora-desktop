@@ -116,6 +116,57 @@ jobs:
             dist/*.rpm
             dist/*.AppImage
 
+  arch-x86_64:
+    needs: prepare-release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Arch Linux package
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="$GITHUB_REF_NAME"; fi
+          VER="${TAG#v}"
+          mkdir -p dist
+          docker run --rm \
+            -v "$PWD:/workspace:ro" \
+            -v "$PWD/dist:/out" \
+            -e "VER=${VER}" \
+            archlinux:base-devel bash -euo pipefail -c '
+              pacman -Syu --noconfirm git rust pkgconf perl cmake alsa-lib dbus libxkbcommon wayland libx11 libxcursor libxi libxrandr fontconfig freetype2 openssl sqlite xdg-utils vulkan-icd-loader desktop-file-utils
+              useradd -m builder
+              mkdir -p "/tmp/source/auroramp-${VER}" /build/pkg /out
+              cp -a /workspace/. "/tmp/source/auroramp-${VER}/"
+              rm -rf "/tmp/source/auroramp-${VER}/.git" "/tmp/source/auroramp-${VER}/target" "/tmp/source/auroramp-${VER}/dist" "/tmp/source/auroramp-${VER}/old-version" "/tmp/source/auroramp-${VER}/old-project"
+              tar -C /tmp/source -czf "/build/pkg/auroramp-${VER}.tar.gz" "auroramp-${VER}"
+              cp /workspace/PKGBUILD /build/pkg/PKGBUILD
+              grep -q "^pkgver=${VER}$" /build/pkg/PKGBUILD || { echo "PKGBUILD pkgver does not match ${VER}"; exit 1; }
+              chown -R builder:builder /build /out
+              su builder -s /bin/bash -c "cd /build/pkg && makepkg --noconfirm --cleanbuild --force"
+              ls -lh /build/pkg/*.pkg.tar.zst
+              cp /build/pkg/*.pkg.tar.zst /out/
+              pkg=$(ls /out/*.pkg.tar.zst | head -n 1)
+              bsdtar -tf "$pkg" > /tmp/pkglist
+              echo "Arch package contents:"
+              head -n 40 /tmp/pkglist
+              for entry in .PKGINFO .BUILDINFO .MTREE usr/bin/auroramp usr/share/applications/app.auroramp.desktop.desktop usr/share/icons/hicolor/scalable/apps/app.auroramp.desktop.svg usr/share/pixmaps/app.auroramp.desktop.png usr/share/metainfo/app.auroramp.desktop.metainfo.xml usr/share/licenses/auroramp/LICENSE usr/share/doc/auroramp/README.md; do
+                grep -qx "$entry" /tmp/pkglist || { echo "Missing package entry: $entry"; exit 1; }
+              done
+            '
+          ls -lh dist/*.pkg.tar.zst
+          if ! command -v bsdtar >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libarchive-tools
+          fi
+          bsdtar -tf dist/*.pkg.tar.zst | head -n 40
+      - name: Upload Arch package to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: dist/*.pkg.tar.zst
+
   flatpak-x86_64:
     needs: prepare-release
     runs-on: ubuntu-latest
