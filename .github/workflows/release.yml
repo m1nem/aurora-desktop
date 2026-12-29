@@ -10,12 +10,18 @@ on:
         description: 'Release tag to publish (defaults to the pushed tag/ref)'
         required: false
         default: ''
+      windows_only:
+        description: 'Build and upload only Windows artifacts (skip other platforms)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   prepare-release:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -39,6 +45,7 @@ jobs:
 
   linux-x86_64:
     needs: prepare-release
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -128,6 +135,7 @@ jobs:
 
   arch-x86_64:
     needs: prepare-release
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -179,6 +187,7 @@ jobs:
 
   flatpak-x86_64:
     needs: prepare-release
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -263,6 +272,7 @@ jobs:
 
   windows-x86_64:
     needs: prepare-release
+    if: ${{ !cancelled() && (needs.prepare-release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.windows_only)) }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -277,13 +287,65 @@ jobs:
           Copy-Item target\release\aurora-native.exe dist\auroramp\auroramp.exe
           Copy-Item LICENSE, README.md dist\auroramp\
           Compress-Archive -Path dist\auroramp -DestinationPath "dist\auroramp-$ver-windows-x86_64.zip"
-      - uses: softprops/action-gh-release@v2
+      - name: Generate Windows icon
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $existing = Get-ChildItem -Path packaging -Filter *.ico -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($existing) {
+            Copy-Item $existing.FullName dist\auroramp.ico -Force
+          } else {
+            python -c "import PIL" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              python -m pip install --no-progress-bar pillow
+              if ($LASTEXITCODE -ne 0) { throw "Failed to install Pillow" }
+            }
+            python -c "from PIL import Image; im = Image.open(r'src/assets/icons/icon.png').convert('RGBA'); sizes = [(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)]; im.save(r'dist/auroramp.ico', format='ICO', sizes=sizes)"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to generate auroramp.ico" }
+          }
+          if (-not (Test-Path dist\auroramp.ico)) { throw "dist\auroramp.ico was not created" }
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.tag || github.ref_name }}".TrimStart('v')
+          $candidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+            "C:\Program Files\Inno Setup 7\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            $found = Get-ChildItem "C:\Program Files (x86)", "C:\Program Files" -Directory -Filter "Inno Setup*" -ErrorAction SilentlyContinue |
+              ForEach-Object { Join-Path $_.FullName "ISCC.exe" } |
+              Where-Object { Test-Path $_ } |
+              Select-Object -First 1
+            if ($found) { $iscc = $found }
+          }
+          if (-not $iscc) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          & $iscc "/DAppVersion=$ver" "/Odist" "packaging\windows\auroramp.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $setup = "dist\auroramp-$ver-windows-x86_64-setup.exe"
+          if (-not (Test-Path $setup)) { throw "Expected installer not found: $setup" }
+          $item = Get-Item $setup
+          Write-Host "Built installer: $($item.FullName) ($($item.Length) bytes)"
+      - name: Upload Windows installer
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          files: dist/*.zip
+          files: dist/*-setup.exe
 
   macos:
     needs: prepare-release
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     strategy:
       matrix:
         include:

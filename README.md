@@ -118,9 +118,9 @@ flatpak run app.auroramp.desktop
 flatpak install --user ./app.auroramp.desktop.flatpakref
 ```
 
-### Windows (`.zip`)
+### Windows (installer & portable `.zip`)
 
-Download `auroramp-1.7.0-windows-x86_64.zip` from the release page, extract it, and run `auroramp.exe`.
+Run the Inno Setup installer `auroramp-1.7.0-windows-x86_64-setup.exe`, or download the portable `auroramp-1.7.0-windows-x86_64.zip` from the release page, extract it, and run `auroramp.exe`.
 
 ### macOS (`.dmg` — Apple Silicon & Intel)
 
