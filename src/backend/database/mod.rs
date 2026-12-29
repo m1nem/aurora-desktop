@@ -67,6 +67,20 @@ mod tests {
         let r=root("local"); let db=Db::connect(&r.join("a.db")).await.unwrap();
         db.set_meta("k","v").await.unwrap(); assert_eq!(db.get_meta("k").await.unwrap().as_deref(),Some("v"));
         db.save_library("local",&[],&[],42).await.unwrap(); assert_eq!(db.get_library("local").await.unwrap().updated_at,42);
-        db.pool.close().await; std::fs::remove_dir_all(r).unwrap();
+        db.pool.close().await;
+        #[cfg(windows)]
+        {
+            let mut removed = false;
+            for _ in 0..40 {
+                if std::fs::remove_dir_all(&r).is_ok() {
+                    removed = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(removed, "temporary database directory was not released");
+        }
+        #[cfg(not(windows))]
+        std::fs::remove_dir_all(r).unwrap();
     }
 }

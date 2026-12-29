@@ -152,9 +152,16 @@ mod tests {
                 & 0o777;
             assert_eq!(dir_mode, 0o700);
         }
+        #[cfg(windows)]
+        let expected_path = saved
+            .file_path
+            .canonicalize()
+            .expect("canonical saved upload path");
+        #[cfg(not(windows))]
+        let expected_path = saved.file_path.clone();
         assert_eq!(
             resolve_legacy_media_url(&paths, &saved.url).as_deref(),
-            Some(saved.file_path.as_path())
+            Some(expected_path.as_path())
         );
         #[cfg(unix)]
         {
