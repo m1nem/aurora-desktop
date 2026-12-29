@@ -7,6 +7,7 @@ use crate::icons;
 use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{c, icon, regular, txt, ui_regular};
+use crate::ui::widgets::{anim_icon_button, anim_pill_button, AnimButtonKind};
 
 pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     if app.toasts.is_empty() {
@@ -37,30 +38,17 @@ fn view(app: &App) -> Element<'_, Message> {
             ))
             .width(Fill)
             .into();
-            let dismiss_el: Element<'_, Message> = button(icon(icons::X, 12.0, c(g.text_muted)))
-                    .width(24)
-                    .height(24)
-                    .padding(0)
-                    .on_press(Message::DismissToast(dismiss_id))
-                    .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        button::Style {
-                            background: if hovered {
-                                Some(Background::Color(c(g.row_hover)))
-                            } else {
-                                None
-                            },
-                            text_color: c(if hovered { g.text } else { g.text_muted }),
-                            border: Border {
-                                color: Color::TRANSPARENT,
-                                width: 1.0,
-                                radius: 999.0.into(),
-                            },
-                            shadow: Shadow::default(),
-                            snap: true,
-                        }
-                    })
-                    .into();
+            let dismiss_el: Element<'_, Message> = anim_icon_button(
+                app,
+                &format!("toast-dismiss-{dismiss_id}"),
+                icons::X,
+                12.0,
+                24.0,
+                AnimButtonKind::Ghost,
+                false,
+                true,
+                Some(Message::DismissToast(dismiss_id)),
+            );
             row![sparkle, msg_el, dismiss_el]
                 .spacing(10)
                 .align_y(Alignment::Start)
@@ -76,24 +64,15 @@ fn view(app: &App) -> Element<'_, Message> {
             ))
             .width(Fill)
             .into();
-            let dismiss_el: Element<'_, Message> = button(txt("x", 10.0, t.text_dim, regular()))
-                    .padding([0, 4])
-                    .on_press(Message::DismissToast(dismiss_id))
-                    .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        button::Style {
-                            background: None,
-                            text_color: c(if hovered { t.text_bright } else { t.text_dim }),
-                            border: Border {
-                                color: c(if hovered { t.border_bright } else { t.border }),
-                                width: 1.0,
-                                radius: 0.0.into(),
-                            },
-                            shadow: Shadow::default(),
-                            snap: true,
-                        }
-                    })
-                    .into();
+            let dismiss_el: Element<'_, Message> = anim_pill_button(
+                app,
+                &format!("toast-dismiss-{dismiss_id}"),
+                "x",
+                AnimButtonKind::Ghost,
+                false,
+                true,
+                Some(Message::DismissToast(dismiss_id)),
+            );
             row![label_el, msg_el, dismiss_el]
                 .spacing(8)
                 .align_y(Alignment::Start)

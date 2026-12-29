@@ -11,6 +11,7 @@ use crate::ui::common::{
     btn_style, ButtonKind, c, frosted_surface, icon, logo_tile, regular,
     scroll_style, ui_regular, ui_weight, weight,
 };
+use crate::ui::widgets::{anim_button, anim_icon_button, anim_pill_button, AnimButtonKind};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
@@ -268,74 +269,77 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let footer = container(
         row![
             if glass {
-                Element::from(
-                    button(
+                Element::from(anim_button(
+                    app,
+                    "changelog-github",
+                    AnimButtonKind::Pill,
+                    false,
+                    true,
+                    iced::Padding { top: t.s(0.55), right: t.s(1.0), bottom: t.s(0.55), left: t.s(1.0) },
+                    Length::Shrink,
+                    Length::Shrink,
+                    999.0,
+                    Some(Message::OpenExternal(external_url.clone())),
+                    move |look| {
                         row![
-                            icon(icons::EXTERNAL_LINK, 14.0, c(g.text)),
-                            iced::widget::text(github_label)
+                            icon(icons::EXTERNAL_LINK, 14.0, c(look.fg)),
+                            iced::widget::text(github_label.clone())
                                 .size(11.0)
                                 .font(ui_regular(app.settings.ui_mode))
-                                .color(c(g.text)),
+                                .color(c(look.fg)),
                         ]
                         .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding(iced::Padding { top: t.s(0.55), right: t.s(1.0), bottom: t.s(0.55), left: t.s(1.0) })
-                    .on_press(Message::OpenExternal(external_url.clone()))
-                    .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        button::Style {
-                            background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-                            text_color: c(g.text),
-                            border: Border {
-                                color: c(if hovered { g.accent } else { g.border_strong }),
-                                width: 1.0,
-                                radius: 999.0.into(),
-                            },
-                            shadow: Shadow::default(),
-                            snap: true,
-                        }
-                    }),
-                )
+                        .align_y(Alignment::Center)
+                        .into()
+                    },
+                ))
             } else {
-                Element::from(
-                    button(
-                        iced::widget::text(github_label)
-                            .size(11.0)
-                            .font(ui_regular(app.settings.ui_mode))
-                            .color(c(t.text_muted)),
-                    )
-                    .padding(iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 })
-                    .on_press(Message::OpenExternal(external_url.clone()))
-                    .style(move |_, status| btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status)),
-                )
+                Element::from(anim_pill_button(
+                    app,
+                    "changelog-github",
+                    github_label,
+                    AnimButtonKind::Subtle,
+                    false,
+                    true,
+                    Some(Message::OpenExternal(external_url.clone())),
+                ))
             },
             space().width(Fill),
             if glass {
-                Element::from(
-                    button(
+                Element::from(anim_button(
+                    app,
+                    "changelog-got-it",
+                    AnimButtonKind::Primary,
+                    false,
+                    true,
+                    iced::Padding { top: t.s(0.55), right: t.s(1.0), bottom: t.s(0.55), left: t.s(1.0) },
+                    Length::Shrink,
+                    Length::Shrink,
+                    999.0,
+                    Some(Message::DismissChangelog),
+                    move |look| {
                         row![
-                            icon(icons::CHECK, 14.0, c(g.accent_contrast)),
+                            icon(icons::CHECK, 14.0, c(look.fg)),
                             iced::widget::text("Got it")
                                 .size(13.0)
                                 .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
-                                .color(c(g.accent_contrast)),
+                                .color(c(look.fg)),
                         ]
                         .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding(iced::Padding { top: t.s(0.55), right: t.s(1.0), bottom: t.s(0.55), left: t.s(1.0) })
-                    .on_press(Message::DismissChangelog)
-                    .style(move |_, _| button::Style {
-                        background: Some(Background::Color(c(g.accent))),
-                        text_color: c(g.accent_contrast),
-                        border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() },
-                        shadow: Shadow { color: c(g.accent_glow).scale_alpha(0.35), offset: Vector::new(0.0, 3.0), blur_radius: 10.0 },
-                        snap: true,
-                    }),
-                )
+                        .align_y(Alignment::Center)
+                        .into()
+                    },
+                ))
             } else {
-                Element::from(small_terminal(app, "[ GOT IT ]", Message::DismissChangelog, ButtonKind::Primary))
+                Element::from(anim_pill_button(
+                    app,
+                    "changelog-got-it",
+                    "[ GOT IT ]",
+                    AnimButtonKind::Primary,
+                    false,
+                    true,
+                    Some(Message::DismissChangelog),
+                ))
             },
         ]
         .spacing(t.s(0.5))
@@ -390,37 +394,28 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn close_button<'a>(app: &'a App, glass: bool) -> Element<'a, Message> {
-    let t = app.tokens;
-    let g = t.glass;
-    let content: Element<'a, Message> = if glass {
-        icon(icons::X, 12.0, c(g.text_muted))
-    } else {
-        iced::widget::text("[ CLOSE ]")
-            .size(10.0)
-            .font(ui_regular(app.settings.ui_mode))
-            .color(c(t.text_muted))
-            .into()
-    };
-    let mut b = button(content).on_press(Message::DismissChangelog);
     if glass {
-        return b.width(26).height(26).padding(7).style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(c(g.row))),
-                text_color: c(g.text_muted),
-                border: Border {
-                    color: c(if hovered { g.border_strong } else { g.border }),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow { color: c(g.highlight), offset: Vector::new(0.0, 1.0), blur_radius: 0.0 },
-                snap: true,
-            }
-        }).into()
+        anim_icon_button(
+            app,
+            "changelog-close",
+            icons::X,
+            12.0,
+            26.0,
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::DismissChangelog),
+        )
     } else {
-        b.padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-            .style(move |_, status| btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status))
-            .into()
+        anim_pill_button(
+            app,
+            "changelog-close",
+            "[ CLOSE ]",
+            AnimButtonKind::Subtle,
+            false,
+            true,
+            Some(Message::DismissChangelog),
+        )
     }
 }
 
@@ -465,15 +460,10 @@ fn small_terminal<'a>(
     msg: Message,
     kind: ButtonKind,
 ) -> Element<'a, Message> {
-    let t = app.tokens;
-    button(
-        iced::widget::text(label)
-            .size(11.0)
-            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-            .color(c(t.text_bright)),
-    )
-    .padding(iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 })
-    .on_press(msg)
-    .style(move |_, status| btn_style(t, UiMode::Terminal, kind, status))
-    .into()
+    let anim_kind = match kind {
+        ButtonKind::Primary | ButtonKind::PillPrimary => AnimButtonKind::Primary,
+        ButtonKind::Danger => AnimButtonKind::Danger,
+        _ => AnimButtonKind::Subtle,
+    };
+    anim_pill_button(app, &format!("changelog-{}", label), label, anim_kind, false, true, Some(msg))
 }

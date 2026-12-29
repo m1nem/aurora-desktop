@@ -12,6 +12,7 @@ use crate::ui::common::{
     btn_style, ButtonKind, c, icon, logo_mark, regular, slider_style, txt, ui_regular, ui_weight,
 };
 use crate::ui::lyrics_view;
+use crate::ui::widgets::{anim_button, anim_icon_button, anim_pill_button, AnimButtonKind};
 use crate::ui::visualizer::{RectF, VisualizerProgram, VisualizerReactivity};
 
 const TITLEBAR_HEIGHT: f32 = 36.0;
@@ -191,56 +192,47 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill);
 
     let exit_button: Element<'_, Message> = if glass {
-        let x_icon: Element<'_, Message> = icon(icons::X, 14.0, c(g.text_muted));
-        let esc = container(txt("Esc", 9.0, g.text_muted, ui_regular(mode)))
-            .padding([2, 6])
-            .style(move |_| container::Style {
-                text_color: Some(c(g.text_muted)),
-                background: Some(Background::Color(c(g.input))),
-                border: Border {
-                    color: c(g.border),
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            });
-        button(
-            row![
-                x_icon,
-                txt("Exit", 11.0, g.text_muted, ui_regular(mode)),
-                esc,
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        anim_button(
+            app,
+            "full-exit",
+            AnimButtonKind::Pill,
+            false,
+            true,
+            iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 },
+            Length::Shrink,
+            Length::Shrink,
+            999.0,
+            Some(Message::CloseFullMode),
+            move |look| {
+                let x_icon: Element<'_, Message> = icon(icons::X, 14.0, c(look.fg));
+                let esc = container(txt("Esc", 9.0, look.fg.with_alpha(0.78), ui_regular(mode)))
+                    .padding([2, 6])
+                    .style(move |_| container::Style {
+                        text_color: Some(c(look.fg)),
+                        background: Some(Background::Color(c(g.input))),
+                        border: Border {
+                            color: c(g.border),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                row![x_icon, txt("Exit", 11.0, look.fg, ui_regular(mode)), esc]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into()
+            },
         )
-        .padding([6, 12])
-        .on_press(Message::CloseFullMode)
-        .style(move |_, status| btn_style(t, mode, ButtonKind::Pill, status))
-        .into()
     } else {
-        button(txt(
+        anim_pill_button(
+            app,
+            "full-exit",
             "[ EXIT FULLSCREEN · ESC ]",
-            12.0,
-            t.text_muted,
-            regular(),
-        ))
-        .padding([4, 12])
-        .on_press(Message::CloseFullMode)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: None,
-                text_color: c(if hovered { t.text_bright } else { t.text_muted }),
-                border: Border {
-                    color: c(if hovered { t.border_bright } else { t.border }),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        })
-        .into()
+            AnimButtonKind::Subtle,
+            false,
+            true,
+            Some(Message::CloseFullMode),
+        )
     };
 
     let header_inner = row![
@@ -468,61 +460,51 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .into();
 
     // Transport controls
-    let glass_round_btn = |bytes: &'static [u8], icon_size: f32, button_size: f32, msg: Message| -> Element<'_, Message> {
-        button(icon(bytes, icon_size, c(g.text_muted)))
-            .width(button_size)
-            .height(button_size)
-            .padding((button_size - icon_size) / 2.0)
-            .on_press(msg)
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-                    text_color: c(if hovered { g.text } else { g.text_muted }),
-                    border: Border {
-                        color: c(if hovered { g.accent } else { g.border }),
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: c(g.highlight),
-                        offset: Vector::new(0.0, 1.0),
-                        blur_radius: 0.0,
-                    },
-                    snap: true,
-                }
-            })
-            .into()
-    };
-    let terminal_btn = |label: &'static str, msg: Message| -> Element<'_, Message> {
-        button(txt(label, 12.0, t.text_muted, regular()))
-            .padding([5, 12])
-            .on_press(msg)
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: None,
-                    text_color: c(if hovered { t.text_bright } else { t.text_muted }),
-                    border: Border {
-                        color: c(if hovered { t.border_bright } else { t.border }),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            })
-            .into()
-    };
-    let prev = if glass {
-        glass_round_btn(icons::SKIP_BACK, 20.0, 44.0, Message::Previous)
+    let prev: Element<'_, Message> = if glass {
+        anim_icon_button(
+            app,
+            "full-prev",
+            icons::SKIP_BACK,
+            20.0,
+            44.0,
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::Previous),
+        )
     } else {
-        terminal_btn("[ |<< ]", Message::Previous)
+        anim_pill_button(
+            app,
+            "full-prev",
+            "[ |<< ]",
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::Previous),
+        )
     };
-    let next = if glass {
-        glass_round_btn(icons::SKIP_FORWARD, 20.0, 44.0, Message::Next)
+    let next: Element<'_, Message> = if glass {
+        anim_icon_button(
+            app,
+            "full-next",
+            icons::SKIP_FORWARD,
+            20.0,
+            44.0,
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::Next),
+        )
     } else {
-        terminal_btn("[ >>| ]", Message::Next)
+        anim_pill_button(
+            app,
+            "full-next",
+            "[ >>| ]",
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::Next),
+        )
     };
     let play_pause: Element<'_, Message> = if glass {
         let play_icon = if app.playback.is_playing {
@@ -530,55 +512,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
         } else {
             icons::PLAY_FILLED
         };
-        button(icon(play_icon, 24.0, c(g.accent_contrast)))
-            .width(56)
-            .height(56)
-            .padding(16)
-            .on_press(Message::PlayPause)
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(c(g.accent))),
-                text_color: c(g.accent_contrast),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.accent_glow),
-                    offset: Vector::new(0.0, 10.0),
-                    blur_radius: 36.0,
-                },
-                snap: true,
-            })
-            .into()
+        anim_icon_button(
+            app,
+            "full-play",
+            play_icon,
+            24.0,
+            56.0,
+            AnimButtonKind::Primary,
+            false,
+            true,
+            Some(Message::PlayPause),
+        )
     } else {
-        button(txt(
+        anim_pill_button(
+            app,
+            "full-play",
             if app.playback.is_playing { "[ PAUSE ]" } else { "[ PLAY ]" },
-            14.0,
-            t.text_bright,
-            ui_weight(mode, iced::font::Weight::Bold),
-        ))
-        .padding([6, 20])
-        .on_press(Message::PlayPause)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(c(if hovered {
-                    t.invert_bg
-                } else {
-                    t.input
-                }))),
-                text_color: c(if hovered { t.invert_text } else { t.text_bright }),
-                border: Border {
-                    color: c(t.border_bright),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        })
-        .into()
+            AnimButtonKind::Primary,
+            false,
+            true,
+            Some(Message::PlayPause),
+        )
     };
     let transport = row![prev, play_pause, next]
         .spacing(12)
@@ -629,19 +583,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let volume_pct = format!("{}%", (app.volume * 100.0).round() as u32);
     let volume_inner: Element<'_, Message> = if glass {
         row![
-            button(icon(volume_icon, 16.0, c(g.text_muted)))
-                .padding(0)
-                .on_press(Message::VolumeChanged(if app.volume > 0.0 { 0.0 } else { 0.8 }))
-                .style(move |_, status| {
-                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: None,
-                        text_color: c(if hovered { g.text } else { g.text_muted }),
-                        border: Border::default(),
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                }),
+            anim_icon_button(
+                app,
+                "full-mute",
+                volume_icon,
+                16.0,
+                22.0,
+                AnimButtonKind::Ghost,
+                false,
+                true,
+                Some(Message::VolumeChanged(if app.volume > 0.0 { 0.0 } else { 0.8 })),
+            ),
             slider(0.0..=1.0, app.volume, Message::VolumeChanged)
                 .step(0.01_f32)
                 .style(slider_style(t, mode))

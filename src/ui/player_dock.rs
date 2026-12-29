@@ -10,6 +10,7 @@ use crate::ui::common::{
     btn_style, ButtonKind, c, icon, input_style, regular, sans, sans_weight, slider_style, truncate, txt, weight,
 };
 use crate::icons;
+use crate::ui::widgets::{anim_icon_button, anim_pill_button, AnimButtonKind};
 
 fn cover<'a>(app: &App, t: Tokens, glass: bool, size: f32) -> Element<'a, Message> {
     let track_id = app.current.as_ref().map(|track| track.id.as_str());
@@ -115,94 +116,70 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .width(Fill);
 
-    let icon_btn = |bytes: &'static [u8], size: f32, active: bool, msg: Message| -> Element<'_, Message> {
-        let color = if active { g.accent } else { g.text_muted };
-        button(icon(bytes, size, c(color)))
-            .width(30)
-            .height(30)
-            .padding((30.0 - size) / 2.0)
-            .on_press(msg)
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: if active || hovered {
-                        Some(Background::Color(c(if active {
-                            g.accent_soft
-                        } else {
-                            g.row_hover
-                        })))
-                    } else {
-                        None
-                    },
-                    text_color: c(if active || hovered { g.text } else { g.text_muted }),
-                    border: Border {
-                        color: if active {
-                            c(g.border_strong)
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            })
-            .into()
-    };
-
     let play_icon = if app.playback.is_playing {
         icons::PAUSE_FILLED
     } else {
         icons::PLAY_FILLED
     };
-    let play_hover = if app.settings.animations_enabled {
-        app.anim_value("dock-play").clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let play_btn = button(icon(play_icon, 16.0, c(g.accent_contrast)))
-        .width(38)
-        .height(38)
-        .padding(11)
-        .on_press(Message::PlayPause)
-        .style(move |_, status| {
-            let h = if app.settings.animations_enabled {
-                play_hover
-            } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                1.0
-            } else {
-                0.0
-            };
-            let bg = g.accent.mix(crate::theme::Rgba::rgba(255, 255, 255, g.accent.a), 0.14 * h);
-            button::Style {
-                background: Some(Background::Color(c(bg))),
-                text_color: c(g.accent_contrast),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.accent_glow).scale_alpha(0.65 + 0.35 * h),
-                    offset: Vector::new(0.0, 6.0 + 2.0 * h),
-                    blur_radius: 22.0 + 10.0 * h,
-                },
-                snap: true,
-            }
-        });
-    let play_btn: Element<'_, Message> = iced::widget::mouse_area(play_btn)
-        .on_enter(Message::AnimHover { id: "dock-play".to_string(), on: true })
-        .on_exit(Message::AnimHover { id: "dock-play".to_string(), on: false })
-        .into();
+    let play_btn = anim_icon_button(
+        app,
+        "dock-play",
+        play_icon,
+        16.0,
+        38.0,
+        AnimButtonKind::Primary,
+        false,
+        true,
+        Some(Message::PlayPause),
+    );
+    let repeat_control: Element<'_, Message> = anim_icon_button(
+        app,
+        "dock-repeat",
+        icons::REPEAT,
+        16.0,
+        30.0,
+        AnimButtonKind::Pill,
+        app.repeat != RepeatMode::Off,
+        true,
+        Some(Message::CycleRepeat),
+    );
 
-    let repeat_active = app.repeat != RepeatMode::Off;
     let transport = row![
-        icon_btn(icons::SHUFFLE, 14.0, app.shuffle, Message::ToggleShuffle),
-        icon_btn(icons::SKIP_BACK, 16.0, false, Message::Previous),
+        anim_icon_button(
+            app,
+            "dock-shuffle",
+            icons::SHUFFLE,
+            14.0,
+            30.0,
+            AnimButtonKind::Pill,
+            app.shuffle,
+            true,
+            Some(Message::ToggleShuffle),
+        ),
+        anim_icon_button(
+            app,
+            "dock-prev",
+            icons::SKIP_BACK,
+            16.0,
+            30.0,
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::Previous),
+        ),
         play_btn,
-        icon_btn(icons::SKIP_FORWARD, 16.0, false, Message::Next),
-        icon_btn(icons::REPEAT, 14.0, repeat_active, Message::CycleRepeat),
+        anim_icon_button(
+            app,
+            "dock-next",
+            icons::SKIP_FORWARD,
+            16.0,
+            30.0,
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::Next),
+        ),
+        repeat_control,
     ]
     .spacing(t.s(0.5))
     .align_y(Alignment::Center);
@@ -252,93 +229,49 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
     .into();
 
     let has_track = app.current.is_some();
-    let pill = |label: &'static str, icon_bytes: &'static [u8], msg: Message, enabled: bool| -> Element<'static, Message> {
-        button(
-            row![
-                icon(icon_bytes, 14.0, c(g.text)),
-                iced::widget::text(label)
-                    .size(11.0)
-                    .font(sans_weight(iced::font::Weight::Medium))
-                    .color(c(g.text)),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        )
-        .padding(iced::Padding {
-            top: t.s(0.25),
-            right: t.s(0.55),
-            bottom: t.s(0.25),
-            left: t.s(0.55),
-        })
-        .on_press_maybe(if enabled { Some(msg) } else { None })
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(c(g.row))),
-                text_color: c(if enabled { g.text } else { g.text_muted }),
-                border: Border {
-                    color: c(if hovered && enabled { g.accent } else { g.border }),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        })
-        .into()
-    };
-
-    let icon_pill = |icon_bytes: &'static [u8], msg: Message, enabled: bool| -> Element<'static, Message> {
-        button(icon(icon_bytes, 14.0, c(if enabled { g.text } else { g.text_muted })))
-            .width(32)
-            .height(32)
-            .padding(9)
-            .on_press_maybe(if enabled { Some(msg) } else { None })
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(c(if hovered && enabled { g.row_hover } else { g.row }))),
-                    text_color: c(if enabled { g.text } else { g.text_muted }),
-                    border: Border {
-                        color: c(if hovered && enabled { g.border_strong } else { g.border }),
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: c(g.highlight),
-                        offset: Vector::new(0.0, 1.0),
-                        blur_radius: 0.0,
-                    },
-                    snap: true,
-                }
-            })
-            .into()
-    };
     let lyrics_btn: Element<'_, Message> = if app.settings.plugins.lyrics_overlay {
-        icon_pill(icons::MIC, Message::OpenLyrics, has_track)
+        anim_icon_button(
+            app,
+            "dock-lyrics",
+            icons::MIC,
+            14.0,
+            30.0,
+            AnimButtonKind::Pill,
+            app.lyrics.open,
+            has_track,
+            if has_track { Some(Message::OpenLyrics) } else { None },
+        )
     } else {
         space().width(0).into()
     };
-    let full_btn: Element<'_, Message> = icon_pill(icons::MAXIMIZE_2, Message::OpenFullMode, has_track);
+    let full_btn: Element<'_, Message> = anim_icon_button(
+        app,
+        "dock-full",
+        icons::MAXIMIZE_2,
+        14.0,
+        30.0,
+        AnimButtonKind::Pill,
+        false,
+        has_track,
+        if has_track { Some(Message::OpenFullMode) } else { None },
+    );
 
     let mute_icon = if app.volume > 0.0 {
         icons::VOLUME_2
     } else {
         icons::VOLUME_X
     };
-    let volume_btn = button(icon(mute_icon, 14.0, c(g.text_muted)))
-        .padding(0)
-        .on_press(Message::VolumeChanged(if app.volume > 0.0 { 0.0 } else { 0.8 }))
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: None,
-                text_color: c(if hovered { g.text } else { g.text_muted }),
-                border: Border::default(),
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        });
+    let volume_btn = anim_icon_button(
+        app,
+        "dock-mute",
+        mute_icon,
+        14.0,
+        24.0,
+        AnimButtonKind::Ghost,
+        false,
+        true,
+        Some(Message::VolumeChanged(if app.volume > 0.0 { 0.0 } else { 0.8 })),
+    );
 
     let volume_box = container(
         row![
@@ -387,8 +320,32 @@ fn glass_dock(app: &App) -> Element<'_, Message> {
         iced::widget::mouse_area(volume_box).on_scroll(Message::VolumeScrolled).into()
     };
     let liked = app.current.as_ref().map(|tr| app.is_track_liked(&tr.id)).unwrap_or(false);
-    let queue_btn = icon_btn(icons::LIST_MUSIC, 14.0, app.queue_drawer_open, Message::ToggleQueueDrawer);
-    let like_btn: Element<'_, Message> = if let Some(tr) = &app.current { icon_btn(icons::HEART, 14.0, liked, Message::ToggleLikeTrack(tr.id.clone())) } else { space().width(0).into() };
+    let queue_btn = anim_icon_button(
+        app,
+        "dock-queue",
+        icons::LIST_MUSIC,
+        14.0,
+        30.0,
+        AnimButtonKind::Pill,
+        app.queue_drawer_open,
+        true,
+        Some(Message::ToggleQueueDrawer),
+    );
+    let like_btn: Element<'_, Message> = if let Some(tr) = &app.current {
+        anim_icon_button(
+            app,
+            "dock-like",
+            icons::HEART,
+            14.0,
+            30.0,
+            AnimButtonKind::Pill,
+            liked,
+            true,
+            Some(Message::ToggleLikeTrack(tr.id.clone())),
+        )
+    } else {
+        space().width(0).into()
+    };
     let right = row![space().width(Fill), queue_btn, like_btn, lyrics_btn, full_btn, volume_el]
         .spacing(t.s(0.375))
         .align_y(Alignment::Center)
@@ -472,60 +429,6 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .width(Fill);
 
-    let bracket = |label: &'static str, active: bool, msg: Message| -> Element<'_, Message> {
-        let text_color = if active {
-            c(t.invert_text)
-        } else {
-            c(t.text_muted)
-        };
-        button(
-            iced::widget::text(label)
-                .size(t.xs())
-                .font(if active {
-                    weight(iced::font::Weight::Semibold)
-                } else {
-                    crate::ui::common::regular()
-                })
-                .color(text_color),
-        )
-        .padding(iced::Padding {
-            top: 2.0,
-            right: 8.0,
-            bottom: 2.0,
-            left: 8.0,
-        })
-        .on_press(msg)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            if active {
-                button::Style {
-                    background: Some(Background::Color(c(t.invert_bg))),
-                    text_color: c(t.invert_text),
-                    border: Border {
-                        color: c(t.border_bright),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            } else {
-                button::Style {
-                    background: Some(Background::Color(c(if hovered { t.invert_bg } else { t.panel }))),
-                    text_color: if hovered { c(t.invert_text) } else { c(t.text) },
-                    border: Border {
-                        color: c(if hovered { t.border_bright } else { t.border }),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            }
-        })
-        .into()
-    };
-
     let play_label = if app.playback.is_playing {
         "[ PAUSE ]"
     } else {
@@ -536,40 +439,53 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
         RepeatMode::One => "[ REP: 1 ]",
         RepeatMode::All => "[ REP: ALL ]",
     };
-    let play_btn = button(
-        iced::widget::text(play_label)
-            .size(t.xs())
-            .font(weight(iced::font::Weight::Bold))
-            .color(c(t.text_bright)),
-    )
-    .padding(iced::Padding {
-        top: 2.0,
-        right: t.s(0.875),
-        bottom: 2.0,
-        left: t.s(0.875),
-    })
-    .on_press(Message::PlayPause)
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(c(if hovered { t.invert_bg } else { t.input }))),
-            text_color: c(if hovered { t.invert_text } else { t.text_bright }),
-            border: Border {
-                color: c(t.border_bright),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    });
-
+    let play_btn = anim_pill_button(
+        app,
+        "dock-play",
+        play_label,
+        AnimButtonKind::Primary,
+        false,
+        true,
+        Some(Message::PlayPause),
+    );
     let transport = row![
-        bracket("[ SHUF ]", app.shuffle, Message::ToggleShuffle),
-        bracket("[ |<< ]", false, Message::Previous),
+        anim_pill_button(
+            app,
+            "dock-shuffle",
+            "[ SHUF ]",
+            AnimButtonKind::Segment,
+            app.shuffle,
+            true,
+            Some(Message::ToggleShuffle),
+        ),
+        anim_pill_button(
+            app,
+            "dock-prev",
+            "[ |<< ]",
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::Previous),
+        ),
         play_btn,
-        bracket("[ >>| ]", false, Message::Next),
-        bracket(repeat_label, app.repeat != RepeatMode::Off, Message::CycleRepeat),
+        anim_pill_button(
+            app,
+            "dock-next",
+            "[ >>| ]",
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::Next),
+        ),
+        anim_pill_button(
+            app,
+            "dock-repeat",
+            repeat_label,
+            AnimButtonKind::Segment,
+            app.repeat != RepeatMode::Off,
+            true,
+            Some(Message::CycleRepeat),
+        ),
     ]
     .spacing(t.s(0.5))
     .align_y(Alignment::Center);
@@ -624,65 +540,39 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
         .max_width(t.s(36.0));
 
     let has_track = app.current.is_some();
-    let term_btn = |label: &'static str, msg: Message, enabled: bool| -> Element<'static, Message> {
-        button(
-            iced::widget::text(label)
-                .size(t.xs())
-                .font(crate::ui::common::regular())
-                .color(c(if enabled { t.text_muted } else { t.text_dim }))
-                .wrapping(iced::widget::text::Wrapping::None),
+    let full_btn = anim_pill_button(
+        app,
+        "dock-full",
+        "[ FULL ]",
+        AnimButtonKind::Pill,
+        false,
+        has_track,
+        if has_track { Some(Message::OpenFullMode) } else { None },
+    );
+    let lyrics_btn: Element<'_, Message> = if app.settings.plugins.lyrics_overlay {
+        anim_pill_button(
+            app,
+            "dock-lyrics",
+            "[ LYRICS ]",
+            AnimButtonKind::Segment,
+            app.lyrics.open,
+            has_track,
+            if has_track { Some(Message::OpenLyrics) } else { None },
         )
-        .padding(iced::Padding {
-            top: 4.0,
-            right: 8.0,
-            bottom: 4.0,
-            left: 8.0,
-        })
-        .on_press_maybe(if enabled { Some(msg) } else { None })
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: None,
-                text_color: c(if hovered && enabled { t.text_bright } else { t.text_muted }),
-                border: Border {
-                    color: c(if hovered && enabled { t.border_bright } else { t.border }),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        })
-        .into()
-    };
-
-    let full_btn = term_btn("[ FULL ]", Message::OpenFullMode, has_track);
-    let lyrics_btn = if app.settings.plugins.lyrics_overlay {
-        term_btn("[ LYRICS ]", Message::OpenLyrics, has_track)
     } else {
         Element::from(space().width(0))
     };
 
     let vol_label = if app.volume > 0.0 { "VOL" } else { "MUTE" };
-    let mute_btn = button(
-        iced::widget::text(vol_label)
-            .size(t.xs())
-            .font(crate::ui::common::regular())
-            .color(c(t.text_muted)),
-    )
-    .padding(0)
-    .width(t.s(2.0))
-    .on_press(Message::VolumeChanged(if app.volume > 0.0 { 0.0 } else { 0.8 }))
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: None,
-            text_color: c(if hovered { t.text_bright } else { t.text_muted }),
-            border: Border::default(),
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    });
+    let mute_btn = anim_pill_button(
+        app,
+        "dock-mute",
+        vol_label,
+        AnimButtonKind::Subtle,
+        false,
+        true,
+        Some(Message::VolumeChanged(if app.volume > 0.0 { 0.0 } else { 0.8 })),
+    );
 
     let volume_box = container(
         row![
@@ -721,8 +611,28 @@ fn terminal_dock(app: &App) -> Element<'_, Message> {
     });
 
     let term_liked = app.current.as_ref().map(|tr| app.is_track_liked(&tr.id)).unwrap_or(false);
-    let term_queue = term_btn("[ Q ]", Message::ToggleQueueDrawer, true);
-    let term_like: Element<'static, Message> = if let Some(tr) = app.current.clone() { term_btn(if term_liked { "[ ♥ ]" } else { "[ ♡ ]" }, Message::ToggleLikeTrack(tr.id), true) } else { space().width(0).into() };
+    let term_queue = anim_pill_button(
+        app,
+        "dock-queue",
+        "[ Q ]",
+        AnimButtonKind::Segment,
+        app.queue_drawer_open,
+        true,
+        Some(Message::ToggleQueueDrawer),
+    );
+    let term_like: Element<'_, Message> = if let Some(tr) = app.current.clone() {
+        anim_pill_button(
+            app,
+            "dock-like",
+            if term_liked { "[ ♥ ]" } else { "[ ♡ ]" },
+            AnimButtonKind::Segment,
+            term_liked,
+            true,
+            Some(Message::ToggleLikeTrack(tr.id)),
+        )
+    } else {
+        space().width(0).into()
+    };
     let volume_box = iced::widget::mouse_area(volume_box).on_scroll(Message::VolumeScrolled);
     let right = row![space().width(Fill), term_queue, term_like, full_btn, lyrics_btn, volume_box]
         .spacing(t.s(0.375))

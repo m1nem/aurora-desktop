@@ -9,7 +9,11 @@ use crate::theme::UiMode;
 use crate::ui::common::{
     btn_style, ButtonKind, c, icon, input_style, panel_style, regular, row_card_style, sans, sans_weight, txt, weight,
 };
-use crate::ui::widgets::{add_to_playlist_button, add_to_playlist_panel, track_art, with_context_menu};
+use crate::ui::widgets::{
+    add_to_playlist_button, add_to_playlist_panel, anim_button, anim_icon_button,
+    anim_pill_button, circular_action_button, track_art, with_context_menu, AnimButtonKind,
+    RowIconKind,
+};
 
 const WAVE_BARS: [f32; 16] = [8.0, 14.0, 22.0, 30.0, 18.0, 34.0, 46.0, 28.0, 52.0, 38.0, 24.0, 44.0, 32.0, 20.0, 12.0, 7.0];
 
@@ -21,7 +25,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn quota_card<'a>(
-    app: &App,
+    app: &'a App,
     route: Route,
     icon_name: &str,
     title: &'static str,
@@ -53,8 +57,6 @@ fn quota_card<'a>(
         },
         ..Default::default()
     });
-    let card_key = format!("card-{}", route.label());
-    let hover_t = app.anim_value(&card_key);
     let content = row![
         badge,
         column![
@@ -85,37 +87,25 @@ fn quota_card<'a>(
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let card = button(content)
-        .width(Fill)
-        .padding(iced::Padding {
-            top: t.s(0.75) + 0.0,
+    let card_key = format!("home-card-{}", route.label().to_lowercase());
+    anim_button(
+        app,
+        &card_key,
+        AnimButtonKind::Card,
+        false,
+        true,
+        iced::Padding {
+            top: t.s(0.75),
             right: t.s(0.85),
-            bottom: t.s(0.75) + 2.0 * hover_t,
+            bottom: t.s(0.75),
             left: t.s(0.85),
-        })
-        .on_press(Message::Route(route))
-        .style(move |_, _| {
-            let h = hover_t.clamp(0.0, 1.0);
-            button::Style {
-                background: Some(Background::Color(c(g.row.mix(g.row_hover, h)))),
-                text_color: c(g.text),
-                border: Border {
-                    color: c(g.border.mix(g.accent, h)),
-                    width: 1.0,
-                    radius: 18.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.highlight.mix(g.accent_glow, h)),
-                    offset: Vector::new(0.0, 1.0 + 3.0 * h),
-                    blur_radius: 12.0 * h,
-                },
-                snap: true,
-            }
-        });
-    iced::widget::mouse_area(card)
-        .on_enter(Message::AnimHover { id: card_key.clone(), on: true })
-        .on_exit(Message::AnimHover { id: card_key, on: false })
-        .into()
+        },
+        Fill,
+        Length::Shrink,
+        if app.settings.ui_mode == UiMode::Glass { 18.0 } else { 0.0 },
+        Some(Message::Route(route)),
+        move |_look| content.into(),
+    )
 }
 
 fn glass_recent_row<'a>(app: &'a App, track_id: &str, index: usize) -> Element<'a, Message> {
@@ -177,99 +167,65 @@ fn glass_recent_row<'a>(app: &'a App, track_id: &str, index: usize) -> Element<'
             ..Default::default()
         });
 
-    let main = button(
-        row![
-            marker_box,
-            track_art(app, track_id, t.s(2.5), true),
-            column![
-                iced::widget::text(track.title.clone())
-                    .size(13.0)
-                    .font(sans_weight(iced::font::Weight::Medium))
-                    .color(c(g.text))
-                    .wrapping(iced::widget::text::Wrapping::None),
-                iced::widget::text(format!(
-                    "{}{}",
-                    track.author,
-                    track
-                        .album
-                        .as_deref()
-                        .map(|album| format!(" — {album}"))
-                        .unwrap_or_default()
-                ))
-                .size(11.0)
-                .font(sans())
-                .color(c(g.text_muted))
+    let main_row = row![
+        marker_box,
+        track_art(app, track_id, t.s(2.5), true),
+        column![
+            iced::widget::text(track.title.clone())
+                .size(13.0)
+                .font(sans_weight(iced::font::Weight::Medium))
+                .color(c(g.text))
                 .wrapping(iced::widget::text::Wrapping::None),
-            ]
-            .spacing(2)
-            .width(Fill),
-            iced::widget::text(format_duration(track.duration))
-                .size(11.0)
-                .font(regular())
-                .color(c(g.text_muted)),
+            iced::widget::text(format!(
+                "{}{}",
+                track.author,
+                track
+                    .album
+                    .as_deref()
+                    .map(|album| format!(" — {album}"))
+                    .unwrap_or_default()
+            ))
+            .size(11.0)
+            .font(sans())
+            .color(c(g.text_muted))
+            .wrapping(iced::widget::text::Wrapping::None),
         ]
-        .spacing(t.s(0.75))
-        .align_y(Alignment::Center)
+        .spacing(2)
         .width(Fill),
-    )
-    .width(Fill)
-    .padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 })
-    .on_press(Message::PlayTrack(track_id.to_string()))
-    .style(move |_, _| button::Style {
-        background: None,
-        text_color: c(g.text),
-        border: Border::default(),
-        shadow: Shadow::default(),
-        snap: true,
-    });
+        iced::widget::text(format_duration(track.duration))
+            .size(11.0)
+            .font(regular())
+            .color(c(g.text_muted)),
+    ]
+    .spacing(t.s(0.75))
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let main = anim_button(
+        app,
+        &format!("home-row-{track_id}"),
+        AnimButtonKind::Ghost,
+        false,
+        true,
+        iced::Padding::ZERO,
+        Fill,
+        Length::Shrink,
+        if app.settings.ui_mode == UiMode::Glass { 10.0 } else { 0.0 },
+        Some(Message::PlayTrack(track_id.to_string())),
+        move |_look| main_row.into(),
+    );
 
     let plus = add_to_playlist_button(app, track_id, true, true);
     let play_icon = if playing { icons::PAUSE_FILLED } else { icons::PLAY_FILLED };
-    let play_btn = button(icon(play_icon, 14.0, c(if is_current { g.accent_contrast } else { g.text })))
-        .width(28)
-        .height(28)
-        .padding(7)
-        .on_press(Message::PlayPause)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(c(if is_current {
-                    g.accent
-                } else if hovered {
-                    g.accent_soft
-                } else {
-                    g.row
-                }))),
-                text_color: c(if is_current {
-                    g.accent_contrast
-                } else if hovered {
-                    g.accent
-                } else {
-                    g.text
-                }),
-                border: Border {
-                    color: if is_current {
-                        Color::TRANSPARENT
-                    } else if hovered {
-                        c(g.accent)
-                    } else {
-                        c(g.border)
-                    },
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: if is_current {
-                    Shadow {
-                        color: c(g.accent_glow),
-                        offset: Vector::new(0.0, 0.0),
-                        blur_radius: 14.0,
-                    }
-                } else {
-                    Shadow::default()
-                },
-                snap: true,
-            }
-        });
+    let play_btn = circular_action_button(
+        app,
+        format!("home-play-{track_id}"),
+        play_icon,
+        13.5,
+        RowIconKind::Neutral,
+        is_current,
+        true,
+        Some(Message::PlayPause),
+    );
 
     let row_content = container(
         row![container(main).width(Fill), plus, play_btn]
@@ -340,79 +296,64 @@ fn glass_home(app: &App) -> Element<'_, Message> {
         .font(sans())
         .color(c(g.text_muted)),
         row![
-            button(
-                row![
-                    icon(icons::SEARCH, 16.0, c(g.accent_contrast)),
-                    iced::widget::text("Search YouTube")
-                        .size(13.0)
-                        .font(sans_weight(iced::font::Weight::Medium))
-                        .color(c(g.accent_contrast)),
-                ]
-                .spacing(t.s(0.5))
-                .align_y(Alignment::Center),
-            )
-            .padding(iced::Padding {
-                top: t.s(0.55),
-                right: t.s(1.0),
-                bottom: t.s(0.55),
-                left: t.s(1.0),
-            })
-            .on_press(Message::Route(Route::Search))
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(c(g.accent))),
-                text_color: c(g.accent_contrast),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
+            anim_button(
+                app,
+                "home-hero-search",
+                AnimButtonKind::Primary,
+                false,
+                true,
+                iced::Padding {
+                    top: t.s(0.55),
+                    right: t.s(1.0),
+                    bottom: t.s(0.55),
+                    left: t.s(1.0),
                 },
-                shadow: Shadow {
-                    color: c(g.accent_glow),
-                    offset: Vector::new(0.0, 8.0),
-                    blur_radius: 28.0,
+                Length::Shrink,
+                Length::Shrink,
+                999.0,
+                Some(Message::Route(Route::Search)),
+                move |look| {
+                    row![
+                        icon(icons::SEARCH, 16.0, c(look.fg)),
+                        iced::widget::text("Search YouTube")
+                            .size(13.0)
+                            .font(sans_weight(iced::font::Weight::Medium))
+                            .color(c(look.fg)),
+                    ]
+                    .spacing(t.s(0.5))
+                    .align_y(Alignment::Center)
+                    .into()
                 },
-                snap: true,
-            }),
-            button(
-                row![
-                    icon(icons::LIBRARY, 16.0, c(g.text)),
-                    iced::widget::text("Open Library")
-                        .size(13.0)
-                        .font(sans_weight(iced::font::Weight::Medium))
-                        .color(c(g.text)),
-                ]
-                .spacing(t.s(0.5))
-                .align_y(Alignment::Center),
-            )
-            .padding(iced::Padding {
-                top: t.s(0.55),
-                right: t.s(1.0),
-                bottom: t.s(0.55),
-                left: t.s(1.0),
-            })
-            .on_press(Message::Route(Route::Library))
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(c(if hovered {
-                        g.row_hover
-                    } else {
-                        g.row
-                    }))),
-                    text_color: c(g.text),
-                    border: Border {
-                        color: c(g.border_strong),
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: c(g.highlight),
-                        offset: Vector::new(0.0, 1.0),
-                        blur_radius: 0.0,
-                    },
-                    snap: true,
-                }
-            }),
+            ),
+            anim_button(
+                app,
+                "home-hero-library",
+                AnimButtonKind::Pill,
+                false,
+                true,
+                iced::Padding {
+                    top: t.s(0.55),
+                    right: t.s(1.0),
+                    bottom: t.s(0.55),
+                    left: t.s(1.0),
+                },
+                Length::Shrink,
+                Length::Shrink,
+                999.0,
+                Some(Message::Route(Route::Library)),
+                move |look| {
+                    row![
+                        icon(icons::LIBRARY, 16.0, c(look.fg)),
+                        iced::widget::text("Open Library")
+                            .size(13.0)
+                            .font(sans_weight(iced::font::Weight::Medium))
+                            .color(c(look.fg)),
+                    ]
+                    .spacing(t.s(0.5))
+                    .align_y(Alignment::Center)
+                    .into()
+                },
+            ),
         ]
         .spacing(t.s(0.625))
         .padding(iced::Padding {
@@ -751,26 +692,19 @@ fn terminal_home(app: &App) -> Element<'_, Message> {
         ]
         .spacing(t.s(0.5))
         .width(Fill);
-        button(body)
-            .width(Fill)
-            .height(Fill)
-            .padding(t.s(1.0))
-            .on_press(Message::Route(route))
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(c(if hovered { t.hover } else { t.panel }))),
-                    text_color: c(t.text),
-                    border: Border {
-                        color: c(if hovered { t.border_bright } else { t.border }),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            })
-            .into()
+        anim_button(
+            app,
+            &format!("home-terminal-card-{code}"),
+            AnimButtonKind::Card,
+            false,
+            true,
+            t.s(1.0).into(),
+            Fill,
+            Fill,
+            0.0,
+            Some(Message::Route(route)),
+            move |_look| body.into(),
+        )
     }))
     .spacing(t.s(0.75))
     .width(Fill)
@@ -816,15 +750,15 @@ fn terminal_home(app: &App) -> Element<'_, Message> {
                     .into()
             };
             let play_label = if is_current && is_playing { "[ Pause ]" } else { "[ Play ]" };
-            let play_btn = button(
-                iced::widget::text(play_label)
-                    .size(t.xs())
-                    .font(regular())
-                    .color(c(t.text)),
-            )
-            .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-            .on_press(Message::PlayPause)
-            .style(move |_, status| btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status));
+            let play_btn = anim_pill_button(
+                app,
+                &format!("home-terminal-play-{}", track.id),
+                play_label,
+                AnimButtonKind::Subtle,
+                false,
+                true,
+                Some(Message::PlayPause),
+            );
             let row_content = container(
                 row![
                     container(idx_el).width(t.s(2.0)),

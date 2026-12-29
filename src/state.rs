@@ -34,6 +34,7 @@ use crate::persistence::{
     LibraryStore, load_library, load_settings, migrate_legacy_sources, save_library, save_settings,
 };
 use crate::settings::{AppSettings, FLAT_EQUALIZER_GAINS};
+use crate::settings::EQUALIZER_PRESETS;
 use crate::theme::{APP_VERSION, ThemeId, Tokens, UiMode};
 use crate::ui::visualizer::VisualizerState;
 use iced::futures::channel::mpsc;
@@ -925,6 +926,92 @@ impl App {
         // theme, Glass/Terminal mode, and Glass Effects changes.
         self.refresh_glass_snapshot();
         crate::ui::lyrics_view::schedule_lyrics_layout_prewarm(self);
+        let snap = !self.booted;
+        self.sync_ui_anim_targets(snap);
+    }
+
+    pub fn sync_ui_anim_targets(&mut self, snap: bool) {
+        let mut pairs: Vec<(String, f32)> = Vec::new();
+        let mut push = |id: String, value: f32| pairs.push((id, value));
+        push("state:toggle-visualization".into(), self.settings.visualization_enabled as u8 as f32);
+        push("state:toggle-normalization".into(), self.settings.volume_normalization_enabled as u8 as f32);
+        push("state:toggle-discord".into(), self.settings.discord_enabled as u8 as f32);
+        push("state:toggle-ytdlp".into(), self.settings.plugins.yt_dlp as u8 as f32);
+        push("state:toggle-lyrics-overlay".into(), self.settings.plugins.lyrics_overlay as u8 as f32);
+        push("state:toggle-equalizer".into(), self.settings.equalizer_enabled as u8 as f32);
+        push("state:toggle-animations".into(), self.settings.animations_enabled as u8 as f32);
+        push("state:toggle-glass-effects".into(), self.settings.glass_effects as u8 as f32);
+        push("state:lyrics-script".into(), (self.settings.lyrics_display_mode == "romanized") as u8 as f32);
+        push("state:shuffle".into(), self.shuffle as u8 as f32);
+        push("state:repeat-active".into(), (self.repeat != RepeatMode::Off) as u8 as f32);
+        push("state:repeat-one".into(), (self.repeat == RepeatMode::One) as u8 as f32);
+        let liked_current = self
+            .current
+            .as_ref()
+            .map(|t| self.is_track_liked(&t.id))
+            .unwrap_or(false);
+        push("active:dock-shuffle".into(), self.shuffle as u8 as f32);
+        push("active:dock-repeat".into(), (self.repeat != RepeatMode::Off) as u8 as f32);
+        push("active:dock-queue".into(), self.queue_drawer_open as u8 as f32);
+        push("active:dock-like".into(), liked_current as u8 as f32);
+        push("active:dock-lyrics".into(), self.lyrics.open as u8 as f32);
+        push("active:dock-full".into(), self.full_mode_open as u8 as f32);
+        push("active:filter-liked".into(), self.liked_only as u8 as f32);
+        push("active:seg-lyrics-original".into(), (self.settings.lyrics_display_mode == "original") as u8 as f32);
+        push("active:seg-lyrics-romanized".into(), (self.settings.lyrics_display_mode == "romanized") as u8 as f32);
+        push("active:seg-ui-glass".into(), (self.settings.ui_mode == UiMode::Glass) as u8 as f32);
+        push("active:seg-ui-terminal".into(), (self.settings.ui_mode == UiMode::Terminal) as u8 as f32);
+        push("active:seg-titlebar-custom".into(), (self.settings.title_bar_mode == "custom") as u8 as f32);
+        push("active:seg-titlebar-native".into(), (self.settings.title_bar_mode == "native") as u8 as f32);
+        push("active:marketplace-tab-plugins".into(), (self.marketplace_tab == MarketplaceTab::Plugins) as u8 as f32);
+        push("active:marketplace-tab-themes".into(), (self.marketplace_tab == MarketplaceTab::Themes) as u8 as f32);
+        push("active:search-tab-music".into(), (self.search_mode == SearchMode::Music) as u8 as f32);
+        push("active:search-tab-external".into(), (self.search_mode == SearchMode::External) as u8 as f32);
+        for theme in ThemeId::ALL {
+            let name = match theme {
+                ThemeId::Green => "green",
+                ThemeId::Cool => "cool",
+                ThemeId::Amber => "amber",
+                ThemeId::Crimson => "crimson",
+                ThemeId::Violet => "violet",
+                ThemeId::Paper => "paper",
+            };
+            push(format!("active:theme-card-{name}"), (self.settings.theme == theme) as u8 as f32);
+        }
+        for (id, _, _) in EQUALIZER_PRESETS {
+            push(format!("active:eq-preset-{id}"), (self.settings.equalizer_preset == id) as u8 as f32);
+        }
+        if let Some(results) = &self.search_results {
+            for item in results {
+                push(
+                    format!("active:search-select-{}", item.id),
+                    self.download_selected.iter().any(|selected| selected.id == item.id) as u8 as f32,
+                );
+            }
+        }
+        let device_sel = self.settings.audio_output_device_id.clone();
+        push("active:device-default".into(), device_sel.is_none() as u8 as f32);
+        if let Some(output) = &self.audio_output {
+            for device in &output.devices {
+                push(
+                    format!("active:device-{}", device.id),
+                    (device_sel.as_deref() == Some(device.id.as_str())) as u8 as f32,
+                );
+            }
+        }
+        for (id, value) in pairs {
+            let key = id.clone();
+            set_anim_target_value(
+                &mut self.anim_targets,
+                &mut self.anim_values,
+                id,
+                value,
+                self.settings.animations_enabled,
+            );
+            if snap {
+                self.anim_values.insert(key, value);
+            }
+        }
     }
 
     fn overlay_glass_active(&self) -> bool {
@@ -1965,17 +2052,20 @@ impl App {
             Message::VolumeChanged(value) => self.set_volume(value),
             Message::ToggleShuffle => {
                 self.shuffle = !self.shuffle;
+                self.sync_ui_anim_targets(false);
                 self.rebuild_play_order();
                 let save = self.spawn_library_save();
                 save
             }
             Message::CycleRepeat => {
                 self.repeat = self.repeat.next();
+                self.sync_ui_anim_targets(false);
                 self.spawn_library_save()
             }
             Message::LibraryFilterChanged(value) => {
                 self.library_filter = value;
                 self.library_visible_count = 100;
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::LibraryShowMore => {
@@ -1984,6 +2074,7 @@ impl App {
             }
             Message::HomeFilterChanged(value) => {
                 self.home_filter = value;
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::ImportRequested(kind) => {
@@ -2429,6 +2520,7 @@ impl App {
                     Ok(state) => {
                         self.audio_output = Some(state);
                         self.audio_output_error = None;
+                        self.sync_ui_anim_targets(false);
                     }
                     Err(error) => {
                         self.audio_output_error = Some(error);
@@ -2451,6 +2543,7 @@ impl App {
                         self.settings.audio_output_device_name = None;
                     }
                 }
+                self.sync_ui_anim_targets(false);
                 let save = self.spawn_settings_save();
                 let audio = Arc::clone(&self.audio);
                 let task = Task::perform(
@@ -2589,12 +2682,14 @@ impl App {
             Message::OpenLyrics => {
                 self.clear_hover_targets();
                 self.lyrics.open = true;
+                self.sync_ui_anim_targets(false);
                 self.refresh_glass_snapshot();
                 self.ensure_lyrics_loaded(false)
             }
             Message::CloseLyrics => {
                 self.clear_hover_targets();
                 self.lyrics.open = false;
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::LyricsRetry => {
@@ -2656,12 +2751,14 @@ impl App {
             Message::OpenFullMode => {
                 self.clear_hover_targets();
                 self.full_mode_open = true;
+                self.sync_ui_anim_targets(false);
                 self.visualizer.reset();
                 self.ensure_lyrics_loaded(false)
             }
             Message::CloseFullMode => {
                 self.clear_hover_targets();
                 self.full_mode_open = false;
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::Frame => {
@@ -2807,6 +2904,7 @@ impl App {
                 self.search_notice = None;
                 self.search_loading = false;
                 self.search_request_id = self.search_request_id.saturating_add(1);
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::SearchQueryChanged(value) => {
@@ -2831,6 +2929,7 @@ impl App {
                             .map(|item| (item.id.clone(), item.thumbnail.clone()))
                             .collect::<Vec<_>>();
                         self.search_results = Some(results);
+                        self.sync_ui_anim_targets(false);
                         self.thumbnail_urls_task(thumbs)
                     }
                     Err(error) => {
@@ -2900,6 +2999,7 @@ impl App {
                     self.download_selected.push(item);
                     self.queue_status = QueueStatus::Idle;
                 }
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::RemoveDownloadSelection(id) => {
@@ -2908,6 +3008,7 @@ impl App {
                 }
                 self.download_selected.retain(|item| item.id != id);
                 self.download_jobs.remove(&id);
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::ClearDownloadSelection => {
@@ -2920,6 +3021,7 @@ impl App {
                 self.download_cancel_flag.store(false, Ordering::Relaxed);
                 self.download_current_id = None;
                 self.queue_status = QueueStatus::Idle;
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::ToggleDownloadQueue => {
@@ -3142,16 +3244,19 @@ impl App {
             }
             Message::MarketplaceTabChanged(tab) => {
                 self.marketplace_tab = tab;
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::OpenMarketplaceThemes => {
                 self.route = Route::Marketplace;
                 self.marketplace_tab = MarketplaceTab::Themes;
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::OpenMarketplacePlugins => {
                 self.route = Route::Marketplace;
                 self.marketplace_tab = MarketplaceTab::Plugins;
+                self.sync_ui_anim_targets(false);
                 Task::none()
             }
             Message::JamCreate => {
@@ -3218,7 +3323,7 @@ impl App {
             Message::CloseContextMenu => { self.clear_hover_targets(); self.context_menu=None; Task::none() }
             Message::ContextLike => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.toggle_liked(&id)).unwrap_or_else(Task::none) }
             Message::ContextPlay => { let Some(m)=self.context_menu.take() else {return Task::none();}; if self.tracks.iter().any(|t|t.id==m.track_id){self.play_track_by_id(&m.track_id)}else{self.download_single_internal(&m.track_id)} }
-            Message::ToggleLikeTrack(id) => self.toggle_liked(&id),
+            Message::ToggleLikeTrack(id) => { let task = self.toggle_liked(&id); self.sync_ui_anim_targets(false); task }
             Message::ContextPlayNext => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.push_queue_entry(&id,true)).unwrap_or_else(Task::none) }
             Message::ContextAddToQueue => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.push_queue_entry(&id,false)).unwrap_or_else(Task::none) }
             Message::ContextAddToPlaylist => { if let Some(m)=self.context_menu.take(){self.clear_hover_targets();self.playlist_picker_track=Some(m.track_id);} Task::none() }
@@ -3227,7 +3332,7 @@ impl App {
             Message::ContextTrackDetails => { if let Some(m)=self.context_menu.take(){self.inspect_track_id=None; self.route=Route::Track(m.track_id);} Task::none() }
             Message::ContextOpenLocation => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id){ if let Some(dir)=t.file_path.as_ref().and_then(|p| PathBuf::from(p).parent().map(|p|p.to_path_buf())){ open_external_path(&dir.to_string_lossy(), false); } else { self.push_toast("No local file is available for this track.".to_string()); } } } Task::none() }
             Message::ContextCopyTitleArtist => { if let Some(m)=self.context_menu.take(){ if let Some(t)=self.tracks.iter().find(|t|t.id==m.track_id).cloned().or_else(|| self.current.clone().filter(|t|t.id==m.track_id)){ let text=format!("{} – {}",t.title,t.author); self.push_toast("Copied title and artist.".to_string()); return iced::clipboard::write::<Message>(text); } } Task::none() }
-            Message::ToggleQueueDrawer => { self.clear_hover_targets(); self.queue_drawer_open=!self.queue_drawer_open; if self.queue_drawer_open { self.refresh_glass_snapshot(); self.last_anim_at = None; } self.anim_targets.insert("drawer".to_string(), if self.queue_drawer_open {1.0} else {0.0}); Task::none() }
+            Message::ToggleQueueDrawer => { self.clear_hover_targets(); self.queue_drawer_open=!self.queue_drawer_open; self.sync_ui_anim_targets(false); if self.queue_drawer_open { self.refresh_glass_snapshot(); self.last_anim_at = None; } self.anim_targets.insert("drawer".to_string(), if self.queue_drawer_open {1.0} else {0.0}); Task::none() }
             Message::AnimHover { id, on } => {
                 apply_hover_event(
                     &mut self.anim_targets,
@@ -3240,15 +3345,15 @@ impl App {
                 );
                 Task::none()
             }
-            Message::CloseQueueDrawer => { self.clear_hover_targets(); self.queue_drawer_open=false; self.anim_targets.insert("drawer".to_string(), 0.0); Task::none() }
+            Message::CloseQueueDrawer => { self.clear_hover_targets(); self.queue_drawer_open=false; self.sync_ui_anim_targets(false); self.anim_targets.insert("drawer".to_string(), 0.0); Task::none() }
             Message::QueueMove { entry_id, direction } => { self.clear_hover_targets(); if let Some(i)=self.queue.iter().position(|e|e.entry_id==entry_id){ let target=if direction<0 {i.saturating_sub(1)} else {(i+1).min(self.queue.len().saturating_sub(1))}; if target!=i { let e=self.queue.remove(i); self.queue.insert(target,e); self.rebuild_play_order(); } } Task::none() }
             Message::QueueRemove(id) => { self.clear_hover_targets(); self.queue.retain(|e|e.entry_id!=id); self.rebuild_play_order(); Task::none() }
             Message::QueueClear => { self.clear_hover_targets(); self.queue.clear(); self.play_order.clear(); self.queue_playlist_id=None; self.current_entry_id=None; self.push_toast("Queue cleared.".to_string()); Task::none() }
             Message::PlayQueueEntry(id) => { if let Some(e)=self.queue.iter().find(|e|e.entry_id==id).cloned(){ self.start_queue_entry(e) } else { Task::none() } }
             Message::PlayNextTrack(id) => self.push_queue_entry(&id,true),
             Message::AddTrackToQueue(id) => self.push_queue_entry(&id,false),
-            Message::CycleLibrarySort => { self.library_sort=self.library_sort.next(); self.library_visible_count=100; self.push_toast(format!("Sorted by {}",self.library_sort.label())); Task::none() }
-            Message::ToggleLikedFilter => { self.liked_only=!self.liked_only; self.library_visible_count=100; Task::none() }
+            Message::CycleLibrarySort => { self.library_sort=self.library_sort.next(); self.library_visible_count=100; self.sync_ui_anim_targets(false); self.push_toast(format!("Sorted by {}",self.library_sort.label())); Task::none() }
+            Message::ToggleLikedFilter => { self.liked_only=!self.liked_only; self.library_visible_count=100; self.sync_ui_anim_targets(false); Task::none() }
             Message::CycleSleepTimer => { self.sleep_timer=match self.sleep_timer { SleepTimer::Off=>SleepTimer::Minutes{minutes:15,ends_at:Instant::now()+Duration::from_secs(900)}, SleepTimer::Minutes{minutes:15,..}=>SleepTimer::Minutes{minutes:30,ends_at:Instant::now()+Duration::from_secs(1800)}, SleepTimer::Minutes{minutes:30,..}=>SleepTimer::Minutes{minutes:45,ends_at:Instant::now()+Duration::from_secs(2700)}, SleepTimer::Minutes{minutes:45,..}=>SleepTimer::Minutes{minutes:60,ends_at:Instant::now()+Duration::from_secs(3600)}, SleepTimer::Minutes{..}=>SleepTimer::EndOfTrack, SleepTimer::EndOfTrack=>SleepTimer::Off }; self.push_toast(format!("Sleep timer: {}",self.sleep_timer_label())); Task::none() }
             Message::ToggleShortcuts => { self.clear_hover_targets(); self.shortcuts_open=!self.shortcuts_open; if self.shortcuts_open { self.refresh_glass_snapshot(); } Task::none() }
             Message::CloseShortcuts => { self.clear_hover_targets(); self.shortcuts_open=false; Task::none() }
@@ -4058,8 +4163,13 @@ impl App {
 
     pub fn anim_active(&self) -> bool {
         if !self.settings.animations_enabled { return false; }
-        self.anim_values.iter().any(|(k, v)| (self.anim_targets.get(k).copied().unwrap_or(0.0) - v).abs() > 0.004)
-            || (self.nav_pill_target() - self.nav_pill).abs() > 0.002
+        let mut ids: HashSet<&String> = self.anim_targets.keys().collect();
+        ids.extend(self.anim_values.keys());
+        ids.into_iter().any(|k| {
+            let target = self.anim_targets.get(k).copied().unwrap_or(0.0);
+            let value = self.anim_values.get(k).copied().unwrap_or(0.0);
+            (target - value).abs() > 0.0015
+        }) || (self.nav_pill_target() - self.nav_pill).abs() > 0.002
     }
 
     fn nav_pill_target(&self) -> f32 {
@@ -4083,14 +4193,11 @@ impl App {
         for key in keys {
             let target = self.anim_targets.get(&key).copied().unwrap_or(0.0);
             let current = self.anim_values.get(&key).copied().unwrap_or(0.0);
-            let mut next = smooth_dt(current, target, dt, 0.045);
-            if (target - next).abs() < 0.001 { next = target; }
+            let next = converge_anim(current, target, dt);
             self.anim_values.insert(key, next);
         }
         let pill_target = self.nav_pill_target();
-        let mut next_pill = smooth_dt(self.nav_pill, pill_target, dt, 0.065);
-        if (pill_target - next_pill).abs() < 0.001 { next_pill = pill_target; }
-        self.nav_pill = next_pill;
+        self.nav_pill = converge_anim_tau(self.nav_pill, pill_target, dt, 0.065);
     }
 
     fn compute_pending_version(&self) -> Option<String> {
@@ -4953,6 +5060,18 @@ pub fn smooth_dt(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
     current + (target - current) * alpha
 }
 
+pub fn converge_anim_tau(current: f32, target: f32, dt: f32, tau: f32) -> f32 {
+    let mut next = smooth_dt(current, target, dt, tau);
+    if (target - next).abs() < 0.001 {
+        next = target;
+    }
+    next
+}
+
+pub fn converge_anim(current: f32, target: f32, dt: f32) -> f32 {
+    converge_anim_tau(current, target, dt, 0.045)
+}
+
 
 pub fn set_anim_target_value(
     targets: &mut HashMap<String, f32>,
@@ -4976,6 +5095,23 @@ pub fn apply_hover_event(
     on: bool,
     animations_enabled: bool,
 ) {
+    if id.starts_with("playlist-row-") {
+        keys.insert(id.clone());
+        if on {
+            let previous_rows: Vec<String> = keys
+                .iter()
+                .filter(|key| key.starts_with("playlist-row-") && **key != id)
+                .cloned()
+                .collect();
+            for row_key in previous_rows {
+                set_anim_target_value(targets, values, row_key, 0.0, animations_enabled);
+            }
+            set_anim_target_value(targets, values, id, 1.0, animations_enabled);
+        } else {
+            set_anim_target_value(targets, values, id, 0.0, animations_enabled);
+        }
+        return;
+    }
     if on {
         keys.insert(id.clone());
         if let Some(prev) = active.take() {
@@ -5015,6 +5151,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn button_and_toggle_animation_converges_and_disabled_settles_instantly() {
+        let mut value = 0.0_f32;
+        let mut frames = 0;
+        while value != 1.0 && frames < 240 {
+            value = converge_anim(value, 1.0, 1.0 / 75.0);
+            frames += 1;
+        }
+        assert_eq!(value, 1.0, "animated toggle/button value must settle exactly on target");
+        assert!(frames < 120, "settles promptly: {frames} frames");
+        let mut back = value;
+        for _ in 0..240 {
+            back = converge_anim(back, 0.0, 1.0 / 75.0);
+        }
+        assert_eq!(back, 0.0);
+        // With animations disabled, target updates write the final value immediately.
+        let mut targets = HashMap::new();
+        let mut values = HashMap::new();
+        set_anim_target_value(&mut targets, &mut values, "state:toggle-animations".into(), 1.0, false);
+        assert_eq!(targets.get("state:toggle-animations"), Some(&1.0));
+        assert_eq!(values.get("state:toggle-animations"), Some(&1.0));
+        set_anim_target_value(&mut targets, &mut values, "hover:pause".into(), 1.0, false);
+        assert_eq!(values.get("hover:pause"), Some(&1.0));
+        clear_hover_state(&mut targets, &mut values, &mut None, &mut HashSet::from(["hover:pause".to_string()]), false);
+        assert_eq!(values.get("hover:pause"), Some(&0.0));
+    }
+
+    #[test]
     fn reorder_hover_clear_prevents_stuck_glow_targets() {
         let mut targets = HashMap::new();
         let mut values = HashMap::new();
@@ -5022,15 +5185,14 @@ mod tests {
         let mut keys = HashSet::new();
         let up = "playlist-up-p-e1".to_string();
         let down = "playlist-down-p-e1".to_string();
-        let row = "playlist-row-p-e1".to_string();
         apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, up.clone(), true, true);
         assert_eq!(targets.get(&up), Some(&1.0));
         assert_eq!(active.as_deref(), Some(up.as_str()));
         // Entering another control logically releases the previous one while its value fades.
-        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, row.clone(), true, true);
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, down.clone(), true, true);
         assert_eq!(targets.get(&up), Some(&0.0));
-        assert_eq!(targets.get(&row), Some(&1.0));
-        assert_eq!(active.as_deref(), Some(row.as_str()));
+        assert_eq!(targets.get(&down), Some(&1.0));
+        assert_eq!(active.as_deref(), Some(down.as_str()));
         values.insert(up.clone(), 0.8);
         clear_hover_state(&mut targets, &mut values, &mut active, &mut keys, true);
         assert!(active.is_none());
@@ -5038,10 +5200,10 @@ mod tests {
         assert!(values.get(&up).copied().unwrap_or(0.0) > 0.0, "fade-out value is retained for dt interpolation");
         // Moving up then back down / deleting / changing route / unfocusing all clear every hover key.
         for _ in 0..2 {
+            apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, up.clone(), true, true);
             apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, down.clone(), true, true);
-            apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, row.clone(), true, true);
-            assert_eq!(targets.get(&row), Some(&1.0));
-            assert_eq!(targets.get(&down), Some(&0.0));
+            assert_eq!(targets.get(&down), Some(&1.0));
+            assert_eq!(targets.get(&up), Some(&0.0));
             clear_hover_state(&mut targets, &mut values, &mut active, &mut keys, true);
             assert!(active.is_none());
             assert!(targets.values().all(|v| *v == 0.0));
@@ -5053,6 +5215,21 @@ mod tests {
         assert!(active.is_none());
         assert!(targets.values().all(|v| *v == 0.0));
         assert!(values.values().all(|v| *v == 0.0));
+        // Playlist row wrappers are passive container hovers: entering a row after its
+        // child button must not clear the child control's active hover target.
+        let row_a = "playlist-row-p-e1".to_string();
+        let row_b = "playlist-row-p-e2".to_string();
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, up.clone(), true, true);
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, row_a.clone(), true, true);
+        assert_eq!(active.as_deref(), Some(up.as_str()));
+        assert_eq!(targets.get(&up), Some(&1.0));
+        assert_eq!(targets.get(&row_a), Some(&1.0));
+        apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, row_b.clone(), true, true);
+        assert_eq!(targets.get(&row_a), Some(&0.0));
+        assert_eq!(targets.get(&row_b), Some(&1.0));
+        assert_eq!(active.as_deref(), Some(up.as_str()));
+        clear_hover_state(&mut targets, &mut values, &mut active, &mut keys, true);
+        assert!(targets.values().all(|v| *v == 0.0));
         // Stale exits cannot clear a newly active hover key.
         apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, up.clone(), true, true);
         apply_hover_event(&mut targets, &mut values, &mut active, &mut keys, down.clone(), true, true);

@@ -2,7 +2,8 @@ use iced::widget::{button, column, container, row, space, stack};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow};
 use crate::state::{App, ContextSource, Message};
 use crate::theme::{Rgba, UiMode};
-use crate::ui::common::{btn_style, ButtonKind, c, frosted_surface, txt, ui_regular};
+use crate::ui::common::{c, frosted_surface, txt, ui_regular};
+use crate::ui::widgets::{anim_button, AnimButtonKind};
 
 pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     let menu = app.context_menu.as_ref()?;
@@ -17,13 +18,26 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
         t.danger.mix(t.text_bright, 0.25)
     };
     let item = |label: String, msg: Message, danger: bool| -> Element<'_, Message> {
-        button(txt(label, 12.0, if danger { danger_color } else if glass { g.text } else { t.text }, ui_regular(mode)))
-            .width(Fill).padding(if glass { [7, 10] } else { [5, 9] }).on_press(msg)
-            .style(move |_, status| { let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                if glass { button::Style { background: Some(Background::Color(c(if hovered { g.row_hover } else { Rgba::rgba(0,0,0,0.0) }))), text_color: c(if danger { danger_color } else { g.text }), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 8.0.into() }, shadow: Shadow::default(), snap: true } }
-                else { let mut s = btn_style(t, mode, ButtonKind::Ghost, status); s.background = if hovered { Some(Background::Color(c(t.hover))) } else { None }; if danger { s.text_color = c(danger_color); } s } })
-            .into()
+        let id = format!("context-{}-{}", if danger { "danger" } else { "item" }, label);
+        anim_button(
+            app,
+            &id,
+            if danger { AnimButtonKind::Danger } else { AnimButtonKind::Ghost },
+            false,
+            true,
+            if glass {
+                iced::Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 }
+            } else {
+                iced::Padding { top: 5.0, right: 9.0, bottom: 5.0, left: 9.0 }
+            },
+            Fill,
+            Length::Shrink,
+            if glass { 8.0 } else { 0.0 },
+            Some(msg),
+            move |look| txt(label.clone(), 12.0, look.fg, ui_regular(mode)),
+        )
     };
+
     let mut rows: Vec<Element<'_, Message>> = vec![
         item(if liked { "♥  Unlike (remove from Liked)".into() } else { "♡  Like (add to Liked)".into() }, Message::ContextLike, false),
         item("▶  Play".into(), Message::ContextPlay, false),

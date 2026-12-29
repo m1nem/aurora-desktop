@@ -7,6 +7,7 @@ use crate::theme::{APP_VERSION, Tokens, UiMode};
 use crate::ui::common::{
     btn_style, ButtonKind, c, icon, logo_mark, regular, sans, sans_weight, weight,
 };
+use crate::ui::widgets::{anim_button, anim_pill_button, AnimButtonKind};
 
 fn nav_active_index(app: &App) -> Option<usize> {
     app.route.sidebar_index()
@@ -128,37 +129,51 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
         let dot: Element<'_, Message> = if active {
             container(space()).width(6).height(6).style(move |_| container::Style { background: Some(Background::Color(c(g.accent))), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() }, shadow: Shadow { color: c(g.accent_glow), offset: Vector::new(0.0,0.0), blur_radius: 10.0 }, ..Default::default() }).into()
         } else { space().width(0).into() };
-        let key = format!("nav-{idx}");
-        let hover_t = if app.settings.animations_enabled { app.anim_value(&key).clamp(0.0, 1.0) } else { 0.0 };
-        let content = container(
-            row![
-                icon(icon_bytes, 16.0, c(icon_color)),
-                iced::widget::text(*title).size(13.0).font(font).color(c(color)),
-                space().width(Fill),
-                dot,
-            ]
-            .spacing(t.s(0.75))
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .height(Fill)
-        .align_y(Alignment::Center);
-        let btn = button(content)
-            .width(Fill)
-            .height(Length::Fixed(row_h))
-            .padding(iced::Padding { top: 0.0, right: t.s(0.75), bottom: 0.0, left: t.s(0.75) })
-            .on_press(Message::Route(route.clone()))
-            .style(move |_, _| button::Style {
-                background: if !active && hover_t > 0.01 { Some(Background::Color(c(g.row.with_alpha(0.65 * hover_t)))) } else { None },
-                text_color: c(color),
-                border: Border::default(),
-                shadow: Shadow::default(),
-                snap: true,
-            });
-        let wrapped = iced::widget::mouse_area(btn)
-            .on_enter(Message::AnimHover { id: key.clone(), on: true })
-            .on_exit(Message::AnimHover { id: key, on: false });
-        nav_rows.push(wrapped.into());
+        let nav_id = format!("sidebar-nav-{idx}");
+        let nav_el = anim_button(
+            app,
+            &nav_id,
+            AnimButtonKind::Ghost,
+            false,
+            true,
+            iced::Padding {
+                top: 0.0,
+                right: t.s(0.75),
+                bottom: 0.0,
+                left: t.s(0.75),
+            },
+            Fill,
+            Length::Fixed(row_h),
+            if app.settings.ui_mode == UiMode::Glass { 14.0 } else { 0.0 },
+            Some(Message::Route(route.clone())),
+            move |look| {
+                let fg = if active {
+                    color
+                } else {
+                    color.mix(g.text, look.hover)
+                };
+                let ifg = if active {
+                    icon_color
+                } else {
+                    icon_color.mix(g.accent, look.hover * 0.6)
+                };
+                container(
+                    row![
+                        icon(icon_bytes, 16.0, c(ifg)),
+                        iced::widget::text(*title).size(13.0).font(font).color(c(fg)),
+                        space().width(Fill),
+                        dot,
+                    ]
+                    .spacing(t.s(0.75))
+                    .align_y(Alignment::Center),
+                )
+                .width(Fill)
+                .height(Fill)
+                .align_y(Alignment::Center)
+                .into()
+            },
+        );
+        nav_rows.push(nav_el);
     }
     let nav = iced::widget::stack(vec![
         pill_layer,
@@ -168,116 +183,72 @@ fn glass_sidebar(app: &App) -> Element<'_, Message> {
             .into(),
     ]).width(Fill).height(Length::Fixed(NAV_ITEMS.len() as f32 * row_h));
 
-    let whats_new = button(
-        row![
-            icon(icons::SPARKLES, 14.0, c(g.accent)),
-            iced::widget::text("What's New")
-                .size(12.0)
-                .font(sans_weight(iced::font::Weight::Medium))
-                .color(c(g.text)),
-            space().width(Fill),
-            container(
-                iced::widget::text(format!("v{APP_VERSION}"))
-                    .size(10.0)
-                    .font(weight(iced::font::Weight::Medium))
-                    .color(c(g.text))
-            )
-            .padding([2, 7])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(c(g.row))),
-                border: Border {
-                    color: c(g.border),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                ..Default::default()
-            }),
-        ]
-        .spacing(t.s(0.5))
-        .align_y(Alignment::Center),
-    )
-    .width(Fill)
-    .padding(iced::Padding {
-        top: t.s(0.625),
-        right: t.s(0.75),
-        bottom: t.s(0.625),
-        left: t.s(0.75),
-    })
-    .on_press(Message::OpenChangelog)
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-            text_color: c(g.text),
-            border: Border {
-                color: c(if hovered { g.accent } else { g.border }),
-                width: 1.0,
-                radius: 16.0.into(),
-            },
-            shadow: Shadow {
-                color: c(g.highlight),
-                offset: Vector::new(0.0, 1.0),
-                blur_radius: 0.0,
-            },
-            snap: true,
-        }
-    });
+    let whats_new = anim_button(
+        app,
+        "sidebar-whats-new",
+        AnimButtonKind::Card,
+        false,
+        true,
+        iced::Padding {
+            top: t.s(0.625),
+            right: t.s(0.75),
+            bottom: t.s(0.625),
+            left: t.s(0.75),
+        },
+        Fill,
+        Length::Shrink,
+        16.0,
+        Some(Message::OpenChangelog),
+        move |look| {
+            row![
+                icon(icons::SPARKLES, 14.0, c(g.accent)),
+                iced::widget::text("What's New")
+                    .size(12.0)
+                    .font(sans_weight(iced::font::Weight::Medium))
+                    .color(c(look.fg)),
+                space().width(Fill),
+                container(
+                    iced::widget::text(format!("v{APP_VERSION}"))
+                        .size(10.0)
+                        .font(weight(iced::font::Weight::Medium))
+                        .color(c(look.fg)),
+                )
+                .padding([2, 7])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(g.row))),
+                    border: Border {
+                        color: c(g.border),
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            ]
+            .spacing(t.s(0.5))
+            .align_y(Alignment::Center)
+            .into()
+        },
+    );
 
-    let customize_pill = button(
-        row![
-            icon(icons::SPARKLES, 12.0, c(g.text)),
-            iced::widget::text("Customize")
-                .size(11.0)
-                .font(sans_weight(iced::font::Weight::Medium))
-                .color(c(g.text)),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
-    )
-    .padding(iced::Padding {
-        top: t.s(0.25),
-        right: t.s(0.65),
-        bottom: t.s(0.25),
-        left: t.s(0.65),
-    })
-    .on_press(Message::Route(crate::state::Route::Marketplace))
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(c(g.row))),
-            text_color: c(g.text),
-            border: Border {
-                color: c(if hovered { g.accent } else { g.border }),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    });
+    let customize_pill = anim_pill_button(
+        app,
+        "sidebar-customize",
+        "Customize",
+        AnimButtonKind::Pill,
+        false,
+        true,
+        Some(Message::Route(crate::state::Route::Marketplace)),
+    );
 
-    let dev_docs = button(
-        iced::widget::text("Dev Docs")
-            .size(10.0)
-            .font(sans())
-            .color(c(g.text_muted)),
-    )
-    .padding(0)
-    .on_press(Message::Route(crate::state::Route::Developers))
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: None,
-            text_color: if hovered {
-                c(g.text)
-            } else {
-                c(g.text_muted)
-            },
-            border: Border::default(),
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    });
+    let dev_docs = anim_pill_button(
+        app,
+        "sidebar-dev-docs",
+        "Dev Docs",
+        AnimButtonKind::Ghost,
+        false,
+        true,
+        Some(Message::Route(crate::state::Route::Developers)),
+    );
 
     let accent_dot = container(space())
         .width(Length::Fixed(10.0))
@@ -475,7 +446,6 @@ fn terminal_sidebar(app: &App) -> Element<'_, Message> {
     .spacing(t.s(0.25))
     .width(Fill);
 
-    // Wrap nav labels cleanly: the number column is fixed-width, label follows.
     let nav = column(
         NAV_ITEMS
             .iter()
@@ -483,102 +453,65 @@ fn terminal_sidebar(app: &App) -> Element<'_, Message> {
             .enumerate()
             .map(|(idx, ((num, label, _, _), route))| {
                 let active = active_idx == Some(idx);
-                let content = row![
-                    container(
-                        iced::widget::text(if active { ">" } else { " " })
-                            .size(t.xs())
-                            .font(weight(iced::font::Weight::Bold))
-                            .color(c(if active { t.invert_text } else { t.text_muted }))
-                    )
-                    .width(t.s(1.0)),
-                    iced::widget::text(*num)
-                        .size(t.xs())
-                        .font(regular())
-                        .color(c(if active { t.invert_text } else { t.text_dim })),
-                    iced::widget::text(*label)
-                        .size(t.xs())
-                        .font(if active {
-                            weight(iced::font::Weight::Semibold)
-                        } else {
-                            weight(iced::font::Weight::Medium)
-                        })
-                        .color(c(if active { t.invert_text } else { t.text_muted })),
-                ]
-                .spacing(t.s(0.375))
-                .align_y(Alignment::Center);
-
-                button(content)
-                    .width(Fill)
-                    .padding(iced::Padding {
+                let nav_id = format!("sidebar-term-nav-{idx}");
+                anim_button(
+                    app,
+                    &nav_id,
+                    AnimButtonKind::Segment,
+                    active,
+                    true,
+                    iced::Padding {
                         top: t.s(0.375),
                         right: t.s(0.5),
                         bottom: t.s(0.375),
                         left: t.s(0.5),
-                    })
-                    .on_press(Message::Route(route.clone()))
-                    .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        if active {
-                            button::Style {
-                                background: Some(Background::Color(c(t.invert_bg))),
-                                text_color: c(t.invert_text),
-                                border: Border {
-                                    color: c(t.border_bright),
-                                    width: 1.0,
-                                    radius: 0.0.into(),
-                                },
-                                shadow: Shadow::default(),
-                                snap: true,
-                            }
-                        } else {
-                            button::Style {
-                                background: None,
-                                text_color: c(if hovered { t.text_bright } else { t.text_muted }),
-                                border: Border {
-                                    color: if hovered { c(t.border) } else { Color::TRANSPARENT },
-                                    width: 1.0,
-                                    radius: 0.0.into(),
-                                },
-                                shadow: Shadow::default(),
-                                snap: true,
-                            }
-                        }
-                    })
-                    .into()
+                    },
+                    Fill,
+                    Length::Shrink,
+                    0.0,
+                    Some(Message::Route(route.clone())),
+                    move |look| {
+                        row![
+                            container(
+                                iced::widget::text(if active { ">" } else { " " })
+                                    .size(t.xs())
+                                    .font(weight(iced::font::Weight::Bold))
+                                    .color(c(look.fg))
+                            )
+                            .width(t.s(1.0)),
+                            iced::widget::text(*num)
+                                .size(t.xs())
+                                .font(regular())
+                                .color(c(look.fg)),
+                            iced::widget::text(*label)
+                                .size(t.xs())
+                                .font(if active {
+                                    weight(iced::font::Weight::Semibold)
+                                } else {
+                                    weight(iced::font::Weight::Medium)
+                                })
+                                .color(c(look.fg)),
+                        ]
+                        .spacing(t.s(0.375))
+                        .align_y(Alignment::Center)
+                        .into()
+                    },
+                )
             })
             .collect::<Vec<Element<'_, Message>>>(),
     )
     .spacing(t.s(0.25))
     .width(Fill);
-    let _ = nav;
 
-    let theme_label = button(
-        iced::widget::text(app.settings.theme.name())
-            .size(10.0)
-            .font(regular())
-            .color(c(t.text_muted)),
-    )
-    .padding(iced::Padding {
-        top: t.s(0.125),
-        right: t.s(0.5),
-        bottom: t.s(0.125),
-        left: t.s(0.5),
-    })
-    .on_press(Message::Route(crate::state::Route::Marketplace))
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: None,
-            text_color: c(if hovered { t.text_bright } else { t.text_muted }),
-            border: Border {
-                color: c(if hovered { t.border_bright } else { t.border }),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    });
+    let theme_label = anim_pill_button(
+        app,
+        "sidebar-theme",
+        app.settings.theme.name().to_string(),
+        AnimButtonKind::Ghost,
+        false,
+        true,
+        Some(Message::Route(crate::state::Route::Marketplace)),
+    );
 
     let theme_row = container(
         row![
@@ -598,37 +531,19 @@ fn terminal_sidebar(app: &App) -> Element<'_, Message> {
         left: 0.0,
     });
 
-    let link = |label: &'static str, msg: Message| -> Element<'static, Message> {
-        button(
-            iced::widget::text(label)
-                .size(10.0)
-                .font(regular())
-                .color(c(t.text_dim)),
-        )
-        .padding(0)
-        .on_press(msg)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: None,
-                text_color: c(if hovered { t.border_bright } else { t.text_dim }),
-                border: Border::default(),
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        })
-        .into()
+    let link = |id: &'static str, label: &'static str, msg: Message| -> Element<'_, Message> {
+        anim_pill_button(app, id, label, AnimButtonKind::Ghost, false, true, Some(msg))
     };
     let links_top = row![
-        link("[ CUSTOMIZE ]", Message::Route(crate::state::Route::Marketplace)),
+        link("sidebar-term-customize", "[ CUSTOMIZE ]", Message::Route(crate::state::Route::Marketplace)),
         space().width(Fill),
-        link("[ CHANGELOG ]", Message::OpenChangelog),
+        link("sidebar-term-changelog", "[ CHANGELOG ]", Message::OpenChangelog),
     ]
     .spacing(t.s(0.5))
     .width(Fill)
     .align_y(Alignment::Center);
     let links_bottom = row![
-        link("[ DEV DOCS ]", Message::Route(crate::state::Route::Developers)),
+        link("sidebar-term-dev-docs", "[ DEV DOCS ]", Message::Route(crate::state::Route::Developers)),
         space().width(Fill),
     ]
     .spacing(0)

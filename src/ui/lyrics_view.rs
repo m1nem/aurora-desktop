@@ -14,6 +14,9 @@ use crate::theme::{Rgba, Tokens, UiMode};
 use crate::ui::common::{
     ButtonKind, btn_style, c, panel_style, regular, scroll_style, txt, ui_regular, ui_weight,
 };
+use crate::ui::widgets::{
+    anim_button, anim_pill_button, anim_segmented_toggle, AnimButtonKind,
+};
 
 pub fn scroll_id() -> iced::widget::Id {
     iced::widget::Id::new("aurora-lyrics-scroll")
@@ -229,77 +232,21 @@ fn badge<'a>(
 }
 
 fn small_button<'a>(
-    t: Tokens,
-    mode: UiMode,
+    app: &'a App,
+    id: &str,
     label: impl Into<String>,
     msg: Message,
     primary: bool,
 ) -> Element<'a, Message> {
-    let glass = mode == UiMode::Glass;
-    let label = label.into();
-    button(
-        txt(
-            label,
-            if glass { t.s(0.6875) } else { t.s(0.625) },
-            if primary {
-                if glass { t.glass.accent_contrast } else { t.invert_text }
-            } else if glass {
-                t.glass.text_muted
-            } else {
-                t.text_muted
-            },
-            ui_regular(mode),
-        ),
+    anim_pill_button(
+        app,
+        id,
+        label,
+        if primary { AnimButtonKind::Primary } else { AnimButtonKind::Pill },
+        false,
+        true,
+        Some(msg),
     )
-    .padding(iced::Padding {
-        top: if glass { t.s(0.3125) } else { t.s(0.1875) },
-        right: if glass { t.s(0.75) } else { t.s(0.5) },
-        bottom: if glass { t.s(0.3125) } else { t.s(0.1875) },
-        left: if glass { t.s(0.75) } else { t.s(0.5) },
-    })
-    .on_press(msg)
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        if glass {
-            if primary {
-                button::Style {
-                    background: Some(Background::Color(c(t.glass.accent))),
-                    text_color: c(t.glass.accent_contrast),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            } else {
-                button::Style {
-                    background: Some(Background::Color(c(if hovered {
-                        t.glass.row_hover
-                    } else {
-                        t.glass.row
-                    }))),
-                    text_color: c(if hovered { t.glass.text } else { t.glass.text_muted }),
-                    border: Border {
-                        color: c(if hovered { t.glass.accent } else { t.glass.border }),
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            }
-        } else {
-            btn_style(
-                t,
-                UiMode::Terminal,
-                if primary { ButtonKind::Primary } else { ButtonKind::Subtle },
-                status,
-            )
-        }
-    })
-    .into()
 }
 
 fn centered_card<'a>(
@@ -392,8 +339,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ];
         if current.is_some() {
             children.push(small_button(
-                t,
-                mode,
+                app,
+                "lyrics-retry-search",
                 if glass { "Retry search" } else { "[ RETRY SEARCH ]" },
                 Message::LyricsRetry,
                 false,
@@ -467,14 +414,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
         } else {
             format!("[ {} MATCHES ]", all_candidates.len())
         };
-        meta_badges.push(small_button(t, mode, label, Message::ToggleLyricsPicker, false));
+        meta_badges.push(small_button(app, "lyrics-toggle-picker", label, Message::ToggleLyricsPicker, false));
     }
     let mut meta_controls: Vec<Element<'_, Message>> = Vec::new();
     if detection_available {
-        meta_controls.push(script_toggle(t, mode, is_original_displayed, show_romanized));
+        meta_controls.push(script_toggle(app, is_original_displayed, show_romanized));
     }
     if app.lyrics_manual_until.map(|until| std::time::Instant::now() < until).unwrap_or(false) {
-        meta_controls.push(small_button(t, mode, if glass { "Sync" } else { "[ RECENTER ]" }, Message::LyricsRecenter, false));
+        meta_controls.push(small_button(app, "lyrics-recenter", if glass { "Sync" } else { "[ RECENTER ]" }, Message::LyricsRecenter, false));
     }
 
     let mut meta_children: Vec<Element<'_, Message>> = Vec::new();
@@ -687,115 +634,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn script_toggle<'a>(
-    t: Tokens,
-    mode: UiMode,
+    app: &'a App,
     original_active: bool,
     romanized_active: bool,
 ) -> Element<'a, Message> {
-    let glass = mode == UiMode::Glass;
-    let g = t.glass;
-    let button = |label: &'static str, active: bool, msg: Message| -> Element<'a, Message> {
-        button(txt(
-            label,
-            if glass { t.s(0.6875) } else { t.s(0.625) },
-            if active {
-                if glass { g.accent_contrast } else { t.invert_text }
-            } else if glass {
-                g.text_muted
-            } else {
-                t.text_muted
-            },
-            ui_regular(mode),
-        ))
-        .padding(iced::Padding {
-            top: if glass { t.s(0.3125) } else { t.s(0.125) },
-            right: if glass { t.s(0.875) } else { t.s(0.5) },
-            bottom: if glass { t.s(0.3125) } else { t.s(0.125) },
-            left: if glass { t.s(0.875) } else { t.s(0.5) },
-        })
-        .on_press(msg)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            if glass {
-                button::Style {
-                    background: Some(Background::Color(c(if active {
-                        g.accent
-                    } else {
-                        Rgba::rgba(0, 0, 0, 0.0)
-                    }))),
-                    text_color: c(if active {
-                        g.accent_contrast
-                    } else if hovered {
-                        g.text_bright
-                    } else {
-                        g.text_muted
-                    }),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            } else {
-                button::Style {
-                    background: Some(Background::Color(c(if active {
-                        t.invert_bg
-                    } else {
-                        t.panel
-                    }))),
-                    text_color: c(if active {
-                        t.invert_text
-                    } else if hovered {
-                        t.text_bright
-                    } else {
-                        t.text_muted
-                    }),
-                    border: Border {
-                        color: c(t.border),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            }
-        })
-        .into()
-    };
-    let original = button("ORIGINAL", original_active, Message::SetLyricsMode("original".to_string()));
-    let romanized = button("ROMANIZED", romanized_active, Message::SetLyricsMode("romanized".to_string()));
-    container(row![original, romanized].spacing(2).align_y(Alignment::Center))
-        .padding(if glass { 3.0 } else { 0.0 })
-        .style(move |_| match mode {
-            UiMode::Glass => container::Style {
-                text_color: Some(c(g.text)),
-                background: Some(Background::Color(c(g.row))),
-                border: Border {
-                    color: c(g.border),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            },
-            UiMode::Terminal => container::Style {
-                text_color: Some(c(t.text)),
-                background: Some(Background::Color(c(t.panel))),
-                border: Border {
-                    color: c(t.border),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            },
-        })
-        .into()
+    anim_segmented_toggle(
+        app,
+        "lyrics-script",
+        "ORIGINAL",
+        original_active,
+        Message::SetLyricsMode("original".to_string()),
+        "ROMANIZED",
+        romanized_active,
+        Message::SetLyricsMode("romanized".to_string()),
+    )
 }
 
-fn candidate_picker<'a>(app: &App, candidates: &[crate::backend::networking::lyrics::LyricsCandidate]) -> Element<'a, Message> {
+fn candidate_picker<'a>(app: &'a App, candidates: &[crate::backend::networking::lyrics::LyricsCandidate]) -> Element<'a, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
@@ -882,72 +737,49 @@ fn candidate_picker<'a>(app: &App, candidates: &[crate::backend::networking::lyr
                     .unwrap_or_default()
             )
         };
-        let text_color = if is_selected {
-            if glass { g.accent_contrast } else { t.invert_text }
-        } else if glass {
-            g.text_muted
-        } else {
-            t.text_muted
-        };
-        let row_content = row![
-            container(txt(
-                label,
-                t.s(0.6875),
-                text_color,
-                if is_selected {
-                    ui_weight(mode, iced::font::Weight::Semibold)
-                } else {
-                    ui_regular(mode)
-                },
-            ))
-            .width(Fill)
-            .clip(true),
-            txt(
-                right_label,
-                t.s(0.625),
-                text_color,
-                if glass { ui_regular(mode) } else { regular() },
-            ),
-        ]
-        .spacing(t.s(0.5))
-        .align_y(Alignment::Center);
         let id = candidate.id.clone();
-        children.push(
-            button(row_content)
-                .padding(iced::Padding {
-                    top: t.s(0.375),
-                    right: t.s(0.5),
-                    bottom: t.s(0.375),
-                    left: t.s(0.5),
-                })
-                .width(Fill)
-                .on_press(Message::LyricsSelectCandidate(id))
-                .style(move |_, status| {
-                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(Background::Color(c(if is_selected {
-                            t.invert_bg
-                        } else if hovered {
-                            t.hover
+        children.push(anim_button(
+            app,
+            &format!("lyrics-candidate-{id}"),
+            AnimButtonKind::Segment,
+            is_selected,
+            true,
+            iced::Padding {
+                top: t.s(0.375),
+                right: t.s(0.5),
+                bottom: t.s(0.375),
+                left: t.s(0.5),
+            },
+            Fill,
+            Length::Shrink,
+            if glass { 10.0 } else { 0.0 },
+            Some(Message::LyricsSelectCandidate(id)),
+            move |look| {
+                row![
+                    container(txt(
+                        label.clone(),
+                        t.s(0.6875),
+                        look.fg,
+                        if is_selected {
+                            ui_weight(mode, iced::font::Weight::Semibold)
                         } else {
-                            Rgba::rgba(0, 0, 0, 0.0)
-                        }))),
-                        text_color: c(if hovered || status == button::Status::Pressed {
-                            t.text_bright
-                        } else {
-                            text_color
-                        }),
-                        border: Border {
-                            color: c(if is_selected || hovered { t.border_bright } else { Rgba::rgba(0, 0, 0, 0.0) }),
-                            width: 1.0,
-                            radius: 0.0.into(),
+                            ui_regular(mode)
                         },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                })
-                .into(),
-        );
+                    ))
+                    .width(Fill)
+                    .clip(true),
+                    txt(
+                        right_label.clone(),
+                        t.s(0.625),
+                        look.fg.with_alpha(0.82),
+                        if glass { ui_regular(mode) } else { regular() },
+                    ),
+                ]
+                .spacing(t.s(0.5))
+                .align_y(Alignment::Center)
+                .into()
+            },
+        ));
     }
     let card = container(column(children).spacing(t.s(0.25)).width(Fill))
         .padding(if glass { t.s(0.625) } else { t.s(0.5) })
@@ -1044,7 +876,7 @@ fn line_style(
 }
 
 fn lyric_line<'a>(
-    app: &App,
+    app: &'a App,
     line_idx: usize,
     line: &LyricLine,
     display_text: &str,
@@ -1089,33 +921,50 @@ fn lyric_line<'a>(
             alpha(t.text_dim, 0.75 * depth_factor)
         };
         let depth_size = match depth { 0 | 1 => 1.0, 2 => 0.97, _ => 0.94 };
-        let content = container(
-            row![
-                timestamp,
-                txt(display_text.to_string(), line_font_size * depth_size, text_color, ui_regular(mode)),
-            ]
-            .spacing(t.s(0.75))
-            .align_y(Alignment::Center)
-            .width(Fill),
-        )
-        .width(Fill)
-        .height(Fill)
-        .align_y(Alignment::Center);
-        return button(content)
-            .height(Length::Fixed(base_row_h))
-            .padding(iced::Padding {
+        let line_id = format!(
+            "lyric-line-{}-{}",
+            app.current.as_ref().map(|track| track.id.as_str()).unwrap_or(""),
+            line_idx
+        );
+        let timestamp_text = format_time(line.time);
+        let display_owned = display_text.to_string();
+        return anim_button(
+            app,
+            &line_id,
+            AnimButtonKind::Ghost,
+            false,
+            true,
+            iced::Padding {
                 top: 0.0,
                 right: row_pad_h,
                 bottom: 0.0,
                 left: row_pad_h,
-            })
-            .width(Fill)
-            .on_press(Message::SeekTo(line.time))
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                line_style(t, mode, false, hovered)
-            })
-            .into();
+            },
+            Fill,
+            Length::Fixed(base_row_h),
+            if glass { 16.0 } else { 2.0 },
+            Some(Message::SeekTo(line.time)),
+            move |look| {
+                row![
+                    txt(
+                        timestamp_text.clone(),
+                        t.s(0.625),
+                        timestamp_color.mix(look.fg, 0.35 * look.hover),
+                        if glass { ui_weight(mode, iced::font::Weight::Semibold) } else { regular() },
+                    ),
+                    txt(
+                        display_owned.clone(),
+                        line_font_size * depth_size,
+                        text_color.mix(look.fg, 0.3 * look.hover),
+                        ui_regular(mode),
+                    ),
+                ]
+                .spacing(t.s(0.75))
+                .align_y(Alignment::Center)
+                .width(Fill)
+                .into()
+            },
+        );
     }
 
     let span_end = if line.end_time > line.time + 0.08 {
@@ -1199,16 +1048,32 @@ fn lyric_line<'a>(
         full_mode: app.full_mode_open,
     };
     let sweep = canvas(program).width(Fill).height(Length::Fixed(canvas_h));
-    let timestamp_button = button(timestamp)
-        .padding(0)
-        .on_press(Message::SeekTo(line.time))
-        .style(|_, _| button::Style {
-            background: None,
-            text_color: Color::BLACK,
-            border: Border::default(),
-            shadow: Shadow::default(),
-            snap: true,
-        });
+    let line_id = format!(
+        "lyric-line-{}-{}",
+        app.current.as_ref().map(|track| track.id.as_str()).unwrap_or(""),
+        line_idx
+    );
+    let timestamp_text = format_time(line.time);
+    let timestamp_button = anim_button(
+        app,
+        &format!("{line_id}-time"),
+        AnimButtonKind::Ghost,
+        false,
+        true,
+        iced::Padding::ZERO,
+        Length::Shrink,
+        Length::Shrink,
+        if glass { 8.0 } else { 0.0 },
+        Some(Message::SeekTo(line.time)),
+        move |look| {
+            txt(
+                timestamp_text.clone(),
+                t.s(0.625),
+                timestamp_color.mix(look.fg, 0.4 * look.hover),
+                if glass { ui_weight(mode, iced::font::Weight::Semibold) } else { regular() },
+            )
+        },
+    );
     let content = container(
         row![timestamp_button, sweep]
             .spacing(t.s(0.75))

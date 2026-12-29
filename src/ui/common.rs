@@ -644,67 +644,6 @@ pub fn btn_style(
     }
 }
 
-pub fn glass_toggle<'a>(
-    on: bool,
-    msg: Message,
-    t: Tokens,
-) -> Element<'a, Message> {
-    let bg = if on { t.glass.accent } else { t.glass.input };
-    let border = if on { t.glass.accent } else { t.glass.border };
-    let thumb_x = if on { 18.0 } else { 0.0 };
-    let thumb_color = if on {
-        t.glass.accent_contrast
-    } else {
-        t.glass.text_muted
-    };
-    let track = container(
-        container(space())
-            .width(16)
-            .height(16)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(c(thumb_color))),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                ..Default::default()
-            }),
-    )
-    .padding(pad(3.0, 0.0, 0.0, 3.0 + thumb_x))
-    .width(42)
-    .height(24)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(c(bg))),
-        border: Border {
-            color: c(border),
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        ..Default::default()
-    });
-    button(track)
-        .padding(0)
-        .on_press(msg)
-        .style(|_, _| button::Style {
-            background: None,
-            text_color: Color::WHITE,
-            border: Border::default(),
-            shadow: Shadow::default(),
-            snap: true,
-        })
-        .into()
-}
-
-pub fn terminal_toggle<'a>(on: bool, msg: Message, t: Tokens) -> Element<'a, Message> {
-    let label = if on { "[x]" } else { "[ ]" };
-    button(txt(label, t.xs(), t.text_bright, regular()))
-        .padding([2, 6])
-        .on_press(msg)
-        .style(move |_, status| button_style_terminal(t, ButtonKind::Subtle, status))
-        .into()
-}
-
 pub fn input_style(
     t: Tokens,
     mode: UiMode,

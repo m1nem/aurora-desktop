@@ -8,8 +8,11 @@ use crate::settings::{EQUALIZER_BANDS, EQUALIZER_PRESETS};
 use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    btn_style, ButtonKind, c, chunk_rows, frosted_surface, glass_toggle, icon, panel_style, regular,
-    scroll_style, slider_style, terminal_toggle, ui_regular, ui_weight,
+    btn_style, ButtonKind, c, chunk_rows, frosted_surface, icon, panel_style, regular,
+    scroll_style, slider_style, ui_regular, ui_weight,
+};
+use crate::ui::widgets::{
+    anim_button, anim_icon_button, anim_pill_button, anim_toggle_switch, AnimButtonKind,
 };
 
 /// Port of `src/components/EqualizerSettingsModal.tsx`.
@@ -21,29 +24,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let enabled = app.settings.equalizer_enabled;
     let preset_name = app.settings.selected_preset_name();
 
-    let close_content: Element<'_, Message> = if glass {
-        icon(icons::X, 16.0, c(g.text_muted))
+    let close: Element<'_, Message> = if glass {
+        anim_icon_button(
+            app,
+            "equalizer-close",
+            icons::X,
+            16.0,
+            32.0,
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::CloseEqualizer),
+        )
     } else {
-        iced::widget::text("[ CLOSE ]")
-            .size(10.0)
-            .font(regular())
-            .color(c(t.text_muted))
-            .into()
+        anim_pill_button(
+            app,
+            "equalizer-close",
+            "[ CLOSE ]",
+            AnimButtonKind::Subtle,
+            false,
+            true,
+            Some(Message::CloseEqualizer),
+        )
     };
-    let close = button(close_content)
-    .padding(if glass {
-        iced::Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 }
-    } else {
-        iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 }
-    })
-    .on_press(Message::CloseEqualizer)
-    .style(move |_, status| {
-        if glass {
-            btn_style(t, mode, ButtonKind::Pill, status)
-        } else {
-            btn_style(t, mode, ButtonKind::Subtle, status)
-        }
-    });
 
     let eyebrow = iced::widget::text(if glass {
         "Marketplace · Equalizer"
@@ -78,29 +81,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ..Default::default()
     });
 
-    let enable_control: Element<'_, Message> = if glass {
-        row![
-            glass_toggle(enabled, Message::SetEqualizerEnabled(!enabled), t),
-            iced::widget::text("Enable real-time equalizer")
-                .size(12.0)
-                .font(ui_regular(mode))
-                .color(c(g.text)),
-        ]
-        .spacing(t.s(0.5))
-        .align_y(Alignment::Center)
-        .into()
-    } else {
-        row![
-            terminal_toggle(enabled, Message::SetEqualizerEnabled(!enabled), t),
-            iced::widget::text("Enable real-time equalizer")
-                .size(11.0)
-                .font(regular())
-                .color(c(t.text_bright)),
-        ]
-        .spacing(t.s(0.5))
-        .align_y(Alignment::Center)
-        .into()
-    };
+    let enable_control: Element<'_, Message> = row![
+        anim_toggle_switch(
+            app,
+            "toggle-equalizer",
+            enabled,
+            Message::SetEqualizerEnabled(!enabled),
+        ),
+        iced::widget::text("Enable real-time equalizer")
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text } else { t.text_bright })),
+    ]
+    .spacing(t.s(0.5))
+    .align_y(Alignment::Center)
+    .into();
+
     let status_text = format!(
         "{} · Active profile: {}",
         if enabled { "DSP enabled" } else { "Bypassed" },
@@ -139,101 +135,50 @@ pub fn view(app: &App) -> Element<'_, Message> {
     for (id, name, _) in EQUALIZER_PRESETS {
         let selected = app.settings.equalizer_preset == id;
         let label = if glass { name.to_string() } else { format!("[ {name} ]") };
-        preset_children.push(
-            button(
-                iced::widget::text(label)
-                    .size(if glass { t.xs() } else { 10.0 })
-                    .font(ui_regular(mode))
-                    .color(c(if selected {
-                        if glass { g.accent_contrast } else { t.invert_text }
-                    } else if glass {
-                        g.text
-                    } else {
-                        t.text_muted
-                    })),
-            )
-            .padding([5, 10])
-            .on_press(Message::SetEqualizerPreset(id.to_string()))
-            .style(move |_, button_status| {
-                let hovered = matches!(
-                    button_status,
-                    button::Status::Hovered | button::Status::Pressed
-                );
-                if glass {
-                    button::Style {
-                        background: Some(Background::Color(c(if selected {
-                            g.accent
-                        } else if hovered {
-                            g.row_hover
-                        } else {
-                            g.row
-                        }))),
-                        text_color: c(g.text),
-                        border: Border {
-                            color: c(if selected { g.accent } else { g.border }),
-                            width: 1.0,
-                            radius: 999.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                } else {
-                    button::Style {
-                        background: Some(Background::Color(c(if selected {
-                            t.invert_bg
-                        } else if hovered {
-                            t.hover
-                        } else {
-                            t.panel
-                        }))),
-                        text_color: c(t.text),
-                        border: Border {
-                            color: c(if selected || hovered {
-                                t.border_bright
-                            } else {
-                                t.border
-                            }),
-                            width: 1.0,
-                            radius: 0.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                }
-            })
-            .into(),
-        );
+        preset_children.push(anim_pill_button(
+            app,
+            &format!("eq-preset-{id}"),
+            label,
+            AnimButtonKind::Segment,
+            selected,
+            true,
+            Some(Message::SetEqualizerPreset(id.to_string())),
+        ));
     }
     let preset_rows = chunk_rows(preset_children, 4, t.s(0.375), false);
 
-    let reset_label: Element<'_, Message> = if glass {
-        row![
-            icon(icons::ROTATE_CCW, 14.0, c(g.text)),
-            iced::widget::text("Reset to Flat")
-                .size(t.xs())
-                .font(ui_regular(mode))
-                .color(c(g.text)),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
-    } else {
-        iced::widget::text("[ RESET TO FLAT ]")
-            .size(10.0)
-            .font(regular())
-            .color(c(t.text_muted))
-            .into()
-    };
-    let reset = button(reset_label)
-        .padding([6, 12])
-        .on_press(Message::ResetEqualizer)
-        .style(move |_, button_status| {
+    let reset = anim_button(
+        app,
+        "equalizer-reset",
+        if glass { AnimButtonKind::Pill } else { AnimButtonKind::Subtle },
+        false,
+        true,
+        iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 },
+        Length::Shrink,
+        Length::Shrink,
+        if glass { 999.0 } else { 0.0 },
+        Some(Message::ResetEqualizer),
+        move |look| {
             if glass {
-                btn_style(t, mode, ButtonKind::Pill, button_status)
+                row![
+                    icon(icons::ROTATE_CCW, 14.0, c(look.fg)),
+                    iced::widget::text("Reset to Flat")
+                        .size(t.xs())
+                        .font(ui_regular(mode))
+                        .color(c(look.fg)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
             } else {
-                btn_style(t, mode, ButtonKind::Subtle, button_status)
+                iced::widget::text("[ RESET TO FLAT ]")
+                    .size(10.0)
+                    .font(regular())
+                    .color(c(look.fg))
+                    .into()
             }
-        });
+        },
+    );
 
     let mut band_rows: Vec<Element<'_, Message>> = Vec::new();
     for row_idx in 0..5 {

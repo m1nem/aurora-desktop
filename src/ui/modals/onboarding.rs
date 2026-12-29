@@ -8,8 +8,11 @@ use crate::settings::EQUALIZER_PRESETS;
 use crate::state::{App, ImportKind, Message, OnboardingState, Route};
 use crate::theme::{ThemeId, UiMode};
 use crate::ui::common::{
-    btn_style, ButtonKind, c, chunk_rows, frosted_surface, glass_toggle, icon, logo_tile, panel_style,
-    regular, scroll_style, terminal_toggle, ui_regular, ui_weight, weight,
+    ButtonKind, c, chunk_rows, frosted_surface, icon, logo_tile, panel_style,
+    regular, scroll_style, ui_regular, ui_weight, weight,
+};
+use crate::ui::widgets::{
+    anim_button, anim_icon_button, anim_pill_button, AnimButtonKind,
 };
 
 const STEPS: [&str; 7] = [
@@ -259,23 +262,15 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
                     Element::from(space().width(0))
                 },
                 if step < 6 {
-                    Element::from(
-                        button(
-                            iced::widget::text("Skip setup")
-                                .size(12.0)
-                                .font(ui_regular(app.settings.ui_mode))
-                                .color(c(g.text_muted)),
-                        )
-                        .padding(iced::Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
-                        .on_press(Message::OnboardingSkip)
-                        .style(|_, _| button::Style {
-                            background: None,
-                            text_color: Color::WHITE,
-                            border: Border::default(),
-                            shadow: Shadow::default(),
-                            snap: true,
-                        }),
-                    )
+                    Element::from(anim_pill_button(
+                        app,
+                        "onboarding-skip",
+                        "Skip setup",
+                        AnimButtonKind::Ghost,
+                        false,
+                        true,
+                        Some(Message::OnboardingSkip),
+                    ))
                 } else {
                     Element::from(space().width(0))
                 },
@@ -370,93 +365,42 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
 }
 
 fn close_button<'a>(app: &'a App, glass: bool) -> Element<'a, Message> {
-    let t = app.tokens;
-    let g = t.glass;
-    let content: Element<'a, Message> = if glass {
-        icon(icons::X, 16.0, c(g.text_muted))
-    } else {
-        iced::widget::text("[ CLOSE ]")
-            .size(10.0)
-            .font(ui_regular(app.settings.ui_mode))
-            .color(c(t.text_muted))
-            .into()
-    };
-    let mut b = button(content).on_press(Message::CloseOnboarding);
     if glass {
-        return b.width(34).height(34).padding(0).style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(c(g.row))),
-                text_color: c(g.text_muted),
-                border: Border {
-                    color: c(if hovered { g.border_strong } else { g.border }),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.highlight),
-                    offset: Vector::new(0.0, 1.0),
-                    blur_radius: 0.0,
-                },
-                snap: true,
-            }
-        }).into()
+        anim_icon_button(
+            app,
+            "onboarding-close",
+            icons::X,
+            16.0,
+            34.0,
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::CloseOnboarding),
+        )
     } else {
-        b.padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-            .style(move |_, status| btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status))
-            .into()
+        anim_pill_button(
+            app,
+            "onboarding-close",
+            "[ CLOSE ]",
+            AnimButtonKind::Subtle,
+            false,
+            true,
+            Some(Message::CloseOnboarding),
+        )
     }
 }
 
 fn pill_button<'a>(app: &'a App, label: &'a str, msg: Message, primary: bool) -> Element<'a, Message> {
-    let t = app.tokens;
-    let g = t.glass;
-    button(
-        iced::widget::text(label)
-            .size(13.0)
-            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
-            .color(c(if primary { g.accent_contrast } else { g.text })),
+    let id = format!("onboarding-pill-{}", label);
+    anim_pill_button(
+        app,
+        &id,
+        label,
+        if primary { AnimButtonKind::Primary } else { AnimButtonKind::Pill },
+        false,
+        true,
+        Some(msg),
     )
-    .padding(iced::Padding {
-        top: t.s(0.55),
-        right: t.s(1.0),
-        bottom: t.s(0.55),
-        left: t.s(1.0),
-    })
-    .on_press(msg)
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        if primary {
-            button::Style {
-                background: Some(Background::Color(c(g.accent))),
-                text_color: c(g.accent_contrast),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.accent_glow),
-                    offset: Vector::new(0.0, 8.0),
-                    blur_radius: 28.0,
-                },
-                snap: true,
-            }
-        } else {
-            button::Style {
-                background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-                text_color: c(g.text),
-                border: Border {
-                    color: c(g.border_strong),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        }
-    })
-    .into()
 }
 
 fn small_terminal_button<'a>(
@@ -465,26 +409,14 @@ fn small_terminal_button<'a>(
     msg: Message,
     kind: ButtonKind,
 ) -> Element<'a, Message> {
-    let t = app.tokens;
-    button(
-        iced::widget::text(label)
-            .size(t.xs())
-            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Medium))
-            .color(c(if kind == ButtonKind::Primary {
-                t.text_bright
-            } else {
-                t.text_muted
-            })),
-    )
-    .padding(iced::Padding {
-        top: t.s(0.375),
-        right: t.s(0.75),
-        bottom: t.s(0.375),
-        left: t.s(0.75),
-    })
-    .on_press(msg)
-    .style(move |_, status| btn_style(t, UiMode::Terminal, kind, status))
-    .into()
+    let id = format!("onboarding-term-{}", label);
+    let anim_kind = match kind {
+        ButtonKind::Primary | ButtonKind::PillPrimary => AnimButtonKind::Primary,
+        ButtonKind::Danger => AnimButtonKind::Danger,
+        ButtonKind::Ghost => AnimButtonKind::Ghost,
+        _ => AnimButtonKind::Subtle,
+    };
+    anim_pill_button(app, &id, label, anim_kind, false, true, Some(msg))
 }
 
 fn paragraph<'a>(app: &'a App, text: &'a str) -> Element<'a, Message> {
@@ -543,6 +475,7 @@ fn audio_step(app: &App) -> Element<'_, Message> {
 
     let mut options: Vec<Element<'_, Message>> = vec![step_option(
         app,
+        "device-default",
         "System Default",
         app.settings.audio_output_device_id.is_none(),
         Message::SelectAudioDevice("__default__".to_string()),
@@ -557,6 +490,7 @@ fn audio_step(app: &App) -> Element<'_, Message> {
             );
             options.push(step_option(
                 app,
+                &format!("device-{}", device.id),
                 &label,
                 app.settings.audio_output_device_id.as_deref() == Some(device.id.as_str()),
                 Message::SelectAudioDevice(device.id.clone()),
@@ -653,6 +587,7 @@ fn equalizer_step(app: &App) -> Element<'_, Message> {
     for (id, name, _) in EQUALIZER_PRESETS {
         options.push(step_option(
             app,
+            &format!("eq-preset-{id}"),
             name,
             app.settings.equalizer_preset == id,
             Message::SetEqualizerPreset(id.to_string()),
@@ -687,6 +622,7 @@ fn appearance_step(app: &App) -> Element<'_, Message> {
         let selected = app.settings.theme == theme;
         themes.push(step_option(
             app,
+            &format!("theme-card-{}", format!("{:?}", theme).to_lowercase()),
             &format!("{} — {}", preset.name, preset.description),
             selected,
             Message::SetTheme(theme),
@@ -710,12 +646,14 @@ fn appearance_step(app: &App) -> Element<'_, Message> {
         row![
             step_option(
                 app,
+                "seg-ui-glass",
                 "Liquid Glass",
                 app.settings.ui_mode == UiMode::Glass,
                 Message::SetUiMode(UiMode::Glass)
             ),
             step_option(
                 app,
+                "seg-ui-terminal",
                 "Audio Terminal (Classic)",
                 app.settings.ui_mode == UiMode::Terminal,
                 Message::SetUiMode(UiMode::Terminal)
@@ -729,12 +667,14 @@ fn appearance_step(app: &App) -> Element<'_, Message> {
         row![
             step_option(
                 app,
+                "seg-titlebar-custom",
                 "Custom Aurora title bar",
                 app.settings.title_bar_mode == "custom",
                 Message::SetTitleBarMode("custom".to_string())
             ),
             step_option(
                 app,
+                "seg-titlebar-native",
                 "Native system title bar",
                 app.settings.title_bar_mode == "native",
                 Message::SetTitleBarMode("native".to_string())
@@ -757,12 +697,14 @@ fn lyrics_step(app: &App) -> Element<'_, Message> {
         row![
             step_option(
                 app,
+                "seg-lyrics-original",
                 "Original lyrics",
                 app.settings.lyrics_display_mode == "original",
                 Message::SetLyricsMode("original".to_string())
             ),
             step_option(
                 app,
+                "seg-lyrics-romanized",
                 "Romanized when supported",
                 app.settings.lyrics_display_mode == "romanized",
                 Message::SetLyricsMode("romanized".to_string())
@@ -1006,6 +948,7 @@ fn ready_step(app: &App) -> Element<'_, Message> {
 
 fn step_option<'a>(
     app: &'a App,
+    id: &str,
     label: &str,
     selected: bool,
     msg: Message,
@@ -1013,69 +956,33 @@ fn step_option<'a>(
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
-    let g = t.glass;
-    button(
-        iced::widget::text(label.to_string())
-            .size(if glass { 12.0 } else { t.xs() })
-            .font(if selected {
-                ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold)
-            } else {
-                ui_regular(app.settings.ui_mode)
-            })
-            .color(c(if glass {
-                if selected { g.text_bright } else { g.text }
-            } else if selected {
-                t.text_bright
-            } else {
-                t.text_muted
-            })),
+    let label = label.to_string();
+    anim_button(
+        app,
+        id,
+        AnimButtonKind::Card,
+        selected,
+        true,
+        iced::Padding {
+            top: t.s(0.625),
+            right: t.s(0.75),
+            bottom: t.s(0.625),
+            left: t.s(0.75),
+        },
+        Fill,
+        Length::Shrink,
+        if glass { 16.0 } else { 0.0 },
+        Some(msg),
+        move |look| {
+            iced::widget::text(label)
+                .size(if glass { 12.0 } else { t.xs() })
+                .font(if selected {
+                    ui_weight(mode, iced::font::Weight::Semibold)
+                } else {
+                    ui_regular(mode)
+                })
+                .color(c(look.fg))
+                .into()
+        },
     )
-    .width(Fill)
-    .padding(iced::Padding {
-        top: t.s(0.625),
-        right: t.s(0.75),
-        bottom: t.s(0.625),
-        left: t.s(0.75),
-    })
-    .on_press(msg)
-    .style(move |_, _| {
-        if glass {
-            button::Style {
-                background: Some(Background::Color(c(if selected {
-                    g.accent_soft
-                } else {
-                    g.row
-                }))),
-                text_color: c(if selected { g.text_bright } else { g.text }),
-                border: Border {
-                    color: c(if selected { g.accent } else { g.border }),
-                    width: 1.0,
-                    radius: 16.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(if selected { g.accent_glow } else { g.highlight }),
-                    offset: Vector::new(0.0, 1.0),
-                    blur_radius: if selected { 14.0 } else { 0.0 },
-                },
-                snap: true,
-            }
-        } else {
-            button::Style {
-                background: Some(Background::Color(c(if selected {
-                    t.invert_bg
-                } else {
-                    t.input
-                }))),
-                text_color: c(if selected { t.invert_text } else { t.text }),
-                border: Border {
-                    color: c(if selected { t.border_bright } else { t.border }),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        }
-    })
-    .into()
 }

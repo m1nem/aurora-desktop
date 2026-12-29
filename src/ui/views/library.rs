@@ -10,8 +10,8 @@ use crate::ui::common::{
     btn_style, ButtonKind, c, icon, input_style, panel_style, regular, row_card_style, scroll_style, txt, ui_regular, ui_weight, weight,
 };
 use crate::ui::widgets::{
-    add_to_playlist_button, add_to_playlist_panel, circular_action_button, track_art,
-    with_context_menu, RowIconKind,
+    add_to_playlist_button, add_to_playlist_panel, anim_button, anim_pill_button,
+    circular_action_button, track_art, with_context_menu, AnimButtonKind, RowIconKind,
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -21,70 +21,35 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 }
 
-fn import_buttons(app: &App) -> Element<'_, Message> {
+fn import_buttons<'a>(app: &'a App) -> Element<'a, Message> {
     let t = app.tokens;
     let glass = app.settings.ui_mode == UiMode::Glass;
-    let btn = |label: &'static str, msg: Message| -> Element<'static, Message> {
-        button(
-            iced::widget::text(label)
-                .size(t.xs())
-                .font(if glass {
-                    ui_weight(app.settings.ui_mode, iced::font::Weight::Medium)
-                } else {
-                    ui_weight(app.settings.ui_mode, iced::font::Weight::Medium)
-                })
-                .color(c(if glass { t.glass.text } else { t.glass.text })),
-        )
-        .padding(iced::Padding {
-            top: if glass { t.s(0.5) } else { t.s(0.375) },
-            right: if glass { t.s(1.0) } else { t.s(0.75) },
-            bottom: if glass { t.s(0.5) } else { t.s(0.375) },
-            left: if glass { t.s(1.0) } else { t.s(0.75) },
-        })
-        .on_press(msg)
-        .style(move |_, status| {
-            if glass {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(c(if hovered {
-                        t.glass.row_hover
-                    } else {
-                        t.glass.row
-                    }))),
-                    text_color: c(t.glass.text),
-                    border: Border {
-                        color: c(if hovered {
-                            t.glass.accent
-                        } else {
-                            t.glass.border_strong
-                        }),
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: c(t.glass.highlight),
-                        offset: Vector::new(0.0, 1.0),
-                        blur_radius: 0.0,
-                    },
-                    snap: true,
-                }
-            } else {
-                btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status)
-            }
-        })
-        .into()
-    };
-    let recover = btn(
+    let recover = anim_pill_button(
+        app,
+        "library-recover-mp3",
         if glass { "Recover MP3s" } else { "[ Recover MP3s ]" },
-        Message::RecoverRequested,
+        AnimButtonKind::Pill,
+        false,
+        true,
+        Some(Message::RecoverRequested),
     );
-    let import = btn(
+    let import = anim_pill_button(
+        app,
+        "library-import-mp3",
         if glass { "Import MP3" } else { "[ + Import MP3 ]" },
-        Message::ImportRequested(ImportKind::Files),
+        AnimButtonKind::Pill,
+        false,
+        true,
+        Some(Message::ImportRequested(ImportKind::Files)),
     );
-    let folder = btn(
+    let folder = anim_pill_button(
+        app,
+        "library-import-folder",
         if glass { "Import Folder" } else { "[ + Folder ]" },
-        Message::ImportRequested(ImportKind::Folder),
+        AnimButtonKind::Pill,
+        false,
+        true,
+        Some(Message::ImportRequested(ImportKind::Folder)),
     );
     row![recover, import, folder]
         .spacing(t.s(0.5))
@@ -300,14 +265,24 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
                 .color(c(if glass { g.text } else { t.text_bright })),
             count_widget,
             space().width(Fill),
-            button(
-                iced::widget::text(format!("Sort: {}", app.library_sort.label()))
-                    .size(11.0).font(ui_regular(app.settings.ui_mode)).color(c(if glass { g.text_muted } else { t.text_muted })),
-            ).padding([4, 8]).on_press(Message::CycleLibrarySort).style(move |_, status| btn_style(t, app.settings.ui_mode, ButtonKind::Subtle, status)),
-            button(
-                iced::widget::text(if app.liked_only { "♥ Liked" } else { "♡ Liked" })
-                    .size(11.0).font(ui_regular(app.settings.ui_mode)).color(c(if app.liked_only { if glass { g.accent } else { t.border_bright } } else if glass { g.text_muted } else { t.text_muted })),
-            ).padding([4, 8]).on_press(Message::ToggleLikedFilter).style(move |_, status| btn_style(t, app.settings.ui_mode, ButtonKind::Subtle, status)),
+            anim_pill_button(
+                app,
+                "library-sort",
+                format!("Sort: {}", app.library_sort.label()),
+                AnimButtonKind::Subtle,
+                false,
+                true,
+                Some(Message::CycleLibrarySort),
+            ),
+            anim_pill_button(
+                app,
+                "filter-liked",
+                if app.liked_only { "♥ Liked" } else { "♡ Liked" },
+                AnimButtonKind::Pill,
+                app.liked_only,
+                true,
+                Some(Message::ToggleLikedFilter),
+            ),
             if app.tracks.is_empty() {
                 Element::from(space().width(0))
             } else {
@@ -399,16 +374,15 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
         rows = rows.push(empty);
     } else {
         if total_filtered > visible.len() {
-            let show_more: Element<'_, Message> = button(
-                iced::widget::text(if glass { "Show More" } else { "[ Show More ]" })
-                    .size(11.0)
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(if glass { g.text_bright } else { t.text_bright })),
-            )
-            .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-            .on_press(Message::LibraryShowMore)
-            .style(move |_: &iced::Theme, status| btn_style(t, app.settings.ui_mode, ButtonKind::Subtle, status))
-            .into();
+            let show_more: Element<'_, Message> = anim_pill_button(
+                app,
+                "library-show-more",
+                if glass { "Show More" } else { "[ Show More ]" },
+                AnimButtonKind::Subtle,
+                false,
+                true,
+                Some(Message::LibraryShowMore),
+            );
             let more = container(
                 row![
                     iced::widget::text(format!(
@@ -497,51 +471,52 @@ fn track_row<'a>(
     let title_color = if glass { g.text_bright } else { t.text_bright };
     let muted_color = if glass { g.text_muted } else { t.text_muted };
 
-    let info = button(
-        row![
-            container(index_el).width(Length::Fixed(t.s(2.0))),
-            track_art(app, &track.id, t.s(2.25), glass),
-            column![
-                iced::widget::text(track.title.clone())
-                    .size(t.xs())
-                    .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-                    .color(c(title_color))
-                    .wrapping(iced::widget::text::Wrapping::None),
-                iced::widget::text(format!(
-                    "{}{}",
-                    track.author,
-                    track
-                        .album
-                        .as_deref()
-                        .map(|album| format!(" — {album}"))
-                        .unwrap_or_default()
-                ))
-                .size(11.0)
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(muted_color))
+    let info_row = row![
+        container(index_el).width(Length::Fixed(t.s(2.0))),
+        track_art(app, &track.id, t.s(2.25), glass),
+        column![
+            iced::widget::text(track.title.clone())
+                .size(t.xs())
+                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
+                .color(c(title_color))
                 .wrapping(iced::widget::text::Wrapping::None),
-            ]
-            .spacing(2)
-            .width(Fill),
+            iced::widget::text(format!(
+                "{}{}",
+                track.author,
+                track
+                    .album
+                    .as_deref()
+                    .map(|album| format!(" — {album}"))
+                    .unwrap_or_default()
+            ))
+            .size(11.0)
+            .font(ui_regular(app.settings.ui_mode))
+            .color(c(muted_color))
+            .wrapping(iced::widget::text::Wrapping::None),
         ]
-        .spacing(t.s(0.75))
-        .align_y(Alignment::Center)
+        .spacing(2)
         .width(Fill),
-    )
-    .width(Fill)
-    .padding(0)
-    .on_press_maybe(if imported {
-        None
-    } else {
-        Some(Message::PlayTrack(track.id.clone()))
-    })
-    .style(move |_, _| button::Style {
-        background: None,
-        text_color: c(title_color),
-        border: Border::default(),
-        shadow: Shadow::default(),
-        snap: true,
-    });
+    ]
+    .spacing(t.s(0.75))
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let info = anim_button(
+        app,
+        &format!("library-row-{}", track.id),
+        AnimButtonKind::Ghost,
+        false,
+        !imported,
+        iced::Padding::ZERO,
+        Fill,
+        Length::Shrink,
+        if glass { 10.0 } else { 0.0 },
+        if imported {
+            None
+        } else {
+            Some(Message::PlayTrack(track.id.clone()))
+        },
+        move |_look| info_row.into(),
+    );
 
     let mut actions: Vec<Element<'a, Message>> = Vec::new();
     if imported {
@@ -623,51 +598,30 @@ fn track_row<'a>(
         } else {
             "[ Play ]"
         };
-        let play_btn = button(
-            iced::widget::text(play_label)
-                .size(t.xs())
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(if imported { t.text_dim } else { t.text })),
-        )
-        .on_press_maybe(if imported {
-            None
-        } else {
-            Some(Message::PlayTrack(track.id.clone()))
-        })
-        .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-        .style(move |_, status| btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status));
+        let play_btn = anim_pill_button(
+            app,
+            &format!("library-term-play-{}", track.id),
+            play_label,
+            AnimButtonKind::Subtle,
+            false,
+            !imported,
+            if imported {
+                None
+            } else {
+                Some(Message::PlayTrack(track.id.clone()))
+            },
+        );
         actions.push(play_btn.into());
         if allow_remove && !imported {
-            let del = button(
-                iced::widget::text("[ Del ]")
-                    .size(t.xs())
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(t.danger)),
-            )
-            .on_press(Message::RemoveTrack(track.id.clone()))
-            .padding(iced::Padding { top: 4.0, right: 6.0, bottom: 4.0, left: 6.0 })
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(if hovered {
-                        Color::from_rgb8(220, 38, 38)
-                    } else {
-                        c(t.panel)
-                    })),
-                    text_color: if hovered {
-                        Color::BLACK
-                    } else {
-                        Color::from_rgb8(248, 113, 113)
-                    },
-                    border: Border {
-                        color: Color::from_rgb8(127, 29, 29),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            });
+            let del = anim_pill_button(
+                app,
+                &format!("library-term-del-{}", track.id),
+                "[ Del ]",
+                AnimButtonKind::Danger,
+                false,
+                true,
+                Some(Message::RemoveTrack(track.id.clone())),
+            );
             actions.push(del.into());
         }
     }

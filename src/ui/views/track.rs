@@ -9,7 +9,9 @@ use crate::theme::{Rgba, UiMode};
 use crate::ui::common::{
     btn_style, ButtonKind, c, icon, panel_style, regular, scroll_style, txt, ui_regular, ui_weight,
 };
-use crate::ui::widgets::track_art;
+use crate::ui::widgets::{
+    anim_button, anim_pill_button, track_art, AnimButtonKind,
+};
 
 pub fn view<'a>(app: &'a App, id: &'a str) -> Element<'a, Message> {
     let t = app.tokens;
@@ -111,46 +113,44 @@ pub fn view<'a>(app: &'a App, id: &'a str) -> Element<'a, Message> {
     .width(Fill);
 
     let mut actions: Vec<Element<'a, Message>> = Vec::new();
-    let play_content: Element<'a, Message> = row![
-        txt("[", 12.0, if glass { g.accent_contrast } else { t.invert_text }, ui_regular(mode)),
-        icon(
-            icons::PLAY_FILLED,
-            12.0,
-            c(if track.is_some() && glass { g.accent_contrast } else if track.is_some() { t.invert_text } else { t.text_muted }),
-        ),
-        txt(
-            "Play Track in AuroraMP ]",
-            12.0,
-            if track.is_some() && glass { g.accent_contrast } else if track.is_some() { t.invert_text } else { t.text_muted },
-            ui_weight(mode, iced::font::Weight::Semibold),
-        ),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center)
-    .into();
-    let play_btn = button(play_content)
-        .padding([8, 16])
-        .on_press_maybe(track.map(|track| Message::PlayTrack(track.id.clone())))
-        .style(move |_, status| {
-            let mut s = btn_style(t, mode, ButtonKind::Primary, status);
-            if track.is_none() {
-                s.background = Some(Background::Color(c(t.invert_bg.with_alpha(0.4))));
-            }
-            s
-        });
-    actions.push(play_btn.into());
-    actions.push(
-        button(txt(
-            if app.share_copied { "[ Copied! ]" } else { "[ Copy Share Link ]" },
-            12.0,
-            if app.share_copied { bright } else { muted },
-            ui_regular(mode),
-        ))
-        .padding([8, 12])
-        .on_press(Message::CopyShareLink)
-        .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status))
-        .into(),
+    let play_label = "Play Track in AuroraMP ]".to_string();
+    let play_btn = anim_button(
+        app,
+        &format!("track-play-{id}"),
+        AnimButtonKind::Primary,
+        false,
+        track.is_some(),
+        iced::Padding { top: 8.0, right: 16.0, bottom: 8.0, left: 16.0 },
+        Length::Shrink,
+        Length::Shrink,
+        if glass { 999.0 } else { 0.0 },
+        track.map(|track| Message::PlayTrack(track.id.clone())),
+        move |look| {
+            row![
+                txt("[", 12.0, look.fg, ui_regular(mode)),
+                icon(icons::PLAY_FILLED, 12.0, c(look.fg)),
+                txt(
+                    play_label.clone(),
+                    12.0,
+                    look.fg,
+                    ui_weight(mode, iced::font::Weight::Semibold),
+                ),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        },
     );
+    actions.push(play_btn);
+    actions.push(anim_pill_button(
+        app,
+        "track-copy-share",
+        if app.share_copied { "[ Copied! ]" } else { "[ Copy Share Link ]" },
+        AnimButtonKind::Subtle,
+        false,
+        true,
+        Some(Message::CopyShareLink),
+    ));
 
     let mut card_children: Vec<Element<'a, Message>> = vec![
         row![
@@ -228,24 +228,15 @@ pub fn view<'a>(app: &'a App, id: &'a str) -> Element<'a, Message> {
     } else {
         "[ Inspect Local File ]"
     };
-    inspector_children.push(
-        button(txt(
-            inspect_label,
-            12.0,
-            if inspect_disabled { dim } else { bright },
-            ui_regular(mode),
-        ))
-        .padding([6, 12])
-        .on_press_maybe(if inspect_disabled { None } else { Some(Message::InspectQuality) })
-        .style(move |_, status| {
-            let mut s = btn_style(t, mode, ButtonKind::Subtle, status);
-            if inspect_disabled {
-                s.background = None;
-            }
-            s
-        })
-        .into(),
-    );
+    inspector_children.push(anim_pill_button(
+        app,
+        "track-inspect",
+        inspect_label,
+        AnimButtonKind::Subtle,
+        false,
+        !inspect_disabled,
+        if inspect_disabled { None } else { Some(Message::InspectQuality) },
+    ));
     if !has_file {
         inspector_children.push(txt(
             "No managed local audio file is available for this track.",

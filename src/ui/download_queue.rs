@@ -10,6 +10,7 @@ use crate::ui::common::{
     btn_style, ButtonKind, c, frosted_surface, icon, regular, scroll_style, txt, ui_regular,
     ui_weight,
 };
+use crate::ui::widgets::{anim_pill_button, AnimButtonKind};
 
 pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     if app.download_selected.is_empty() {
@@ -131,7 +132,9 @@ fn view(app: &App) -> Element<'_, Message> {
     .spacing(4)
     .width(Fill);
 
-    let review = button(txt(
+    let review = anim_pill_button(
+        app,
+        "download-review",
         if glass {
             if app.download_queue_expanded { "Hide List" } else { "Review" }
         } else if app.download_queue_expanded {
@@ -139,42 +142,22 @@ fn view(app: &App) -> Element<'_, Message> {
         } else {
             "[ Review ]"
         },
-        11.0,
-        muted,
-        ui_regular(mode),
-    ))
-    .padding([4, 8])
-    .on_press(Message::ToggleDownloadQueue)
-    .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status));
+        AnimButtonKind::Subtle,
+        false,
+        true,
+        Some(Message::ToggleDownloadQueue),
+    );
 
     let action_btn: Element<'_, Message> = if app.download_queue_running {
-        button(txt(
+        anim_pill_button(
+            app,
+            "download-cancel-pending",
             if glass { "Cancel Pending" } else { "[ Cancel Pending ]" },
-            11.0,
-            yellow,
-            ui_regular(mode),
-        ))
-        .padding([4, 8])
-        .on_press(Message::CancelDownloadQueue)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: if hovered {
-                    Some(Background::Color(c(crate::theme::rgba_hex("#451a03", 0.40))))
-                } else {
-                    None
-                },
-                text_color: c(yellow),
-                border: Border {
-                    color: c(crate::theme::hex(if hovered { "#f59e0b" } else { "#b45309" })),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        })
-        .into()
+            AnimButtonKind::Danger,
+            false,
+            true,
+            Some(Message::CancelDownloadQueue),
+        )
     } else {
         let enabled = !app.download_busy && can_start && ytdlp_enabled;
         let label = if glass {
@@ -182,81 +165,30 @@ fn view(app: &App) -> Element<'_, Message> {
         } else {
             format!("[ {primary_label} ]")
         };
-        button(txt(
+        anim_pill_button(
+            app,
+            "download-run",
             label,
-            if glass { 11.0 } else { 11.0 },
+            AnimButtonKind::Primary,
+            false,
+            enabled,
             if enabled {
-                t.invert_text
-            } else {
-                t.invert_text.with_alpha(0.4)
-            },
-            ui_weight(mode, iced::font::Weight::Semibold),
-        ))
-        .padding(if glass { [4, 10] } else { [4, 10] })
-        .on_press_maybe(if enabled {
-            Some(Message::RunDownloadQueue(retry_failed))
-        } else {
-            None
-        })
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(c(if enabled {
-                    if hovered {
-                        if glass { g.accent.with_alpha(0.85) } else { t.invert_bg.with_alpha(0.85) }
-                    } else {
-                        t.invert_bg
-                    }
-                } else {
-                    t.invert_bg.with_alpha(0.4)
-                }))),
-                text_color: c(if enabled {
-                    t.invert_text
-                } else {
-                    if glass { t.invert_text.with_alpha(0.4) } else { t.invert_text.with_alpha(0.4) }
-                }),
-                border: Border {
-                    color: c(if enabled {
-                        if glass { crate::theme::Rgba::rgba(0, 0, 0, 0.0) } else { t.border_bright }
-                    } else {
-                        t.border
-                    }),
-                    width: if glass && enabled { 0.0 } else { 1.0 },
-                    radius: if glass { 999.0.into() } else { 0.0.into() },
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        })
-        .into()
-    };
-
-    let clear = button(txt(
-        if glass { "Clear All" } else { "[ Clear All ]" },
-        11.0,
-        if app.download_busy { red.with_alpha(0.4) } else { red },
-        ui_regular(mode),
-    ))
-    .padding([4, 8])
-    .on_press_maybe(if app.download_busy { None } else { Some(Message::ClearDownloadSelection) })
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: if hovered && !app.download_busy {
-                Some(Background::Color(c(crate::theme::rgba_hex("#7f1d1d", 0.40))))
+                Some(Message::RunDownloadQueue(retry_failed))
             } else {
                 None
             },
-            text_color: c(if app.download_busy { red.with_alpha(0.4) } else { red }),
-            border: Border {
-                color: c(crate::theme::hex("#7f1d1d")),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    });
+        )
+    };
+
+    let clear = anim_pill_button(
+        app,
+        "download-clear-all",
+        if glass { "Clear All" } else { "[ Clear All ]" },
+        AnimButtonKind::Danger,
+        false,
+        !app.download_busy,
+        if app.download_busy { None } else { Some(Message::ClearDownloadSelection) },
+    );
 
     let header = container(
         row![
@@ -331,19 +263,19 @@ fn view(app: &App) -> Element<'_, Message> {
                     },
                     ..Default::default()
                 });
-            let remove = button(txt(
+            let remove = anim_pill_button(
+                app,
+                &format!("download-remove-{}", item.id),
                 if glass { "Remove" } else { "[ Remove ]" },
-                11.0,
-                if app.download_busy { muted.with_alpha(0.4) } else { muted },
-                ui_regular(mode),
-            ))
-            .padding([4, 8])
-            .on_press_maybe(if app.download_busy {
-                None
-            } else {
-                Some(Message::RemoveDownloadSelection(item.id.clone()))
-            })
-            .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status));
+                AnimButtonKind::Subtle,
+                false,
+                !app.download_busy,
+                if app.download_busy {
+                    None
+                } else {
+                    Some(Message::RemoveDownloadSelection(item.id.clone()))
+                },
+            );
             list.push(
                 container(
                     row![

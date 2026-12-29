@@ -9,7 +9,10 @@ use crate::theme::UiMode;
 use crate::ui::common::{
     btn_style, ButtonKind, c, icon, input_style, panel_style, regular, scroll_style, ui_regular, ui_weight, weight,
 };
-use crate::ui::widgets::{circular_action_button, playlist_cover, RowIconKind};
+use crate::ui::widgets::{
+    anim_button, anim_pill_button, circular_action_button, playlist_cover, AnimButtonKind,
+    RowIconKind,
+};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
@@ -17,59 +20,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let glass = mode == UiMode::Glass;
     let g = t.glass;
 
-    let import_btn = button(
-        iced::widget::text(if glass {
-            "Import Playlist (CSV)"
-        } else {
-            "[ Import Playlist (CSV) ]"
-        })
-        .size(if glass { t.xs() } else { t.xs() })
-        .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-        .color(c(if glass { g.accent_contrast } else { t.text_bright })),
-    )
-    .padding(iced::Padding {
-        top: if glass { t.s(0.5) } else { t.s(0.375) },
-        right: if glass { t.s(1.0) } else { t.s(0.75) },
-        bottom: if glass { t.s(0.5) } else { t.s(0.375) },
-        left: if glass { t.s(1.0) } else { t.s(0.75) },
-    })
-    .on_press(Message::ImportRequested(ImportKind::Csv))
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        if glass {
-            button::Style {
-                background: Some(Background::Color(c(g.accent))),
-                text_color: c(g.accent_contrast),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow {
-                    color: c(g.accent_glow),
-                    offset: Vector::new(0.0, 8.0),
-                    blur_radius: 28.0,
-                },
-                snap: true,
-            }
-        } else {
-            button::Style {
-                background: Some(Background::Color(c(if hovered {
-                    t.invert_bg
-                } else {
-                    t.input
-                }))),
-                text_color: c(if hovered { t.invert_text } else { t.text_bright }),
-                border: Border {
-                    color: c(t.border_bright),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        }
-    });
+    let import_btn = anim_pill_button(
+        app,
+        "playlists-import-csv",
+        if glass { "Import Playlist (CSV)" } else { "[ Import Playlist (CSV) ]" },
+        AnimButtonKind::Primary,
+        false,
+        true,
+        Some(Message::ImportRequested(ImportKind::Csv)),
+    );
 
     let import_hint: Element<'_, Message> = if app.settings.plugins.yt_dlp {
         space().width(0).into()
@@ -119,15 +78,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .font(ui_regular(app.settings.ui_mode))
                     .color(c(if glass { g.text_muted } else { t.text_muted }))
                     .width(Fill),
-                button(
-                    iced::widget::text(if glass { "Cancel" } else { "[ Cancel ]" })
-                        .size(10.0)
-                        .font(ui_regular(app.settings.ui_mode))
-                        .color(c(if glass { g.text_muted } else { t.text_muted })),
-                )
-                .padding(iced::Padding { top: 2.0, right: 8.0, bottom: 2.0, left: 8.0 })
-                .on_press(Message::DismissPlaylistNotice)
-                .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status)),
+                anim_pill_button(
+                    app,
+                    "playlists-dismiss-notice",
+                    if glass { "Cancel" } else { "[ Cancel ]" },
+                    AnimButtonKind::Subtle,
+                    false,
+                    true,
+                    Some(Message::DismissPlaylistNotice),
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -177,87 +136,25 @@ fn no_selection(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .style(input_style(t, mode, glass, !glass));
 
-    let create = button(
-        iced::widget::text(if glass { "Create Playlist" } else { "[ + Create Playlist ]" })
-            .size(t.xs())
-            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-            .color(c(if glass { g.accent_contrast } else { t.text_bright })),
-    )
-    .padding(iced::Padding {
-        top: t.s(0.5),
-        right: t.s(1.0),
-        bottom: t.s(0.5),
-        left: t.s(1.0),
-    })
-    .on_press_maybe(if app.playlist_new_name.trim().is_empty() {
-        None
-    } else {
-        Some(Message::CreatePlaylist)
-    })
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        if glass {
-            button::Style {
-                background: Some(Background::Color(c(g.accent))),
-                text_color: c(g.accent_contrast),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        } else {
-            button::Style {
-                background: Some(Background::Color(c(if hovered { t.invert_bg } else { t.panel }))),
-                text_color: c(if hovered { t.invert_text } else { t.text_bright }),
-                border: Border {
-                    color: c(t.border_bright),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        }
-    });
-
-    let export = button(
-        iced::widget::text(if glass { "Export CSV" } else { "[ Export CSV ]" })
-            .size(t.xs())
-            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-            .color(c(if glass { g.text } else { t.text_muted })),
-    )
-    .padding(iced::Padding {
-        top: t.s(0.5),
-        right: t.s(1.0),
-        bottom: t.s(0.5),
-        left: t.s(1.0),
-    })
-    .on_press_maybe(if app.playlists.is_empty() {
-        None
-    } else {
-        Some(Message::ExportCsv)
-    })
-    .style(move |_, status| {
-        if glass {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-                text_color: c(g.text),
-                border: Border {
-                    color: c(if hovered { g.accent } else { g.border_strong }),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        } else {
-            btn_style(t, UiMode::Terminal, ButtonKind::Subtle, status)
-        }
-    });
+    let has_name = !app.playlist_new_name.trim().is_empty();
+    let create = anim_pill_button(
+        app,
+        "playlists-create",
+        if glass { "Create Playlist" } else { "[ + Create Playlist ]" },
+        AnimButtonKind::Primary,
+        false,
+        has_name,
+        if has_name { Some(Message::CreatePlaylist) } else { None },
+    );
+    let export = anim_pill_button(
+        app,
+        "playlists-export-csv",
+        if glass { "Export CSV" } else { "[ Export CSV ]" },
+        AnimButtonKind::Pill,
+        false,
+        !app.playlists.is_empty(),
+        if app.playlists.is_empty() { None } else { Some(Message::ExportCsv) },
+    );
 
     let mut create_children: Vec<Element<'_, Message>> = Vec::new();
     if !glass {
@@ -395,21 +292,15 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
     .width(Fill);
 
     let open_label = if glass { "Open →" } else { "Open >>" };
-    let open = button(
-        iced::widget::text(open_label)
-            .size(11.0)
-            .font(ui_regular(app.settings.ui_mode))
-            .color(c(if glass { g.accent } else { t.border_bright })),
-    )
-    .padding(0)
-    .on_press(Message::SelectPlaylist(Some(playlist.id.clone())))
-    .style(|_, _| button::Style {
-        background: None,
-        text_color: Color::WHITE,
-        border: Border::default(),
-        shadow: Shadow::default(),
-        snap: true,
-    });
+    let open = anim_pill_button(
+        app,
+        &format!("playlist-open-{}", playlist.id),
+        open_label,
+        AnimButtonKind::Ghost,
+        false,
+        true,
+        Some(Message::SelectPlaylist(Some(playlist.id.clone()))),
+    );
 
     let delete: Element<'a, Message> = if glass {
         circular_action_button(
@@ -423,37 +314,15 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
             Some(Message::DeletePlaylist(playlist.id.clone())),
         )
     } else {
-        button(
-            iced::widget::text("Delete")
-                .size(11.0)
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(t.danger)),
+        anim_pill_button(
+            app,
+            &format!("playlist-delete-{}", playlist.id),
+            "Delete",
+            AnimButtonKind::Danger,
+            false,
+            true,
+            Some(Message::DeletePlaylist(playlist.id.clone())),
         )
-        .padding(4.0)
-        .on_press(Message::DeletePlaylist(playlist.id.clone()))
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: None,
-                text_color: if hovered {
-                    Color::from_rgb8(252, 165, 165)
-                } else {
-                    c(t.danger)
-                },
-                border: Border {
-                    color: if hovered {
-                        Color::from_rgb8(127, 29, 29)
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        })
-        .into()
     };
     let bottom: Element<'a, Message> = if glass {
         container(
@@ -529,48 +398,19 @@ fn playlist_card<'a>(app: &'a App, playlist: &'a crate::backend::models::library
     .spacing(t.s(0.75))
     .width(Fill);
 
-    let select_btn = button(card_body)
-        .width(Fill)
-        .padding(t.s(if glass { 1.0 } else { 0.875 }))
-        .on_press(Message::SelectPlaylist(Some(playlist.id.clone())))
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            if glass {
-                button::Style {
-                    background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-                    text_color: c(g.text),
-                    border: Border {
-                        color: c(if hovered { g.accent } else { g.border }),
-                        width: 1.0,
-                        radius: 18.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: if hovered { c(g.accent_glow) } else { c(g.highlight) },
-                        offset: Vector::new(0.0, if hovered { 4.0 } else { 1.0 }),
-                        blur_radius: if hovered { 12.0 } else { 0.0 },
-                    },
-                    snap: true,
-                }
-            } else {
-                button::Style {
-                    background: Some(Background::Color(c(if is_queue {
-                        t.panel
-                    } else if hovered {
-                        t.hover
-                    } else {
-                        t.panel
-                    }))),
-                    text_color: c(t.text),
-                    border: Border {
-                        color: c(if is_queue { t.border_bright } else if hovered { t.border_bright } else { t.border }),
-                        width: 1.0,
-                        radius: 0.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            }
-        });
+    let select_btn = anim_button(
+        app,
+        &format!("playlist-card-{}", playlist.id),
+        AnimButtonKind::Card,
+        is_queue,
+        true,
+        t.s(if glass { 1.0 } else { 0.875 }).into(),
+        Fill,
+        Length::Shrink,
+        if glass { 18.0 } else { 0.0 },
+        Some(Message::SelectPlaylist(Some(playlist.id.clone()))),
+        move |_look| card_body.into(),
+    );
 
     container(select_btn).width(Fill).into()
 }
@@ -584,19 +424,15 @@ fn selected_playlist_view<'a>(
     let glass = mode == UiMode::Glass;
     let g = t.glass;
 
-    let back = button(
-        iced::widget::text(if glass {
-            "← Back to playlists"
-        } else {
-            "<< Back to playlists"
-        })
-        .size(t.xs())
-        .font(ui_regular(app.settings.ui_mode))
-        .color(c(if glass { g.text_muted } else { t.text_muted })),
-    )
-    .padding(iced::Padding { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
-    .on_press(Message::SelectPlaylist(None))
-    .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status));
+    let back = anim_pill_button(
+        app,
+        "playlists-back",
+        if glass { "← Back to playlists" } else { "<< Back to playlists" },
+        AnimButtonKind::Subtle,
+        false,
+        true,
+        Some(Message::SelectPlaylist(None)),
+    );
 
     let tracks_len = playlist.track_ids.len();
     let playable_count = playlist
@@ -643,14 +479,24 @@ fn selected_playlist_view<'a>(
             .style(input_style(t, mode, false, !glass));
         row![
             input,
-            button(iced::widget::text("Save").size(11.0).font(ui_regular(app.settings.ui_mode)).color(c(if glass { g.text_bright } else { t.text_bright })))
-                .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-                .on_press(Message::RenameCommit)
-                .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status)),
-            button(iced::widget::text("Cancel").size(11.0).font(ui_regular(app.settings.ui_mode)).color(c(if glass { g.text_muted } else { t.text_muted })))
-                .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-                .on_press(Message::RenameCancel)
-                .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status)),
+            anim_pill_button(
+                app,
+                "playlist-rename-save",
+                "Save",
+                AnimButtonKind::Subtle,
+                false,
+                true,
+                Some(Message::RenameCommit),
+            ),
+            anim_pill_button(
+                app,
+                "playlist-rename-cancel",
+                "Cancel",
+                AnimButtonKind::Subtle,
+                false,
+                true,
+                Some(Message::RenameCancel),
+            ),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -661,15 +507,15 @@ fn selected_playlist_view<'a>(
                 .size(t.base())
                 .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Bold))
                 .color(c(if glass { g.text_bright } else { t.text_bright })),
-            button(
-                iced::widget::text(if glass { "Rename" } else { "[ Rename ]" })
-                    .size(11.0)
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(if glass { g.text } else { t.text_muted }))
-            )
-            .padding(iced::Padding { top: 4.0, right: 10.0, bottom: 4.0, left: 10.0 })
-            .on_press(Message::RenameStart(playlist.id.clone()))
-            .style(move |_, status| btn_style(t, mode, if glass { ButtonKind::Pill } else { ButtonKind::Subtle }, status)),
+            anim_pill_button(
+                app,
+                "playlist-rename",
+                if glass { "Rename" } else { "[ Rename ]" },
+                AnimButtonKind::Pill,
+                false,
+                true,
+                Some(Message::RenameStart(playlist.id.clone())),
+            ),
             active_badge,
         ]
         .spacing(8)
@@ -699,54 +545,26 @@ fn selected_playlist_view<'a>(
 
     let mut right_children: Vec<Element<'_, Message>> = Vec::new();
     if playable_count > 0 {
-        let play_all = button(
-            iced::widget::text(if glass { "Play All" } else { "[ Play All ]" })
-                .size(t.xs())
-                .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-                .color(c(if glass { g.accent_contrast } else { t.text_bright })),
-        )
-        .padding(iced::Padding {
-            top: t.s(0.375),
-            right: t.s(0.875),
-            bottom: t.s(0.375),
-            left: t.s(0.875),
-        })
-        .on_press(Message::PlayPlaylist(playlist.id.clone()))
-        .style(move |_, _| {
-            if glass {
-                button::Style {
-                    background: Some(Background::Color(c(g.accent))),
-                    text_color: c(g.accent_contrast),
-                    border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            } else {
-                button::Style {
-                    background: Some(Background::Color(c(t.invert_bg))),
-                    text_color: c(t.invert_text),
-                    border: Border { color: c(t.border_bright), width: 1.0, radius: 0.0.into() },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            }
-        });
+        let play_all = anim_pill_button(
+            app,
+            "playlist-play-all",
+            if glass { "Play All" } else { "[ Play All ]" },
+            AnimButtonKind::Primary,
+            false,
+            true,
+            Some(Message::PlayPlaylist(playlist.id.clone())),
+        );
         right_children.push(play_all.into());
     }
-    let sync = button(
-        iced::widget::text(if glass { "Sync to Device" } else { "[ Sync to Device ]" })
-            .size(t.xs())
-            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-            .color(c(if glass { g.text } else { t.text_muted })),
-    )
-    .padding(iced::Padding {
-        top: t.s(0.375),
-        right: t.s(0.875),
-        bottom: t.s(0.375),
-        left: t.s(0.875),
-    })
-    .on_press(Message::Toast("Offline playlist sync not yet ported in native build".to_string()))
-    .style(move |_, status| btn_style(t, mode, if glass { ButtonKind::Pill } else { ButtonKind::Subtle }, status));
+    let sync = anim_pill_button(
+        app,
+        "playlist-sync-device",
+        if glass { "Sync to Device" } else { "[ Sync to Device ]" },
+        AnimButtonKind::Pill,
+        false,
+        true,
+        Some(Message::Toast("Offline playlist sync not yet ported in native build".to_string())),
+    );
     right_children.push(sync.into());
     let right = row(right_children).spacing(8).align_y(Alignment::Center);
 
@@ -1066,15 +884,15 @@ fn selected_playlist_view<'a>(
                         .font(ui_regular(app.settings.ui_mode))
                         .color(c(if glass { g.text_muted } else { t.text_muted })),
                         space().width(Fill),
-                        button(
-                            iced::widget::text(if glass { "Show More" } else { "[ Show More ]" })
-                                .size(11.0)
-                                .font(ui_regular(app.settings.ui_mode))
-                                .color(c(if glass { g.text_bright } else { t.text_bright }))
-                        )
-                        .padding(iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 })
-                        .on_press(Message::PlaylistShowMore)
-                        .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status)),
+                        anim_pill_button(
+                            app,
+                            "playlist-show-more",
+                            if glass { "Show More" } else { "[ Show More ]" },
+                            AnimButtonKind::Subtle,
+                            false,
+                            true,
+                            Some(Message::PlaylistShowMore),
+                        ),
                     ]
                     .align_y(Alignment::Center)
                     .padding(iced::Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 })

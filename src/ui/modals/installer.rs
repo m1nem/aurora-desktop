@@ -8,8 +8,10 @@ use crate::icons;
 use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    btn_style, ButtonKind, c, frosted_surface, icon, panel_style, regular, scroll_style, txt,
-    ui_regular, ui_weight,
+    c, frosted_surface, icon, panel_style, regular, scroll_style, txt, ui_regular, ui_weight,
+};
+use crate::ui::widgets::{
+    anim_button, anim_icon_button, anim_pill_button, AnimButtonKind,
 };
 
 fn source_label(source: Option<&str>) -> &'static str {
@@ -82,25 +84,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
             snap: true,
         });
 
-    let close_btn = button(if glass {
-        icon(icons::X, 16.0, c(if inst.busy { g.text_dim } else { g.text_muted }))
-    } else {
-        txt(
-            "[ CLOSE ]",
-            10.0,
-            if inst.busy { t.text_dim } else { t.text_muted },
-            regular(),
+    let close_btn: Element<'_, Message> = if glass {
+        anim_icon_button(
+            app,
+            "installer-close",
+            icons::X,
+            16.0,
+            32.0,
+            AnimButtonKind::Pill,
+            false,
+            !inst.busy,
+            if inst.busy { None } else { Some(Message::CloseInstaller) },
         )
-    })
-    .padding(if glass { [6, 8] } else { [4, 8] })
-    .on_press_maybe(if inst.busy { None } else { Some(Message::CloseInstaller) })
-    .style(move |_, status| {
-        if glass {
-            btn_style(t, mode, ButtonKind::Pill, status)
-        } else {
-            btn_style(t, mode, ButtonKind::Subtle, status)
-        }
-    });
+    } else {
+        anim_pill_button(
+            app,
+            "installer-close",
+            "[ CLOSE ]",
+            AnimButtonKind::Subtle,
+            false,
+            !inst.busy,
+            if inst.busy { None } else { Some(Message::CloseInstaller) },
+        )
+    };
 
     let eyebrow = txt(
         if glass {
@@ -527,23 +533,36 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     "[ COPY MANUAL COMMANDS ]"
                 };
                 let copy_icon = if inst.copied { icons::CHECK } else { icons::COPY };
-                let copy_btn = button(
-                    row![
-                        icon(copy_icon, 12.0, c(error_color)),
-                        txt(label, if glass { 11.0 } else { 10.0 }, error_color, ui_regular(mode)),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding(if glass { [6, 12] } else { [4, 8] })
-                .on_press(Message::InstallerCopyCommands)
-                .style(move |_, status| {
+                let copy_btn: Element<'_, Message> = anim_button(
+                    app,
+                    "installer-copy-commands",
+                    if glass { AnimButtonKind::Pill } else { AnimButtonKind::Subtle },
+                    false,
+                    true,
                     if glass {
-                        btn_style(t, mode, ButtonKind::Pill, status)
+                        iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 }
                     } else {
-                        btn_style(t, mode, ButtonKind::Subtle, status)
-                    }
-                });
+                        iced::Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 }
+                    },
+                    Length::Shrink,
+                    Length::Shrink,
+                    if glass { 999.0 } else { 0.0 },
+                    Some(Message::InstallerCopyCommands),
+                    move |look| {
+                        row![
+                            icon(copy_icon, 12.0, c(look.fg)),
+                            txt(
+                                label,
+                                if glass { 11.0 } else { 10.0 },
+                                look.fg,
+                                ui_regular(mode),
+                            ),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into()
+                    },
+                );
                 error_children.push(copy_btn.into());
             }
             body.push(
@@ -579,16 +598,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
             if inst.logs.is_empty() {
                 Element::from(space().width(0))
             } else {
-                button(txt(
+                anim_pill_button(
+                    app,
+                    "installer-clear-logs",
                     if glass { "Clear" } else { "[ CLEAR ]" },
-                    10.0,
-                    if glass { g.text_dim } else { t.text_dim },
-                    ui_regular(mode),
-                ))
-                .padding(0)
-                .on_press(Message::InstallerClearLogs)
-                .style(move |_, status| btn_style(t, mode, ButtonKind::Ghost, status))
-                .into()
+                    AnimButtonKind::Ghost,
+                    false,
+                    true,
+                    Some(Message::InstallerClearLogs),
+                ).into()
             },
         ]
         .align_y(Alignment::Center)
@@ -664,94 +682,99 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .height(Length::Fixed((app.window_size.height - 274.0).clamp(360.0, 590.0)))
     .padding(if glass { [20, 24] } else { [16, 16] });
 
-    let recheck = button(
-        row![
-            icon(icons::REFRESH_CW, if glass { 14.0 } else { 12.0 }, c(if glass { g.text_muted } else { t.text_muted })),
-            txt(
-                if glass { "Re-check" } else { "[ RE-CHECK ]" },
-                if glass { 12.0 } else { 11.0 },
-                if glass { g.text_muted } else { t.text_muted },
-                ui_regular(mode),
-            ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .padding(if glass { [8, 14] } else { [6, 12] })
-    .on_press_maybe(if inst.loading || inst.busy { None } else { Some(Message::InstallerRefresh) })
-    .style(move |_, status| {
+    let recheck: Element<'_, Message> = anim_button(
+        app,
+        "installer-recheck",
+        if glass { AnimButtonKind::Pill } else { AnimButtonKind::Subtle },
+        false,
+        !(inst.loading || inst.busy),
         if glass {
-            btn_style(t, mode, ButtonKind::Pill, status)
+            iced::Padding { top: 8.0, right: 14.0, bottom: 8.0, left: 14.0 }
         } else {
-            btn_style(t, mode, ButtonKind::Subtle, status)
-        }
-    });
+            iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 }
+        },
+        Length::Shrink,
+        Length::Shrink,
+        if glass { 999.0 } else { 0.0 },
+        if inst.loading || inst.busy {
+            None
+        } else {
+            Some(Message::InstallerRefresh)
+        },
+        move |look| {
+            row![
+                icon(icons::REFRESH_CW, if glass { 14.0 } else { 12.0 }, c(look.fg)),
+                txt(
+                    if glass { "Re-check" } else { "[ RE-CHECK ]" },
+                    if glass { 12.0 } else { 11.0 },
+                    look.fg,
+                    ui_regular(mode),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        },
+    );
 
-    let close_footer = button(txt(
+    let close_footer = anim_pill_button(
+        app,
+        "installer-close-footer",
         if glass { "Close" } else { "[ CLOSE ]" },
-        if glass { 12.0 } else { 11.0 },
-        if glass { g.text_muted } else { t.text_muted },
-        ui_regular(mode),
-    ))
-    .padding(if glass { [8, 14] } else { [6, 12] })
-    .on_press_maybe(if inst.busy { None } else { Some(Message::CloseInstaller) })
-    .style(move |_, status| {
-        if glass {
-            btn_style(t, mode, ButtonKind::Pill, status)
-        } else {
-            btn_style(t, mode, ButtonKind::Subtle, status)
-        }
-    });
+        AnimButtonKind::Pill,
+        false,
+        !inst.busy,
+        if inst.busy { None } else { Some(Message::CloseInstaller) },
+    );
 
     let can_install = !inst.busy
         && !inst.loading
         && inst.plan.is_some()
         && method(inst.plan.as_ref(), &inst.method).is_some();
-    let install_content: Element<'_, Message> = if glass {
-        row![
-            icon(
-                if inst.busy { icons::REFRESH_CW } else { icons::DOWNLOAD },
-                14.0,
-                c(g.accent_contrast)
-            ),
-            txt(
-                if inst.busy { "Installing…" } else { "Install Dependencies" },
-                12.0,
-                g.accent_contrast,
-                ui_regular(mode),
-            ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
-    } else {
-        row![
-            icon(
-                if inst.busy { icons::REFRESH_CW } else { icons::DOWNLOAD },
-                12.0,
-                c(t.invert_text)
-            ),
-            txt(
-                if inst.busy { "[ INSTALLING... ]" } else { "[ INSTALL DEPENDENCIES ]" },
-                11.0,
-                t.invert_text,
-                ui_regular(mode),
-            ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
-    };
-    let install_btn = button(install_content)
-        .padding(if glass { [8, 14] } else { [6, 12] })
-        .on_press_maybe(if can_install { Some(Message::InstallerInstall) } else { None })
-        .style(move |_, status| {
-            if glass {
-                btn_style(t, mode, ButtonKind::Primary, status)
-            } else {
-                btn_style(t, mode, ButtonKind::Primary, status)
-            }
-        });
+    let install_btn: Element<'_, Message> = anim_button(
+        app,
+        "installer-install",
+        AnimButtonKind::Primary,
+        false,
+        can_install,
+        if glass {
+            iced::Padding { top: 8.0, right: 14.0, bottom: 8.0, left: 14.0 }
+        } else {
+            iced::Padding { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 }
+        },
+        Length::Shrink,
+        Length::Shrink,
+        if glass { 999.0 } else { 0.0 },
+        if can_install {
+            Some(Message::InstallerInstall)
+        } else {
+            None
+        },
+        move |look| {
+            row![
+                icon(
+                    if inst.busy { icons::REFRESH_CW } else { icons::DOWNLOAD },
+                    if glass { 14.0 } else { 12.0 },
+                    c(look.fg),
+                ),
+                txt(
+                    if inst.busy {
+                        if glass { "Installing…" } else { "[ INSTALLING... ]" }
+                    } else if glass {
+                        "Install Dependencies"
+                    } else {
+                        "[ INSTALL DEPENDENCIES ]"
+                    },
+                    if glass { 12.0 } else { 11.0 },
+                    look.fg,
+                    ui_regular(mode),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        },
+    );
 
     let footer = container(
         row![

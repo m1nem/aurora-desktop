@@ -7,6 +7,7 @@ use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{btn_style, ButtonKind, c, frosted_surface, txt, ui_regular, ui_weight};
 use crate::ui::lyrics_view;
+use crate::ui::widgets::{anim_pill_button, AnimButtonKind};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
@@ -64,37 +65,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .clip(true);
 
-    let close = button(txt(
+    let close = anim_pill_button(
+        app,
+        "lyrics-modal-close",
         if glass { "Close" } else { "[ Close ]" },
-        if glass { t.s(0.6875) } else { t.xs() },
-        if glass { g.text_muted } else { t.text_muted },
-        ui_regular(mode),
-    ))
-    .padding(iced::Padding {
-        top: if glass { t.s(0.375) } else { t.s(0.25) },
-        right: if glass { t.s(0.75) } else { t.s(0.625) },
-        bottom: if glass { t.s(0.375) } else { t.s(0.25) },
-        left: if glass { t.s(0.75) } else { t.s(0.625) },
-    })
-    .on_press(Message::CloseLyrics)
-    .style(move |_, status| {
-        if glass {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-                text_color: c(if hovered { g.text } else { g.text_muted }),
-                border: Border {
-                    color: c(if hovered { g.accent } else { g.border }),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        } else {
-            btn_style(t, mode, ButtonKind::Subtle, status)
-        }
-    });
+        AnimButtonKind::Pill,
+        false,
+        true,
+        Some(Message::CloseLyrics),
+    );
 
     let header = container(
         row![

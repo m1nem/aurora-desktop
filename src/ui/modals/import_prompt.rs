@@ -4,8 +4,9 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow, 
 use crate::state::{App, ImportKind, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{
-    btn_style, ButtonKind, c, frosted_surface, input_style, regular, ui_regular, ui_weight, weight,
+    c, frosted_surface, input_style, regular, ui_regular, ui_weight, weight,
 };
+use crate::ui::widgets::{anim_pill_button, AnimButtonKind};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
@@ -45,37 +46,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .style(input_style(t, mode, glass, !glass));
 
-    let cancel = button(
-        iced::widget::text(if glass { "Cancel" } else { "[ Cancel ]" })
-            .size(t.xs())
-            .font(ui_regular(app.settings.ui_mode))
-            .color(c(if glass { g.text } else { t.text_muted })),
-    )
-    .padding(iced::Padding { top: 6.0, right: 14.0, bottom: 6.0, left: 14.0 })
-    .on_press(Message::ImportCancel)
-    .style(move |_, status| {
-        if glass {
-            btn_style(t, mode, ButtonKind::Pill, status)
-        } else {
-            btn_style(t, mode, ButtonKind::Subtle, status)
-        }
-    });
-
-    let confirm = button(
-        iced::widget::text(if glass { "Import" } else { "[ Import ]" })
-            .size(t.xs())
-            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
-            .color(c(if glass { g.accent_contrast } else { t.text_bright })),
-    )
-    .padding(iced::Padding { top: 6.0, right: 14.0, bottom: 6.0, left: 14.0 })
-    .on_press(Message::ImportConfirm)
-    .style(move |_, status| {
-        if glass {
-            btn_style(t, mode, ButtonKind::PillPrimary, status)
-        } else {
-            btn_style(t, mode, ButtonKind::PillPrimary, status)
-        }
-    });
+    let cancel = anim_pill_button(
+        app,
+        "import-cancel",
+        if glass { "Cancel" } else { "[ Cancel ]" },
+        AnimButtonKind::Pill,
+        false,
+        true,
+        Some(Message::ImportCancel),
+    );
+    let confirm = anim_pill_button(
+        app,
+        "import-confirm",
+        if glass { "Import" } else { "[ Import ]" },
+        AnimButtonKind::Primary,
+        false,
+        true,
+        Some(Message::ImportConfirm),
+    );
 
     let panel_body = column![
         iced::widget::text(title)

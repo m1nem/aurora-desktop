@@ -7,9 +7,10 @@ use crate::icons;
 use crate::state::{App, MarketplaceTab, Message, PluginKind};
 use crate::theme::{ThemeId, UiMode};
 use crate::ui::common::{
-    btn_style, ButtonKind, c, glass_toggle, icon, input_style, panel_style, scroll_style,
-    terminal_toggle, txt, ui_regular, ui_weight,
+    btn_style, ButtonKind, c, icon, input_style, panel_style, scroll_style, txt, ui_regular,
+    ui_weight,
 };
+use crate::ui::widgets::{anim_button, anim_pill_button, anim_toggle_switch, AnimButtonKind};
 
 struct PluginInfo {
     id: PluginKind,
@@ -60,54 +61,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let muted = if glass { g.text_muted } else { t.text_muted };
     let accent = if glass { g.accent } else { t.border_bright };
 
-    let tab = |label: String, selected: bool, msg: Message| -> Element<'static, Message> {
-        let fg = if selected {
-            if glass { g.accent_contrast } else { t.invert_text }
-        } else if glass {
-            g.text_muted
-        } else {
-            t.text_muted
-        };
-        let bg = if selected {
-            if glass { g.accent } else { t.invert_bg }
-        } else if glass {
-            g.row
-        } else {
-            t.panel
-        };
-        let border = if selected {
-            if glass { Color::TRANSPARENT } else { c(t.border_bright) }
-        } else if glass {
-            c(g.border)
-        } else {
-            c(t.border)
-        };
-        button(txt(label, 11.0, fg, ui_weight(mode, iced::font::Weight::Semibold)))
-            .padding(if glass { [6, 14] } else { [5, 12] })
-            .on_press(msg)
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(c(if hovered && !selected && glass {
-                        g.row_hover
-                    } else {
-                        bg
-                    }))),
-                    text_color: c(if hovered && !selected {
-                        if glass { g.text_bright } else { t.text_bright }
-                    } else {
-                        fg
-                    }),
-                    border: Border {
-                        color: border,
-                        width: 1.0,
-                        radius: if glass { 999.0.into() } else { 0.0.into() },
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            })
-            .into()
+    let tab = |id: &'static str, label: String, selected: bool, msg: Message| -> Element<'_, Message> {
+        anim_pill_button(
+            app,
+            id,
+            label,
+            AnimButtonKind::Segment,
+            selected,
+            true,
+            Some(msg),
+        )
     };
 
     let enabled_count = PLUGINS
@@ -145,11 +108,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
             container(
                 row![
                     tab(
+                        "marketplace-tab-plugins",
                         if glass { "Plugins".to_string() } else { "[ PLUGINS ]".to_string() },
                         app.marketplace_tab == MarketplaceTab::Plugins,
                         Message::MarketplaceTabChanged(MarketplaceTab::Plugins),
                     ),
                     tab(
+                        "marketplace-tab-themes",
                         if glass { "Themes".to_string() } else { "[ THEMES ]".to_string() },
                         app.marketplace_tab == MarketplaceTab::Themes,
                         Message::MarketplaceTabChanged(MarketplaceTab::Themes),
@@ -213,11 +178,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 PluginKind::YtDlp => app.settings.plugins.yt_dlp,
                 PluginKind::Equalizer => app.settings.plugins.equalizer,
             };
-            let toggle: Element<'_, Message> = if glass {
-                glass_toggle(enabled, Message::TogglePlugin(plugin.id), t)
-            } else {
-                terminal_toggle(enabled, Message::TogglePlugin(plugin.id), t)
+            let toggle_id = match plugin.id {
+                PluginKind::LyricsOverlay => "toggle-lyrics-overlay",
+                PluginKind::YtDlp => "toggle-ytdlp",
+                PluginKind::Equalizer => "toggle-equalizer",
             };
+            let toggle: Element<'_, Message> =
+                anim_toggle_switch(app, toggle_id, enabled, Message::TogglePlugin(plugin.id));
             let mut actions: Vec<Element<'_, Message>> = vec![toggle];
             if plugin.id == PluginKind::YtDlp {
                 let status_text = match &app.ytdlp_status {
@@ -232,35 +199,25 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 actions.push(
                     txt(status_text, 10.0, muted, ui_regular(mode)),
                 );
-                actions.push(
-                    button(txt(
-                        if glass { "Dependencies" } else { "[ DEPENDENCIES ]" },
-                        10.0,
-                        if glass { g.text } else { t.text_bright },
-                        ui_regular(mode),
-                    ))
-                    .padding([4, 8])
-                    .on_press(Message::OpenInstaller)
-                    .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status))
-                    .into(),
-                );
+                actions.push(anim_pill_button(
+                    app,
+                    "marketplace-dependencies",
+                    if glass { "Dependencies" } else { "[ DEPENDENCIES ]" },
+                    AnimButtonKind::Subtle,
+                    false,
+                    true,
+                    Some(Message::OpenInstaller),
+                ));
             } else if plugin.configurable {
-                actions.push(
-                    button(txt(
-                        if glass { "Settings" } else { "[ SETTINGS ]" },
-                        10.0,
-                        accent,
-                        ui_regular(mode),
-                    ))
-                    .padding([4, 8])
-                    .on_press(Message::OpenEqualizer)
-                    .style(move |_, status| {
-                        let mut s = btn_style(t, mode, ButtonKind::Subtle, status);
-                        s.text_color = c(accent);
-                        s
-                    })
-                    .into(),
-                );
+                actions.push(anim_pill_button(
+                    app,
+                    "marketplace-equalizer-settings",
+                    if glass { "Settings" } else { "[ SETTINGS ]" },
+                    AnimButtonKind::Subtle,
+                    false,
+                    true,
+                    Some(Message::OpenEqualizer),
+                ));
             }
             let mut cap_pills: Vec<Element<'_, Message>> = plugin
                 .capabilities
@@ -367,35 +324,35 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .size(12.0)
             .font(ui_regular(mode))
             .style(input_style(t, mode, glass, !glass));
-        let join_btn = button(txt(
+        let join_btn = anim_pill_button(
+            app,
+            "marketplace-jam-join",
             if glass { "Join" } else { "[ JOIN ]" },
-            11.0,
-            if glass { g.text } else { t.text_bright },
-            ui_regular(mode),
-        ))
-        .padding([6, 10])
-        .on_press(Message::JamJoin)
-        .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status));
+            AnimButtonKind::Subtle,
+            false,
+            true,
+            Some(Message::JamJoin),
+        );
         let create_or_leave = if app.jam_joined {
-            button(txt(
+            anim_pill_button(
+                app,
+                "marketplace-jam-leave",
                 if glass { "Leave Jam" } else { "[ LEAVE JAM ]" },
-                11.0,
-                crate::theme::hex("#fca5a5"),
-                ui_regular(mode),
-            ))
-            .padding([6, 10])
-            .on_press(Message::JamLeave)
-            .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status))
+                AnimButtonKind::Danger,
+                false,
+                true,
+                Some(Message::JamLeave),
+            )
         } else {
-            button(txt(
+            anim_pill_button(
+                app,
+                "marketplace-jam-create",
                 if glass { "Create Jam Session" } else { "[ CREATE JAM SESSION ]" },
-                11.0,
-                if glass { g.accent_contrast } else { t.text_bright },
-                ui_weight(mode, iced::font::Weight::Semibold),
-            ))
-            .padding([6, 10])
-            .on_press(Message::JamCreate)
-            .style(move |_, status| btn_style(t, mode, ButtonKind::Primary, status))
+                AnimButtonKind::Primary,
+                false,
+                true,
+                Some(Message::JamCreate),
+            )
         };
         let jam_notice: Element<'_, Message> = if let Some(notice) = &app.jam_notice {
             txt(notice.clone(), 11.0, muted, ui_regular(mode))
@@ -447,15 +404,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     row![
                         txt("Community Plugins", 14.0, bright, ui_weight(mode, iced::font::Weight::Semibold)),
                         space().width(Fill),
-                        button(txt(
+                        anim_pill_button(
+                            app,
+                            "marketplace-submit-discord",
                             if glass { "Submit on Discord" } else { "[ SUBMIT ON DISCORD ]" },
-                            10.0,
-                            accent,
-                            ui_regular(mode),
-                        ))
-                        .padding([5, 10])
-                        .on_press(Message::OpenExternal("https://discord.gg/GTDb58kMGK".to_string()))
-                        .style(move |_, status| btn_style(t, mode, ButtonKind::Subtle, status)),
+                            AnimButtonKind::Subtle,
+                            false,
+                            true,
+                            Some(Message::OpenExternal("https://discord.gg/GTDb58kMGK".to_string())),
+                        ),
                     ]
                     .align_y(Alignment::Center)
                     .width(Fill),
@@ -533,53 +490,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ]
             .spacing(8)
             .width(Fill);
-            cards.push(
-                button(card_body)
-                    .width(Fill)
-                    .padding(14)
-                    .on_press(Message::SetTheme(id))
-                    .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        if glass {
-                            button::Style {
-                                background: Some(Background::Color(c(if selected { g.accent_soft } else if hovered { g.row_hover } else { g.row }))),
-                                text_color: c(g.text),
-                                border: Border {
-                                    color: c(if selected || hovered { g.accent } else { g.border }),
-                                    width: 1.0,
-                                    radius: 18.0.into(),
-                                },
-                                shadow: if selected {
-                                    Shadow {
-                                        color: c(g.accent_glow),
-                                        offset: Vector::new(0.0, 0.0),
-                                        blur_radius: 20.0,
-                                    }
-                                } else {
-                                    Shadow {
-                                        color: c(g.highlight),
-                                        offset: Vector::new(0.0, 1.0),
-                                        blur_radius: 0.0,
-                                    }
-                                },
-                                snap: true,
-                            }
-                        } else {
-                            button::Style {
-                                background: Some(Background::Color(c(if selected { t.hover } else if hovered { t.input } else { t.panel }))),
-                                text_color: c(t.text),
-                                border: Border {
-                                    color: c(if selected { t.border_bright } else { t.border }),
-                                    width: 1.0,
-                                    radius: 0.0.into(),
-                                },
-                                shadow: Shadow::default(),
-                                snap: true,
-                            }
-                        }
-                    })
-                    .into(),
-            );
+            let theme_id = format!("theme-card-{}", format!("{:?}", id).to_lowercase());
+            cards.push(anim_button(
+                app,
+                &theme_id,
+                AnimButtonKind::Card,
+                selected,
+                true,
+                14.0.into(),
+                Fill,
+                Length::Shrink,
+                if glass { 18.0 } else { 0.0 },
+                Some(Message::SetTheme(id)),
+                move |_look| card_body.into(),
+            ));
         }
         let cards = crate::ui::common::chunk_rows(cards, 3, 12.0, false);
         content.push(column(cards).spacing(12).width(Fill).into());

@@ -8,7 +8,10 @@ use crate::settings::{DEFAULT_DISCORD_APP_ID, EQUALIZER_BANDS, EQUALIZER_PRESETS
 use crate::state::{App, Message, PluginKind, Route};
 use crate::theme::{ThemeId, UiMode, is_hex_color};
 use crate::ui::common::{
-    btn_style, ButtonKind, c, chunk_rows, glass_toggle, icon, input_style, panel_style, regular, scroll_style, slider_style, terminal_toggle, ui_regular, ui_weight, weight,
+    c, chunk_rows, icon, input_style, panel_style, regular, scroll_style, slider_style, ui_regular, ui_weight, weight,
+};
+use crate::ui::widgets::{
+    anim_button, anim_pill_button, anim_toggle_switch, AnimButtonKind, AnimLook,
 };
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -79,18 +82,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let appearance_buttons = row![
         small_button(
             app,
+            "settings-open-themes",
             if glass { "Open Themes" } else { "[ Open Themes ]" },
             Message::OpenMarketplaceThemes,
             true
         ),
         small_button(
             app,
+            "settings-manage-plugins",
             if glass { "Manage Plugins" } else { "[ Manage Plugins ]" },
             Message::OpenMarketplacePlugins,
             false
         ),
         small_button(
             app,
+            "settings-developer-docs",
             if glass { "Developer Docs" } else { "[ Developer Docs ]" },
             Message::Route(Route::Developers),
             false
@@ -137,12 +143,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let lyrics_options = row![
         option_button(
             app,
+            "seg-lyrics-original",
             "Original lyrics",
             app.settings.lyrics_display_mode == "original",
             Message::SetLyricsMode("original".to_string())
         ),
         option_button(
             app,
+            "seg-lyrics-romanized",
             "Romanized when supported",
             app.settings.lyrics_display_mode == "romanized",
             Message::SetLyricsMode("romanized".to_string())
@@ -186,10 +194,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
-            glass_toggle(
+            anim_toggle_switch(
+                app,
+                "toggle-visualization",
                 app.settings.visualization_enabled,
                 Message::SetVisualization(!app.settings.visualization_enabled),
-                t
             ),
         ]
         .align_y(Alignment::Center)
@@ -197,10 +206,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into()
     } else {
         row![
-            terminal_toggle(
+            anim_toggle_switch(
+                app,
+                "toggle-visualization",
                 app.settings.visualization_enabled,
                 Message::SetVisualization(!app.settings.visualization_enabled),
-                t
             ),
             iced::widget::text("Enable Full Mode audio visualization")
                 .size(t.xs())
@@ -236,12 +246,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let titlebar_options = row![
         option_button(
             app,
+            "seg-titlebar-custom",
             "Custom Aurora title bar",
             app.settings.title_bar_mode == "custom",
             Message::SetTitleBarMode("custom".to_string())
         ),
         option_button(
             app,
+            "seg-titlebar-native",
             "Native system title bar",
             app.settings.title_bar_mode == "native",
             Message::SetTitleBarMode("native".to_string())
@@ -292,6 +304,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         });
     let mut device_buttons: Vec<Element<'_, Message>> = vec![option_button(
         app,
+        "device-default",
         "System default output",
         app.settings.audio_output_device_id.is_none(),
         Message::SelectAudioDevice("__default__".to_string()),
@@ -300,6 +313,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         for device in &output.devices {
             device_buttons.push(option_button(
                 app,
+                &format!("device-{}", device.id),
                 &format!(
                     "{}{}",
                     device.name,
@@ -334,6 +348,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         row![
             small_button(
                 app,
+                "settings-refresh-devices",
                 if glass {
                     if app.audio_output_busy { "Checking..." } else { "Refresh Devices" }
                 } else if app.audio_output_busy {
@@ -380,10 +395,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
-            glass_toggle(
+            anim_toggle_switch(
+                app,
+                "toggle-normalization",
                 app.settings.volume_normalization_enabled,
                 Message::SetNormalization(!app.settings.volume_normalization_enabled),
-                t
             ),
         ]
         .align_y(Alignment::Center)
@@ -391,10 +407,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into()
     } else {
         row![
-            terminal_toggle(
+            anim_toggle_switch(
+                app,
+                "toggle-normalization",
                 app.settings.volume_normalization_enabled,
                 Message::SetNormalization(!app.settings.volume_normalization_enabled),
-                t
             ),
             iced::widget::text("Normalize track loudness")
                 .size(t.xs())
@@ -435,14 +452,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
-            glass_toggle(discord_enabled, Message::SetDiscordEnabled(!discord_enabled), t),
+            anim_toggle_switch(app, "toggle-discord", discord_enabled, Message::SetDiscordEnabled(!discord_enabled)),
         ]
         .align_y(Alignment::Center)
         .width(Fill)
         .into()
     } else {
         row![
-            terminal_toggle(discord_enabled, Message::SetDiscordEnabled(!discord_enabled), t),
+            anim_toggle_switch(app, "toggle-discord", discord_enabled, Message::SetDiscordEnabled(!discord_enabled)),
             iced::widget::text("Discord Rich Presence")
                 .size(t.xs())
                 .font(ui_regular(app.settings.ui_mode))
@@ -481,13 +498,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else {
         "Probing Discord IPC socket…".to_string()
     };
-    let probe_discord = button(iced::widget::text(if glass { "Re-check" } else { "[ RE-CHECK ]" })
-        .size(if glass { 11.0 } else { 10.0 })
-        .font(ui_regular(app.settings.ui_mode))
-        .color(c(if glass { g.text_muted } else { t.text_muted })))
-    .padding([5, 10])
-    .on_press(Message::DiscordProbe)
-    .style(move |_: &iced::Theme, status| btn_style(t, app.settings.ui_mode, ButtonKind::Subtle, status));
+    let probe_discord = anim_pill_button(
+        app,
+        "settings-discord-recheck",
+        if glass { "Re-check" } else { "[ RE-CHECK ]" },
+        AnimButtonKind::Pill,
+        false,
+        true,
+        Some(Message::DiscordProbe),
+    );
     sections.push(
         section_shell(
             app,
@@ -533,10 +552,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .font(ui_regular(app.settings.ui_mode))
                 .color(c(g.text)),
             space().width(Fill),
-            glass_toggle(
+            anim_toggle_switch(
+                app,
+                "toggle-ytdlp",
                 app.settings.plugins.yt_dlp,
                 Message::TogglePlugin(PluginKind::YtDlp),
-                t
             ),
         ]
         .align_y(Alignment::Center)
@@ -544,10 +564,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into()
     } else {
         row![
-            terminal_toggle(
+            anim_toggle_switch(
+                app,
+                "toggle-ytdlp",
                 app.settings.plugins.yt_dlp,
                 Message::TogglePlugin(PluginKind::YtDlp),
-                t
             ),
             iced::widget::text("YouTube Downloader (yt-dlp)")
                 .size(t.xs())
@@ -592,20 +613,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         ),
                         None => "Checking installed yt-dlp and ffmpeg binaries…".to_string(),
                     };
-                    let check: Element<'_, Message> = button(iced::widget::text(if glass { "Re-check" } else { "[ RE-CHECK ]" })
-                        .size(if glass { 11.0 } else { 10.0 })
-                        .font(ui_regular(app.settings.ui_mode))
-                        .color(c(if glass { g.text_muted } else { t.text_muted })))
-                        .padding([5, 10])
-                        .on_press(Message::RefreshYtdlpStatus)
-                        .style(move |_: &iced::Theme, status| btn_style(t, app.settings.ui_mode, ButtonKind::Subtle, status)).into();
-                    let install: Element<'_, Message> = button(iced::widget::text(if glass { "Install Dependencies" } else { "[ INSTALL DEPENDENCIES ]" })
-                        .size(if glass { 11.0 } else { 10.0 })
-                        .font(ui_regular(app.settings.ui_mode))
-                        .color(c(if glass { g.accent_contrast } else { t.invert_text })))
-                        .padding([5, 10])
-                        .on_press(Message::OpenInstaller)
-                        .style(move |_: &iced::Theme, status| btn_style(t, app.settings.ui_mode, ButtonKind::Primary, status)).into();
+                    let check: Element<'_, Message> = anim_pill_button(
+                        app,
+                        "settings-ytdlp-recheck",
+                        if glass { "Re-check" } else { "[ RE-CHECK ]" },
+                        AnimButtonKind::Pill,
+                        false,
+                        true,
+                        Some(Message::RefreshYtdlpStatus),
+                    );
+                    let install: Element<'_, Message> = anim_pill_button(
+                        app,
+                        "settings-ytdlp-install",
+                        if glass { "Install Dependencies" } else { "[ INSTALL DEPENDENCIES ]" },
+                        AnimButtonKind::Primary,
+                        false,
+                        true,
+                        Some(Message::OpenInstaller),
+                    );
                     let controls: Element<'_, Message> = row![
                         iced::widget::text(status_line)
                             .size(11.0)
@@ -644,6 +669,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .color(c(if glass { g.text_muted } else { t.text_muted })),
                 small_button(
                     app,
+                    "settings-open-setup",
                     if glass { "Open Setup" } else { "[ Open Setup ]" },
                     Message::OpenOnboarding,
                     false
@@ -668,8 +694,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         column![
             iced::widget::text(desktop_line).size(11.0).font(ui_regular(app.settings.ui_mode)).color(c(if glass { g.text_muted } else { t.text_dim })),
             row![
-                small_button(app, if glass { "Register Desktop Entry" } else { "[ SET DEFAULT PLAYER ]" }, Message::SetDefaultPlayer, true),
-                small_button(app, if glass { "Re-check" } else { "[ REFRESH ]" }, Message::RefreshDesktopStatus, false),
+                small_button(app, "settings-register-desktop", if glass { "Register Desktop Entry" } else { "[ SET DEFAULT PLAYER ]" }, Message::SetDefaultPlayer, true),
+                small_button(app, "settings-refresh-desktop", if glass { "Re-check" } else { "[ REFRESH ]" }, Message::RefreshDesktopStatus, false),
             ].spacing(8).align_y(Alignment::Center),
         ].spacing(t.s(0.75)).width(Fill).into(),
     ).into());
@@ -683,12 +709,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
             row![
                 small_button(
                     app,
+                    "settings-wipe-library",
                     if glass { "Wipe Library & Playlists" } else { "[ Wipe Library & Playlists ]" },
                     Message::ClearLibrary,
                     false
                 ),
                 small_button(
                     app,
+                    "settings-reset-all",
                     if glass { "Reset All Settings" } else { "[ Reset All Settings ]" },
                     Message::ResetSettings,
                     false
@@ -715,121 +743,61 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn small_button<'a>(
     app: &'a App,
+    id: &str,
     label: &'a str,
     msg: Message,
     primary: bool,
 ) -> Element<'a, Message> {
-    let t = app.tokens;
-    let mode = app.settings.ui_mode;
-    let glass = mode == UiMode::Glass;
-    let g = t.glass;
-    button(
-        iced::widget::text(label)
-            .size(t.xs())
-            .font(if primary || !glass {
-                ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold)
-            } else {
-                ui_regular(app.settings.ui_mode)
-            })
-            .color(c(if glass {
-                if primary { g.accent_contrast } else { g.text }
-            } else if primary {
-                t.text_bright
-            } else {
-                t.text_muted
-            })),
+    anim_pill_button(
+        app,
+        id,
+        label,
+        if primary { AnimButtonKind::Primary } else { AnimButtonKind::Pill },
+        false,
+        true,
+        Some(msg),
     )
-    .padding(iced::Padding {
-        top: t.s(0.375),
-        right: t.s(0.75),
-        bottom: t.s(0.375),
-        left: t.s(0.75),
-    })
-    .on_press(msg)
-    .style(move |_, status| {
-        if primary {
-            btn_style(t, mode, if glass { ButtonKind::PillPrimary } else { ButtonKind::PillPrimary }, status)
-        } else {
-            btn_style(t, mode, if glass { ButtonKind::Pill } else { ButtonKind::Subtle }, status)
-        }
-    })
-    .into()
 }
 
 fn option_button<'a>(
     app: &'a App,
+    id: &str,
     label: &str,
     selected: bool,
     msg: Message,
 ) -> Element<'a, Message> {
-    let t = app.tokens;
+    let label = label.to_string();
     let mode = app.settings.ui_mode;
+    let t = app.tokens;
     let glass = mode == UiMode::Glass;
-    let g = t.glass;
-    button(
-        iced::widget::text(label.to_string())
-            .size(if glass { t.xs() } else { t.xs() })
-            .font(if selected {
-                ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold)
-            } else {
-                ui_regular(app.settings.ui_mode)
-            })
-            .color(c(if glass {
-                if selected { g.text_bright } else { g.text_muted }
-            } else if selected {
-                t.text_bright
-            } else {
-                t.text_muted
-            })),
+    anim_button(
+        app,
+        id,
+        AnimButtonKind::Pill,
+        selected,
+        true,
+        iced::Padding {
+            top: t.s(0.375),
+            right: t.s(0.75),
+            bottom: t.s(0.375),
+            left: t.s(0.75),
+        },
+        Length::Shrink,
+        Length::Shrink,
+        if glass { 999.0 } else { 0.0 },
+        Some(msg),
+        move |look: AnimLook| {
+            iced::widget::text(label)
+                .size(t.xs())
+                .font(if selected {
+                    ui_weight(mode, iced::font::Weight::Semibold)
+                } else {
+                    ui_regular(mode)
+                })
+                .color(c(look.fg))
+                .into()
+        },
     )
-    .padding(iced::Padding {
-        top: t.s(0.375),
-        right: t.s(0.75),
-        bottom: t.s(0.375),
-        left: t.s(0.75),
-    })
-    .on_press(msg)
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        if glass {
-            button::Style {
-                background: Some(Background::Color(c(if selected {
-                    g.accent_soft
-                } else if hovered {
-                    g.row_hover
-                } else {
-                    g.row
-                }))),
-                text_color: c(if selected { g.text_bright } else { g.text }),
-                border: Border {
-                    color: c(if selected || hovered { g.accent } else { g.border }),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        } else {
-            button::Style {
-                background: Some(Background::Color(c(if selected {
-                    t.invert_bg
-                } else if hovered {
-                    t.hover
-                } else {
-                    t.input
-                }))),
-                text_color: c(if selected { t.invert_text } else { t.text_muted }),
-                border: Border {
-                    color: c(if selected { t.border_bright } else { t.border }),
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        }
-    })
-    .into()
 }
 
 fn divider<'a>(app: &App) -> Element<'a, Message> {
@@ -978,50 +946,20 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
             ]
             .spacing(t.s(0.5))
             .width(Fill);
-            button(body)
-                .width(Fill)
-                .padding(t.s(0.75))
-                .on_press(Message::SetUiMode(mode))
-                .style(move |_, _| {
-                    if glass {
-                        button::Style {
-                            background: Some(Background::Color(c(if selected {
-                                g.accent_soft
-                            } else {
-                                g.row
-                            }))),
-                            text_color: c(g.text),
-                            border: Border {
-                                color: c(if selected { g.accent } else { g.border }),
-                                width: 1.0,
-                                radius: 18.0.into(),
-                            },
-                            shadow: Shadow {
-                                color: c(if selected { g.accent_glow } else { g.highlight }),
-                                offset: Vector::new(0.0, 1.0),
-                                blur_radius: if selected { 12.0 } else { 0.0 },
-                            },
-                            snap: true,
-                        }
-                    } else {
-                        button::Style {
-                            background: Some(Background::Color(c(if selected {
-                                t.hover
-                            } else {
-                                t.input
-                            }))),
-                            text_color: c(t.text),
-                            border: Border {
-                                color: c(if selected { t.border_bright } else { t.border }),
-                                width: 1.0,
-                                radius: 0.0.into(),
-                            },
-                            shadow: Shadow::default(),
-                            snap: true,
-                        }
-                    }
-                })
-                .into()
+            let mode_id = if mode == UiMode::Glass { "seg-ui-glass" } else { "seg-ui-terminal" };
+            anim_button(
+                app,
+                mode_id,
+                AnimButtonKind::Card,
+                selected,
+                true,
+                t.s(0.75).into(),
+                Fill,
+                Length::Shrink,
+                if glass { 18.0 } else { 0.0 },
+                Some(Message::SetUiMode(mode)),
+                move |_look| body.into(),
+            )
         })
         .collect::<Vec<Element<'_, Message>>>())
     .spacing(t.s(0.75))
@@ -1044,9 +982,9 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
             .spacing(2)
             .width(Fill),
             if glass {
-                glass_toggle(app.settings.animations_enabled, Message::SetAnimations(!app.settings.animations_enabled), t)
+                anim_toggle_switch(app, "toggle-animations", app.settings.animations_enabled, Message::SetAnimations(!app.settings.animations_enabled))
             } else {
-                terminal_toggle(app.settings.animations_enabled, Message::SetAnimations(!app.settings.animations_enabled), t)
+                anim_toggle_switch(app, "toggle-animations", app.settings.animations_enabled, Message::SetAnimations(!app.settings.animations_enabled))
             },
         ]
         .spacing(t.s(0.5))
@@ -1073,10 +1011,11 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
             ]
             .spacing(2)
             .width(Fill),
-            glass_toggle(
+            anim_toggle_switch(
+                app,
+                "toggle-glass-effects",
                 app.settings.glass_effects,
                 Message::SetGlassEffects(!app.settings.glass_effects),
-                t
             ),
         ]
         .spacing(t.s(0.5))
@@ -1301,57 +1240,20 @@ fn theme_cards(app: &App) -> Element<'_, Message> {
             ]
             .spacing(4)
             .width(Fill);
-            cells.push(
-                button(body)
-                    .width(Fill)
-                    .padding(t.s(0.75))
-                    .on_press(Message::SetTheme(*theme))
-                    .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        if glass {
-                            button::Style {
-                                background: Some(Background::Color(c(if selected {
-                                    g.accent_soft
-                                } else if hovered {
-                                    g.row_hover
-                                } else {
-                                    g.row
-                                }))),
-                                text_color: c(g.text),
-                                border: Border {
-                                    color: c(if selected || hovered { g.accent } else { g.border }),
-                                    width: 1.0,
-                                    radius: 16.0.into(),
-                                },
-                                shadow: Shadow {
-                                    color: c(if selected { g.accent_glow } else { g.highlight }),
-                                    offset: Vector::new(0.0, 1.0),
-                                    blur_radius: if selected { 14.0 } else { 0.0 },
-                                },
-                                snap: true,
-                            }
-                        } else {
-                            button::Style {
-                                background: Some(Background::Color(c(if selected {
-                                    t.hover
-                                } else if hovered {
-                                    t.hover
-                                } else {
-                                    t.panel
-                                }))),
-                                text_color: c(t.text),
-                                border: Border {
-                                    color: c(if selected || hovered { t.border_bright } else { t.border }),
-                                    width: 1.0,
-                                    radius: 0.0.into(),
-                                },
-                                shadow: Shadow::default(),
-                                snap: true,
-                            }
-                        }
-                    })
-                    .into(),
-            );
+            let theme_id = format!("theme-card-{}", format!("{:?}", theme).to_lowercase());
+            cells.push(anim_button(
+                app,
+                &theme_id,
+                AnimButtonKind::Card,
+                selected,
+                true,
+                t.s(0.75).into(),
+                Fill,
+                Length::Shrink,
+                if glass { 16.0 } else { 0.0 },
+                Some(Message::SetTheme(*theme)),
+                move |_look| body.into(),
+            ));
         }
         while cells.len() < 3 {
             cells.push(space().width(Fill).into());
@@ -1371,7 +1273,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
 
     let header_control: Element<'_, Message> = if glass {
         row![
-            glass_toggle(enabled, Message::SetEqualizerEnabled(!enabled), t),
+            anim_toggle_switch(app, "toggle-equalizer", enabled, Message::SetEqualizerEnabled(!enabled)),
             iced::widget::text("Enable real-time equalizer")
                 .size(t.xs())
                 .font(ui_regular(app.settings.ui_mode))
@@ -1392,7 +1294,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
         .into()
     } else {
         row![
-            terminal_toggle(enabled, Message::SetEqualizerEnabled(!enabled), t),
+            anim_toggle_switch(app, "toggle-equalizer", enabled, Message::SetEqualizerEnabled(!enabled)),
             iced::widget::text("Enable real-time equalizer")
                 .size(11.0)
                 .font(ui_regular(app.settings.ui_mode))
@@ -1418,6 +1320,7 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
         let selected = app.settings.equalizer_preset == id;
         preset_children.push(option_button(
             app,
+            &format!("eq-preset-{id}"),
             name,
             selected,
             Message::SetEqualizerPreset(id.to_string()),
@@ -1426,12 +1329,14 @@ fn equalizer_section(app: &App) -> Element<'_, Message> {
     let preset_rows = chunk_rows(preset_children, 4, t.s(0.375), false);
     let reset = small_button(
         app,
+        "settings-eq-reset",
         if glass { "Reset to Flat" } else { "[ RESET TO FLAT ]" },
         Message::ResetEqualizer,
         false,
     );
     let open_modal = small_button(
         app,
+        "settings-eq-open",
         if glass { "Open Equalizer Modal" } else { "[ OPEN EQUALIZER MODAL ]" },
         Message::OpenEqualizer,
         false,

@@ -4,6 +4,7 @@ use iced::{Alignment, Background, Border, Element, Fill, Length};
 use crate::state::{App, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{btn_style, ButtonKind, c, panel_style, regular, scroll_style, txt, ui_regular, ui_weight};
+use crate::ui::widgets::{anim_pill_button, AnimButtonKind};
 
 const CSS_VARS: [(&str, &str); 18] = [
     ("--term-bg", "Page and app background."),
@@ -270,15 +271,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let accent = if glass { g.accent } else { t.border_bright };
     let mono = !glass;
 
-    let open_marketplace = button(txt(
+    let open_marketplace = anim_pill_button(
+        app,
+        "developers-open-marketplace",
         if glass { "Open Marketplace" } else { "[ OPEN MARKETPLACE ]" },
-        12.0,
-        if glass { g.accent_contrast } else { t.text_bright },
-        ui_weight(mode, iced::font::Weight::Semibold),
-    ))
-    .padding([7, 12])
-    .on_press(Message::OpenMarketplacePlugins)
-    .style(move |_, status| btn_style(t, mode, ButtonKind::Primary, status));
+        AnimButtonKind::Primary,
+        false,
+        true,
+        Some(Message::OpenMarketplacePlugins),
+    );
 
     let nav_labels = [
         if glass { "Css" } else { "[ CSS ]" },

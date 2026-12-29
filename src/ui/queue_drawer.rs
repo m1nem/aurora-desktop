@@ -3,7 +3,9 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow};
 use crate::state::{App, ContextSource, Message};
 use crate::theme::UiMode;
 use crate::ui::common::{btn_style, ButtonKind, c, frosted_surface, scroll_style, txt, ui_regular, ui_weight};
-use crate::ui::widgets::{circular_action_button, RowIconKind};
+use crate::ui::widgets::{
+    anim_button, anim_pill_button, circular_action_button, AnimButtonKind, RowIconKind,
+};
 use crate::icons;
 
 pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
@@ -11,30 +13,26 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     if !app.queue_drawer_open && open_value <= 0.01 { return None; }
     let t = app.tokens; let mode = app.settings.ui_mode; let glass = mode == UiMode::Glass; let g = t.glass;
     let bright = if glass { g.text_bright } else { t.text_bright }; let muted = if glass { g.text_muted } else { t.text_muted };
-    let pill_btn = |label: &'static str, msg: Message, color: crate::theme::Rgba, enabled: bool| -> Element<'static, Message> {
-        button(txt(label, 11.0, if enabled { color } else { muted }, ui_regular(mode)))
-            .padding([6, 12])
-            .on_press_maybe(if enabled { Some(msg) } else { None })
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                if glass {
-                    button::Style {
-                        background: Some(Background::Color(c(if hovered { g.row_hover } else { g.row }))),
-                        text_color: c(if enabled { if hovered { g.text_bright } else { color } } else { muted }),
-                        border: Border { color: c(if hovered && enabled { g.accent } else { g.border }), width: 1.0, radius: 999.0.into() },
-                        shadow: Shadow { color: c(g.highlight), offset: iced::Vector::new(0.0, 1.0), blur_radius: 0.0 },
-                        snap: true,
-                    }
-                } else {
-                    btn_style(t, mode, ButtonKind::Subtle, status)
-                }
-            })
-            .into()
-    };
     let header = row![
         column![txt("Up Next", 16.0, bright, ui_weight(mode, iced::font::Weight::Bold)), txt(format!("{} queued · current first", app.queue.len()), 11.0, muted, ui_regular(mode))].spacing(2).width(Fill),
-        pill_btn(if glass {"Clear"} else {"[ CLEAR ]"}, Message::QueueClear, if glass { g.text } else { t.text_muted }, true),
-        pill_btn(if glass {"Close"} else {"[ X ]"}, Message::CloseQueueDrawer, if glass { g.text } else { t.text_muted }, true),
+        anim_pill_button(
+            app,
+            "queue-clear",
+            if glass {"Clear"} else {"[ CLEAR ]"},
+            AnimButtonKind::Danger,
+            false,
+            true,
+            Some(Message::QueueClear),
+        ),
+        anim_pill_button(
+            app,
+            "queue-close",
+            if glass {"Close"} else {"[ X ]"},
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::CloseQueueDrawer),
+        ),
     ].spacing(8).align_y(Alignment::Center).width(Fill);
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     for (idx, entry) in app.queue.iter().enumerate() {
@@ -87,7 +85,31 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
             true,
             Some(Message::QueueRemove(entry.entry_id.clone())),
         );
-        let play = button(column![container(txt(title,12.0,color,ui_weight(mode,iced::font::Weight::Semibold))).width(Length::Fixed(170.0)).clip(true),container(txt(author,10.0,muted,ui_regular(mode))).width(Length::Fixed(170.0)).clip(true)].spacing(1).align_x(Alignment::Start)).padding(iced::Padding{top:6.0,right:8.0,bottom:6.0,left:8.0}).width(Fill).on_press(Message::PlayQueueEntry(entry.entry_id.clone())).style(move |_, status| { let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed); button::Style { background: Some(Background::Color(c(if cur { g.accent_soft.with_alpha(if glass {0.55} else {1.0}) } else if hovered { if glass { g.row_hover } else { t.hover } } else { if glass { g.row.with_alpha(0.14) } else { crate::theme::Rgba::rgba(0,0,0,0.0) } }))), text_color: c(color), border: Border { color: Color::TRANSPARENT, width: 0.0, radius: if glass {10.0.into()} else {0.0.into()} }, shadow: Shadow::default(), snap: true } });
+        let play = anim_button(
+            app,
+            &format!("queue-row-{}", entry.entry_id),
+            AnimButtonKind::Card,
+            cur,
+            true,
+            iced::Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 },
+            Fill,
+            Length::Shrink,
+            if glass { 10.0 } else { 0.0 },
+            Some(Message::PlayQueueEntry(entry.entry_id.clone())),
+            move |look| {
+                column![
+                    container(txt(title.clone(), 12.0, look.fg, ui_weight(mode, iced::font::Weight::Semibold)))
+                        .width(Length::Fixed(170.0))
+                        .clip(true),
+                    container(txt(author.clone(), 10.0, if cur { look.fg } else { muted }, ui_regular(mode)))
+                        .width(Length::Fixed(170.0))
+                        .clip(true),
+                ]
+                .spacing(1)
+                .align_x(Alignment::Start)
+                .into()
+            },
+        );
         let pw = iced::widget::mouse_area(play).on_right_press(Message::OpenContextMenu{track_id:entry.track_id.clone(),source:ContextSource::Queue,playlist_id:None});
         rows.push(container(row![pw,up,down,rm].spacing(6).align_y(Alignment::Center).width(Fill)).width(Fill).padding([3,0]).into());
     }
@@ -95,8 +117,24 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     let list = scrollable(column(rows).spacing(2).width(Fill).padding(iced::Padding{top:0.0,right:4.0,bottom:28.0,left:0.0})).height(Fill).width(Fill).style(scroll_style(t,mode));
     let sleep = row![
         txt(format!("Sleep timer: {}", app.sleep_timer_label()), 11.0, muted, ui_regular(mode)), space().width(Fill),
-        pill_btn(if glass {"Cycle Timer"} else {"[ SLEEP TIMER ]"}, Message::CycleSleepTimer, if glass { g.text } else { t.text_bright }, true),
-        pill_btn(if glass {"Shortcuts ?"} else {"[ ? ]"}, Message::ToggleShortcuts, if glass { g.text_muted } else { t.text_muted }, true),
+        anim_pill_button(
+            app,
+            "queue-cycle-timer",
+            if glass {"Cycle Timer"} else {"[ SLEEP TIMER ]"},
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::CycleSleepTimer),
+        ),
+        anim_pill_button(
+            app,
+            "queue-shortcuts",
+            if glass {"Shortcuts ?"} else {"[ ? ]"},
+            AnimButtonKind::Pill,
+            false,
+            true,
+            Some(Message::ToggleShortcuts),
+        ),
     ].spacing(8).align_y(Alignment::Center).width(Fill);
     let panel_content = column![header,list,container(sleep).padding(iced::Padding{top:10.0,right:0.0,bottom:0.0,left:0.0})]
         .width(Fill)
