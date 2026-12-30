@@ -335,6 +335,7 @@ fn view(app: &App) -> Element<'_, Message> {
         children.push(
             container(
                 scrollable(column(list).width(Fill))
+                    .id(iced::widget::Id::new("aurora-download-scroll"))
                     .height(Length::Fixed(180.0))
                     .width(Fill)
                     .style(scroll_style(t, mode)),

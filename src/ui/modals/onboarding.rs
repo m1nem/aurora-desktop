@@ -339,7 +339,12 @@ pub fn view<'a>(app: &'a App, state: &'a OnboardingState) -> Element<'a, Message
     let panel_col = column![
         header,
         stepper,
-        container(scrollable(body_container).style(scroll_style(t, mode))).max_height(520.0),
+        container(
+            scrollable(body_container)
+                .id(iced::widget::Id::new("aurora-onboarding-scroll"))
+                .style(scroll_style(t, mode)),
+        )
+        .max_height(520.0),
         footer
     ]
         .width(Fill);

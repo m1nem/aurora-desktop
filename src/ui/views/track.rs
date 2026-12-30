@@ -334,6 +334,7 @@ pub fn view<'a>(app: &'a App, id: &'a str) -> Element<'a, Message> {
         .width(Fill)
         .max_width(672.0);
     scrollable(container(content).width(Fill).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 24.0, left: 0.0 }))
+        .id(iced::widget::Id::new("aurora-track-scroll"))
         .width(Fill)
         .height(Fill)
         .style(scroll_style(t, mode))

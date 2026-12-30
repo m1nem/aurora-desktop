@@ -3,17 +3,15 @@ use iced::widget::{container, stack};
 use crate::state::{App, Message};
 
 fn slide_in<'a>(app: &'a App, key: &str, element: Element<'a, Message>) -> Element<'a, Message> {
-    if !app.settings.animations_enabled {
-        return element;
-    }
-    let progress = if app.anim_targets.contains_key(key) || app.anim_values.contains_key(key) {
+    let progress = if !app.settings.animations_enabled {
+        1.0
+    } else if app.anim_targets.contains_key(key) || app.anim_values.contains_key(key) {
         crate::state::ease_out_cubic(app.anim_value(key).clamp(0.0, 1.0))
     } else {
         1.0
     };
-    if (1.0 - progress).abs() < 0.002 {
-        return element;
-    }
+    // Keep the wrapper in the widget tree even when settled so overlay
+    // insertion/removal never changes the base view's tree path.
     container(element)
         .width(Fill)
         .height(Fill)
@@ -61,11 +59,9 @@ pub fn overlay<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Mess
     if app.playlist_picker_track.is_some() { layers.push(slide_in(app, "desktop:picker", playlist_picker::view(app))); }
     if let Some(menu) = crate::ui::context_menu::overlay(app) { layers.push(menu); }
     if let Some(toasts) = crate::ui::toast::overlay(app) { layers.push(toasts); }
-    if layers.len() == 1 {
-        layers.pop().unwrap_or_else(|| container(iced::widget::space()).width(Fill).height(Fill).into())
-    } else {
-        stack(layers).into()
-    }
+    // Always keep the root as a Stack so toggling overlays/toasts never
+    // remounts the base view (and its scrollable state).
+    stack(layers).width(Fill).height(Fill).into()
 }
 
 pub mod changelog;

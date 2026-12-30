@@ -223,6 +223,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .scroller_width(5.0)
         .margin(6.0);
     let scroll = scrollable(scroll_content)
+        .id(iced::widget::Id::new("aurora-changelog-scroll"))
         .direction(iced::widget::scrollable::Direction::Vertical(slim_scrollbar))
         .height(Length::Fixed(body_height))
         .width(Fill)

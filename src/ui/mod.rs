@@ -70,14 +70,25 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .on_press(Message::FocusWindow)
         .into(),
     );
+    // Keep the decorative layer slots invariant so cover loads, Glass
+    // Effects toggles, and mode switches never remount the main view (and
+    // therefore never reset scroll position).
     if glass && app.settings.glass_effects {
         // Full-window texture sampling is extremely slow on Windows software
         // rasterizers, so Windows draws the same aurora backdrop and cover
         // tint procedurally in a fragment shader instead of image layers.
         #[cfg(windows)]
-        layers.push(glass_backdrop::shader_backdrop(
-            glass_backdrop::main_backdrop_params(t, app.cover.as_ref()),
-        ));
+        {
+            layers.push(glass_backdrop::shader_backdrop(
+                glass_backdrop::main_backdrop_params(t, app.cover.as_ref()),
+            ));
+            layers.push(
+                container(space())
+                    .width(Fill)
+                    .height(Fill)
+                    .into(),
+            );
+        }
         #[cfg(not(windows))]
         {
             layers.push(
@@ -96,8 +107,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         .opacity(0.16_f32)
                         .into(),
                 );
+            } else {
+                layers.push(container(space()).width(Fill).height(Fill).into());
             }
         }
+    } else {
+        layers.push(container(space()).width(Fill).height(Fill).into());
+        layers.push(container(space()).width(Fill).height(Fill).into());
     }
 
     let route_progress = crate::state::ease_out_cubic(app.route_anim_progress());
@@ -114,6 +130,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         })
         .into() };
     let main = scrollable(page)
+        .id(iced::widget::Id::new("aurora-main-scroll"))
         .height(Fill)
         .width(Fill)
         .style(scroll_style(t, mode));

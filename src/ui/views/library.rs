@@ -415,7 +415,11 @@ fn track_list<'a>(app: &'a App, allow_remove: bool) -> Element<'a, Message> {
 
     let body = column![
         header_row,
-        scrollable(rows).height(Fill).width(Fill).style(scroll_style(t, app.settings.ui_mode)),
+        scrollable(rows)
+            .id(iced::widget::Id::new("aurora-library-scroll"))
+            .height(Fill)
+            .width(Fill)
+            .style(scroll_style(t, app.settings.ui_mode)),
     ]
     .spacing(t.s(0.75))
     .width(Fill);

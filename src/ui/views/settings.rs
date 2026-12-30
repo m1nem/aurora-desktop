@@ -890,6 +890,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .max_width(t.s(48.0)),
     )
+    .id(iced::widget::Id::new("aurora-settings-scroll"))
     .height(Fill)
     .width(Fill)
     .style(scroll_style(t, mode))

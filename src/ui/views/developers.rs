@@ -452,6 +452,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding(iced::Padding { top: 0.0, right: 0.0, bottom: 24.0, left: 0.0 });
 
     scrollable(container(content).width(Fill).center_x(Fill))
+        .id(iced::widget::Id::new("aurora-developers-scroll"))
         .width(Fill)
         .height(Fill)
         .style(scroll_style(t, mode))

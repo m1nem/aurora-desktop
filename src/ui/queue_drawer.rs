@@ -114,7 +114,11 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
         rows.push(container(row![pw,up,down,rm].spacing(6).align_y(Alignment::Center).width(Fill)).width(Fill).padding([3,0]).into());
     }
     if rows.is_empty() { rows.push(txt("Queue is empty.", 12.0, muted, ui_regular(mode))); }
-    let list = scrollable(column(rows).spacing(2).width(Fill).padding(iced::Padding{top:0.0,right:4.0,bottom:28.0,left:0.0})).height(Fill).width(Fill).style(scroll_style(t,mode));
+    let list = scrollable(column(rows).spacing(2).width(Fill).padding(iced::Padding{top:0.0,right:4.0,bottom:28.0,left:0.0}))
+        .id(iced::widget::Id::new("aurora-queue-scroll"))
+        .height(Fill)
+        .width(Fill)
+        .style(scroll_style(t,mode));
     let sleep = row![
         txt(format!("Sleep timer: {}", app.sleep_timer_label()), 11.0, muted, ui_regular(mode)), space().width(Fill),
         anim_pill_button(

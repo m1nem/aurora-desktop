@@ -919,6 +919,7 @@ fn selected_playlist_view<'a>(
         let list = column(list_children).spacing(t.s(0.25)).width(Fill);
         children.push(
             scrollable(list)
+                .id(iced::widget::Id::new("aurora-playlist-entries-scroll"))
                 .height(Length::Fill)
                 .width(Fill)
                 .style(scroll_style(t, mode))
