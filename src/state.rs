@@ -3077,7 +3077,11 @@ impl App {
                 self.advance_playback_clock();
                 self.advance_animations();
                 #[cfg(target_os = "android")]
-                let scroll_task = if self.mobile_now_playing && self.lyrics.open {
+                let scroll_task = if (self.mobile_now_playing && self.lyrics.open)
+                    || (self.mobile_remote_open
+                        && self.remote_client.connected
+                        && self.remote_client.snapshot.is_some())
+                {
                     self.update_mobile_lyrics_scroll()
                 } else if self.lyrics.open || self.full_mode_open {
                     self.update_lyrics_scroll()
@@ -5196,14 +5200,15 @@ impl App {
             let active = crate::ui::lyrics_view::active_line_index(&parsed.lines, self.playback.position);
             (active, parsed.lines.len(), iced::widget::Id::new("mobile-lyrics-scroll"))
         };
-        if active < 0 {
-            return Task::none();
-        }
         const LINE_H: f32 = 36.0;
         const VIEWPORT_H: f32 = 258.0;
         let max_scroll = (line_count as f32 * LINE_H - VIEWPORT_H).max(0.0);
-        let target = (active as f32 * LINE_H - VIEWPORT_H * 0.36 + LINE_H * 0.5)
-            .clamp(0.0, max_scroll);
+        let target = if active < 0 {
+            0.0
+        } else {
+            (active as f32 * LINE_H - VIEWPORT_H * 0.36 + LINE_H * 0.5)
+                .clamp(0.0, max_scroll)
+        };
         let key = (remote_mode, active);
         if let Some(anim) = self.mobile_lyrics_scroll_anim {
             if anim.remote == remote_mode && anim.line == active {
