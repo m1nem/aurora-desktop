@@ -2948,7 +2948,7 @@ impl App {
                 }
                 let now = Instant::now();
                 self.toasts.retain(|toast| {
-                    now.saturating_duration_since(toast.created) < Duration::from_millis(4500)
+                    now.saturating_duration_since(toast.created) < Duration::from_millis(4800)
                 });
                 let events = self.media.drain_events();
                 let mut tasks = Vec::new();
@@ -3426,6 +3426,7 @@ impl App {
             }
             Message::ImportRequested(kind) => {
                 self.clear_hover_targets();
+                self.mark_mobile_popup("desktop:import");
                 self.import_kind = Some(kind);
                 self.import_path_value = if kind == ImportKind::Csv {
                     self.playlist_import_path.clone()
@@ -3943,6 +3944,7 @@ impl App {
             }
             Message::OpenEqualizer => {
                 self.clear_hover_targets();
+                self.mark_mobile_popup("desktop:equalizer");
                 self.equalizer_open = true;
                 self.refresh_glass_snapshot();
                 Task::none()
@@ -4342,6 +4344,7 @@ impl App {
                         }
                         ShortcutAction::Help if modal_letter_guard => {
                             self.shortcuts_open = !self.shortcuts_open;
+                    if self.shortcuts_open { self.mark_mobile_popup("desktop:shortcuts"); }
                             if self.shortcuts_open {
                                 self.refresh_glass_snapshot();
                             }
@@ -4792,14 +4795,14 @@ impl App {
                 }
                 Task::none()
             }
-            Message::OpenContextMenu { track_id, source, playlist_id } => { self.clear_hover_targets(); let x=self.cursor_position.x.clamp(8.0,(self.window_size.width-244.0).max(8.0)); let y=self.cursor_position.y.clamp(8.0,(self.window_size.height-388.0).max(8.0)); self.context_menu=Some(ContextMenuState{track_id,source,playlist_id,x,y}); Task::none() }
+            Message::OpenContextMenu { track_id, source, playlist_id } => { self.clear_hover_targets(); self.mark_mobile_popup("desktop:context"); let x=self.cursor_position.x.clamp(8.0,(self.window_size.width-244.0).max(8.0)); let y=self.cursor_position.y.clamp(8.0,(self.window_size.height-388.0).max(8.0)); self.context_menu=Some(ContextMenuState{track_id,source,playlist_id,x,y}); Task::none() }
             Message::CloseContextMenu => { self.clear_hover_targets(); self.context_menu=None; Task::none() }
             Message::ContextLike => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.toggle_liked(&id)).unwrap_or_else(Task::none) }
             Message::ContextPlay => { let Some(m)=self.context_menu.take() else {return Task::none();}; if self.tracks.iter().any(|t|t.id==m.track_id){self.play_track_by_id(&m.track_id)}else{self.download_single_internal(&m.track_id)} }
             Message::ToggleLikeTrack(id) => { let task = self.toggle_liked(&id); self.sync_ui_anim_targets(false); task }
             Message::ContextPlayNext => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.push_queue_entry(&id,true)).unwrap_or_else(Task::none) }
             Message::ContextAddToQueue => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.push_queue_entry(&id,false)).unwrap_or_else(Task::none) }
-            Message::ContextAddToPlaylist => { if let Some(m)=self.context_menu.take(){self.clear_hover_targets();self.playlist_picker_track=Some(m.track_id);} self.unfocus_text_inputs() }
+            Message::ContextAddToPlaylist => { if let Some(m)=self.context_menu.take(){self.clear_hover_targets();self.mark_mobile_popup("mobile:picker"); self.mark_mobile_popup("desktop:picker"); self.playlist_picker_track=Some(m.track_id);} self.unfocus_text_inputs() }
             Message::ClosePlaylistPicker => { self.clear_hover_targets(); self.playlist_picker_track=None; Task::none() }
             Message::ContextRemoveFromPlaylist => { if let Some(m)=self.context_menu.take(){ self.clear_hover_targets(); if let Some(pid)=m.playlist_id { if let Some(p)=self.playlists.iter_mut().find(|p|p.id==pid){ p.normalize_entries(); if let Some(i)=p.track_ids.iter().position(|t|t==&m.track_id){p.track_ids.remove(i); if i<p.entry_ids.len(){p.entry_ids.remove(i);}} } self.now_ms=now_ms(); return self.spawn_library_save(); } } Task::none() }
             Message::ContextTrackDetails => { if let Some(m)=self.context_menu.take(){self.inspect_track_id=None; self.route=Route::Track(m.track_id);} Task::none() }
@@ -5747,6 +5750,7 @@ impl App {
                 self.mobile_long_press_token = self.mobile_long_press_token.wrapping_add(1);
                 self.mobile_dialog = None;
                 self.playlist_picker_track = None;
+                self.mark_mobile_popup("mobile:context-menu");
                 self.mobile_context_menu = Some(MobileContextMenuState {
                     track_id,
                     source,
@@ -5840,6 +5844,7 @@ impl App {
                         }
                     }
                     MobileContextAction::Details => {
+                        self.mark_mobile_popup("mobile:dialog");
                         self.mobile_dialog = Some(MobileDialogState {
                             kind: MobileDialogKind::TrackDetails {
                                 track_id: menu.track_id,
@@ -5851,6 +5856,7 @@ impl App {
                         Task::none()
                     }
                     MobileContextAction::FileInfo => {
+                        self.mark_mobile_popup("mobile:dialog");
                         self.mobile_dialog = Some(MobileDialogState {
                             kind: MobileDialogKind::TrackDetails {
                                 track_id: menu.track_id,
@@ -5885,6 +5891,7 @@ impl App {
                         }
                     }
                     MobileContextAction::RemoveFromLibrary => {
+                        self.mark_mobile_popup("mobile:dialog");
                         self.mobile_dialog = Some(MobileDialogState {
                             kind: MobileDialogKind::RemoveTrackConfirm {
                                 track_id: menu.track_id,
@@ -5899,6 +5906,7 @@ impl App {
             }
             Message::MobileDialogOpenCreatePlaylist => {
                 self.mobile_context_menu = None;
+                self.mark_mobile_popup("mobile:dialog");
                 self.mobile_dialog = Some(MobileDialogState {
                     kind: MobileDialogKind::CreatePlaylist,
                     name: String::new(),
@@ -5913,6 +5921,7 @@ impl App {
                     .find(|p| p.id == playlist_id)
                     .map(|p| p.name.clone())
                     .unwrap_or_default();
+                self.mark_mobile_popup("mobile:dialog");
                 self.mobile_dialog = Some(MobileDialogState {
                     kind: MobileDialogKind::RenamePlaylist { playlist_id },
                     name,
@@ -5929,6 +5938,7 @@ impl App {
                 else {
                     return Task::none();
                 };
+                self.mark_mobile_popup("mobile:dialog");
                 self.mobile_dialog = Some(MobileDialogState {
                     kind: MobileDialogKind::DeletePlaylist { playlist_id, name },
                     name: String::new(),
@@ -5937,6 +5947,7 @@ impl App {
                 Task::none()
             }
             Message::MobileDialogOpenRemoveTrack { track_id, title } => {
+                self.mark_mobile_popup("mobile:dialog");
                 self.mobile_dialog = Some(MobileDialogState {
                     kind: MobileDialogKind::RemoveTrackConfirm { track_id, title },
                     name: String::new(),
@@ -5948,6 +5959,7 @@ impl App {
                 track_id,
                 show_location,
             } => {
+                self.mark_mobile_popup("mobile:dialog");
                 self.mobile_dialog = Some(MobileDialogState {
                     kind: MobileDialogKind::TrackDetails {
                         track_id,
@@ -5977,6 +5989,7 @@ impl App {
                     MobileDialogKind::CreatePlaylist => {
                         let name = dialog.name.trim().to_string();
                         if name.is_empty() {
+                            self.mark_mobile_popup("mobile:dialog");
                             self.mobile_dialog = Some(MobileDialogState {
                                 kind: MobileDialogKind::CreatePlaylist,
                                 name: dialog.name,
@@ -5985,6 +5998,7 @@ impl App {
                             return Task::none();
                         }
                         if self.playlists.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+                            self.mark_mobile_popup("mobile:dialog");
                             self.mobile_dialog = Some(MobileDialogState {
                                 kind: MobileDialogKind::CreatePlaylist,
                                 name: dialog.name,
@@ -6002,6 +6016,7 @@ impl App {
                     MobileDialogKind::RenamePlaylist { playlist_id } => {
                         let name = dialog.name.trim().to_string();
                         if name.is_empty() {
+                            self.mark_mobile_popup("mobile:dialog");
                             self.mobile_dialog = Some(MobileDialogState {
                                 kind: MobileDialogKind::RenamePlaylist { playlist_id },
                                 name: dialog.name,
@@ -6012,6 +6027,7 @@ impl App {
                         if self.playlists.iter().any(|p| {
                             p.id != playlist_id && p.name.eq_ignore_ascii_case(&name)
                         }) {
+                            self.mark_mobile_popup("mobile:dialog");
                             self.mobile_dialog = Some(MobileDialogState {
                                 kind: MobileDialogKind::RenamePlaylist { playlist_id },
                                 name: dialog.name,
@@ -7469,6 +7485,7 @@ impl App {
 
     fn open_installer_internal(&mut self) -> Task<Message> {
         self.clear_hover_targets();
+        self.mark_mobile_popup("desktop:installer");
         self.installer.open = true;
         self.refresh_glass_snapshot();
         self.installer.loading = true;
@@ -7917,6 +7934,16 @@ impl App {
 
     pub fn anim_value(&self, id: &str) -> f32 {
         self.anim_values.get(id).copied().unwrap_or(0.0)
+    }
+
+    fn mark_mobile_popup(&mut self, key: &str) {
+        if self.settings.animations_enabled {
+            self.anim_values.insert(key.to_string(), 0.0);
+            self.anim_targets.insert(key.to_string(), 1.0);
+        } else {
+            self.anim_values.insert(key.to_string(), 1.0);
+            self.anim_targets.insert(key.to_string(), 1.0);
+        }
     }
 
     pub fn set_anim_target(&mut self, id: impl Into<String>, value: f32) {
@@ -9502,6 +9529,19 @@ pub fn lyrics_scroll_target(active_index: usize, line_height: f32, viewport_heig
     let top_pad = 220.0_f32;
     let center = top_pad + active_index as f32 * line_height + line_height * 0.5;
     (center - viewport_height * 0.5).max(0.0)
+}
+
+/// Returns `(vertical_offset_px, alpha)` for a toast of `age_ms`.
+/// Entrance slides/fades in; exit fades in the final 320ms. The Tick handler
+/// removes toasts at 4800ms, so idle redraws stop once all animations settle.
+pub fn toast_presentation(age_ms: u64, animations_enabled: bool) -> (f32, f32) {
+    if !animations_enabled {
+        return (0.0, 1.0);
+    }
+    let age = age_ms as f32;
+    let enter = ease_out_cubic((age / 220.0).clamp(0.0, 1.0));
+    let exit = ((4800.0 - age) / 320.0).clamp(0.0, 1.0);
+    ((1.0 - enter) * 12.0, enter.min(exit))
 }
 
 pub fn ease_out_cubic(t: f32) -> f32 {

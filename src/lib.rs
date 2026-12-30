@@ -474,7 +474,8 @@ fn subscription(app: &App) -> Subscription<Message> {
             || app.search_loading
             || app.download_busy
             || app.downloading_id.is_some());
-    if playing_animation || app.animations_active() || mobile_animation {
+    let toast_animation = app.settings.animations_enabled && !app.toasts.is_empty();
+    if playing_animation || app.animations_active() || mobile_animation || toast_animation {
         subscriptions.push(iced::window::frames().map(|_| Message::Frame));
     }
     Subscription::batch(subscriptions)

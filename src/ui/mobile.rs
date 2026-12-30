@@ -4126,6 +4126,11 @@ fn mobile_track_menu_layer(app: &App) -> Element<'_, Message> {
         app,
         Message::CloseMobileContextMenu,
     ));
+    let popup_t = if app.settings.animations_enabled {
+        crate::state::ease_out_cubic(app.anim_value("mobile:context-menu").clamp(0.0, 1.0))
+    } else {
+        1.0
+    };
     let layer = stack(vec![
         overlay_backdrop(app, Message::CloseMobileContextMenu),
         column![
@@ -4135,7 +4140,7 @@ fn mobile_track_menu_layer(app: &App) -> Element<'_, Message> {
                 .padding(iced::Padding {
                     top: 0.0,
                     right: insets.right + H_PAD,
-                    bottom: insets.bottom + 10.0,
+                    bottom: insets.bottom + 10.0 + (1.0 - popup_t) * 24.0,
                     left: insets.left + H_PAD,
                 }),
         ]
@@ -4316,6 +4321,11 @@ fn mobile_playlist_picker_layer(app: &App) -> Element<'_, Message> {
         app,
         Message::ClosePlaylistPicker,
     ));
+    let popup_t = if app.settings.animations_enabled {
+        crate::state::ease_out_cubic(app.anim_value("mobile:picker").clamp(0.0, 1.0))
+    } else {
+        1.0
+    };
     let layer = stack(vec![
         overlay_backdrop(app, Message::ClosePlaylistPicker),
         column![
@@ -4325,7 +4335,7 @@ fn mobile_playlist_picker_layer(app: &App) -> Element<'_, Message> {
                 .padding(iced::Padding {
                     top: 0.0,
                     right: insets.right + H_PAD,
-                    bottom: insets.bottom + 10.0,
+                    bottom: insets.bottom + 10.0 + (1.0 - popup_t) * 24.0,
                     left: insets.left + H_PAD,
                 }),
         ]
@@ -4669,6 +4679,11 @@ fn mobile_dialog_layer(app: &App) -> Element<'_, Message> {
             )
         }
     };
+    let popup_t = if app.settings.animations_enabled {
+        crate::state::ease_out_cubic(app.anim_value("mobile:dialog").clamp(0.0, 1.0))
+    } else {
+        1.0
+    };
     let card = event_barrier(card);
     let layer = stack(vec![
         overlay_backdrop(app, Message::MobileDialogClose),
@@ -4678,7 +4693,7 @@ fn mobile_dialog_layer(app: &App) -> Element<'_, Message> {
             .center_x(Fill)
             .center_y(Fill)
             .padding(iced::Padding {
-                top: insets.top + 16.0,
+                top: insets.top + 16.0 + (1.0 - popup_t) * 18.0,
                 right: insets.right + 18.0,
                 bottom: insets.bottom + 16.0,
                 left: insets.left + 18.0,
@@ -5047,25 +5062,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(toast) = app.toasts.last() {
         let id = toast.id;
         let message = toast.message.clone();
+        let age_ms = toast.created.elapsed().as_millis() as u64;
+        let (toast_offset, toast_alpha) =
+            crate::state::toast_presentation(age_ms, app.settings.animations_enabled);
+        let glass_toast = glass_mode(app);
+        let icon_rgba = if glass_toast {
+            t.glass.accent
+        } else {
+            t.border_bright
+        }
+        .with_alpha(toast_alpha);
+        let text_rgba = if glass_toast {
+            t.glass.text_bright
+        } else {
+            t.text_bright
+        }
+        .with_alpha(toast_alpha);
         let toast_card = container(
             row![
-                icon(
-                    icons::SPARKLES,
-                    15.0,
-                    c(if glass_mode(app) {
-                        t.glass.accent
-                    } else {
-                        t.border_bright
-                    })
-                ),
+                icon(icons::SPARKLES, 15.0, c(icon_rgba)),
                 text(message)
                     .size(12.5)
                     .font(ui_regular(app.settings.ui_mode))
-                    .color(c(if glass_mode(app) {
-                        t.glass.text_bright
-                    } else {
-                        t.text_bright
-                    }))
+                    .color(c(text_rgba))
                     .wrapping(Wrapping::Word)
                     .width(Fill),
             ]
@@ -5073,15 +5092,26 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .width(Fill),
         )
-        .padding(if glass_mode(app) { [10, 12] } else { [8, 10] })
+        .padding(iced::Padding {
+            top: if glass_toast { 10.0 } else { 8.0 } + toast_offset,
+            right: if glass_toast { 12.0 } else { 10.0 },
+            bottom: if glass_toast { 10.0 } else { 8.0 },
+            left: if glass_toast { 12.0 } else { 10.0 },
+        })
         .width(Fill)
         .style(move |_| {
             let mut s = panel_style(t, app.settings.ui_mode, false);
-            if glass_mode(app) {
+            if let Some(Background::Color(bg)) = s.background {
+                s.background = Some(Background::Color(Color { a: bg.a * toast_alpha, ..bg }));
+            }
+            if let Some(color) = s.text_color {
+                s.text_color = Some(Color { a: color.a * toast_alpha, ..color });
+            }
+            if glass_toast {
                 s.border.radius = 16.0.into();
-                s.border.color = c(t.glass.border_strong);
+                s.border.color = c(t.glass.border_strong.with_alpha(toast_alpha));
                 s.shadow = Shadow {
-                    color: c(t.glass.shadow),
+                    color: c(t.glass.shadow.with_alpha(t.glass.shadow.a * toast_alpha)),
                     offset: Vector::new(0.0, 8.0),
                     blur_radius: 24.0,
                 };

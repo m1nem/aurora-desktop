@@ -57,6 +57,16 @@ pub fn overlay(app: &App) -> Option<Element<'_, Message>> {
     ))
     .width(Length::Fixed(236.0));
     let backdrop = button(space()).width(Fill).height(Fill).on_press(Message::CloseContextMenu).style(|_, _| button::Style { background: None, text_color: Color::TRANSPARENT, border: Border::default(), shadow: Shadow::default(), snap: true });
-    let layer = container(container(panel).width(Fill).height(Fill).padding(iced::Padding { top: menu.y, right: 0.0, bottom: 0.0, left: menu.x })).width(Fill).height(Fill);
+    let open_t = if app.settings.animations_enabled && app.anim_targets.contains_key("desktop:context") {
+        crate::state::ease_out_cubic(app.anim_value("desktop:context").clamp(0.0, 1.0))
+    } else {
+        1.0
+    };
+    let layer = container(container(panel).width(Fill).height(Fill).padding(iced::Padding {
+        top: menu.y + (1.0 - open_t) * 8.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: menu.x,
+    })).width(Fill).height(Fill);
     Some(stack(vec![backdrop.into(), layer.into()]).into())
 }
