@@ -24,7 +24,7 @@ For normal playback and YouTube downloads this is not needed:
    `./gradlew :ffmpeg-helper:assembleDebug`.
 4. Copy the resulting `ffmpeg-helper-debug.apk` to the app's private storage:
    `files/aurora-data/companion/auroramp-ffmpeg-helper.apk`.
-5. In AuroraMP, open **Settings -> Install dependencies -> Install optional
+5. In AuroraMP, open **Marketplace → Plugins → yt-dlp → Install dependencies → Install optional
    FFmpeg helper APK**. Android's `PackageInstaller` installs the helper APK,
    which places native libraries in its protected `nativeLibraryDir` where
    SELinux allows loading them.

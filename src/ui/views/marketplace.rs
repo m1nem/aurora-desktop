@@ -1,56 +1,25 @@
-use iced::widget::{button, column, container, row, scrollable, space, text_input};
-use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Length, Shadow, Vector,
-};
+use iced::widget::{column, container, row, scrollable, space, text_input};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Shadow, Vector};
 
 use crate::icons;
-use crate::state::{App, MarketplaceTab, Message, PluginKind};
+use crate::plugins::{self, PluginPlatform};
+use crate::settings::DEFAULT_DISCORD_APP_ID;
+use crate::state::{App, MarketplaceTab, Message};
 use crate::theme::{ThemeId, UiMode};
 use crate::ui::common::{
-    btn_style, ButtonKind, c, icon, input_style, panel_style, scroll_style, txt, ui_regular,
-    ui_weight,
+    c, icon, input_style, panel_style, scroll_style, txt, ui_regular, ui_weight,
 };
 use crate::ui::widgets::{anim_button, anim_pill_button, anim_toggle_switch, AnimButtonKind};
 
-struct PluginInfo {
-    id: PluginKind,
-    name: &'static str,
-    version: &'static str,
-    description: &'static str,
-    capabilities: &'static [&'static str],
-    icon_bytes: &'static [u8],
-    configurable: bool,
+fn plugin_icon(entry: &str) -> &'static [u8] {
+    match entry {
+        "builtin:yt-dlp" => icons::DOWNLOAD,
+        "builtin:discord" => icons::GLOBE,
+        "builtin:lyrics-overlay" => icons::MIC,
+        "builtin:equalizer" => icons::AUDIO_LINES,
+        _ => icons::STORE,
+    }
 }
-
-const PLUGINS: [PluginInfo; 3] = [
-    PluginInfo {
-        id: PluginKind::LyricsOverlay,
-        name: "Lyrics Overlay",
-        version: "1.0.0",
-        description: "Adds the lyrics panel to the player and looks up lyrics for the current track.",
-        capabilities: &["lyrics-lookup", "player-panel"],
-        icon_bytes: icons::MIC,
-        configurable: false,
-    },
-    PluginInfo {
-        id: PluginKind::YtDlp,
-        name: "YouTube Downloader (yt-dlp)",
-        version: "1.0.0",
-        description: "Optional external integration for yt-dlp searches and MP3 downloads. Disabled by default; requires yt-dlp and ffmpeg.",
-        capabilities: &["external-downloads", "yt-dlp", "local-library"],
-        icon_bytes: icons::DOWNLOAD,
-        configurable: true,
-    },
-    PluginInfo {
-        id: PluginKind::Equalizer,
-        name: "Equalizer",
-        version: "0.1.0",
-        description: "Configure Aurora's native 10-band equalizer, custom bands, and listening presets.",
-        capabilities: &["audio-processing", "presets"],
-        icon_bytes: icons::AUDIO_LINES,
-        configurable: true,
-    },
-];
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
@@ -73,13 +42,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         )
     };
 
-    let enabled_count = PLUGINS
+    let desktop_plugins = plugins::for_platform(PluginPlatform::Desktop);
+    let enabled_count = desktop_plugins
         .iter()
-        .filter(|plugin| match plugin.id {
-            PluginKind::LyricsOverlay => app.settings.plugins.lyrics_overlay,
-            PluginKind::YtDlp => app.settings.plugins.yt_dlp,
-            PluginKind::Equalizer => app.settings.plugins.equalizer,
-        })
+        .filter(|plugin| app.manifest_plugin_enabled(plugin))
         .count();
 
     let header = container(
@@ -88,7 +54,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 column![
                     txt("Marketplace", 18.0, bright, ui_weight(mode, iced::font::Weight::Bold)),
                     txt(
-                        "Themes, plugins, community uploads, custom CSS, and the Equalizer settings panel.",
+                        "Themes, verified plugins, community manifests, and configuration for bundled modules.",
                         12.0,
                         muted,
                         ui_regular(mode),
@@ -97,7 +63,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .spacing(4)
                 .width(Fill),
                 txt(
-                    format!("{enabled_count} of {} enabled", PLUGINS.len()),
+                    format!("{enabled_count} of {} enabled", desktop_plugins.len()),
                     11.0,
                     accent,
                     ui_regular(mode),
@@ -140,122 +106,56 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut content: Vec<Element<'_, Message>> = vec![header.into()];
 
     if app.marketplace_tab == MarketplaceTab::Plugins {
-        let yellow = crate::theme::hex("#fde68a");
-        content.push(
-            container(
-                column![
-                    txt("Enabled built-in modules", 11.0, bright, ui_weight(mode, iced::font::Weight::Semibold)),
-                    txt(
-                        "JAM Session is marked as WIP. It remains fully usable when enabled, including creating and joining rooms and Discord Listen Along links.",
-                        11.0,
-                        muted,
-                        ui_regular(mode),
-                    ),
-                ]
-                .spacing(4),
-            )
-            .padding(10)
-            .width(Fill)
-            .style(move |_| container::Style {
-                text_color: Some(c(if glass { g.text } else { t.text })),
-                background: Some(Background::Color(c(if glass {
-                    g.surface_solid.mix(crate::theme::hex("#f59e0b"), 0.08)
-                } else {
-                    t.panel
-                }))),
-                border: Border {
-                    color: c(crate::theme::hex("#78350f")),
-                    width: 1.0,
-                    radius: if glass { 14.0.into() } else { 0.0.into() },
-                },
-                ..Default::default()
-            })
-            .into(),
-        );
-        for plugin in &PLUGINS {
-            let enabled = match plugin.id {
-                PluginKind::LyricsOverlay => app.settings.plugins.lyrics_overlay,
-                PluginKind::YtDlp => app.settings.plugins.yt_dlp,
-                PluginKind::Equalizer => app.settings.plugins.equalizer,
-            };
-            let toggle_id = match plugin.id {
-                PluginKind::LyricsOverlay => "toggle-lyrics-overlay",
-                PluginKind::YtDlp => "toggle-ytdlp",
-                PluginKind::Equalizer => "toggle-equalizer",
-            };
-            let toggle: Element<'_, Message> =
-                anim_toggle_switch(app, toggle_id, enabled, Message::TogglePlugin(plugin.id));
-            let mut actions: Vec<Element<'_, Message>> = vec![toggle];
-            if plugin.id == PluginKind::YtDlp {
-                let status_text = match &app.ytdlp_status {
-                    Some(status) if status.available => format!(
-                        "yt-dlp: {}{}",
-                        status.version.clone().unwrap_or_else(|| "available".to_string()),
-                        if status.ffmpeg_available { " · ffmpeg ready" } else { " · ffmpeg missing" }
-                    ),
-                    Some(_) => "yt-dlp: Missing".to_string(),
-                    None => "Checking dependencies…".to_string(),
-                };
-                actions.push(
-                    txt(status_text, 10.0, muted, ui_regular(mode)),
-                );
-                actions.push(anim_pill_button(
-                    app,
-                    "marketplace-dependencies",
-                    if glass { "Dependencies" } else { "[ DEPENDENCIES ]" },
-                    AnimButtonKind::Subtle,
-                    false,
-                    true,
-                    Some(Message::OpenInstaller),
-                ));
-            } else if plugin.configurable {
-                actions.push(anim_pill_button(
-                    app,
-                    "marketplace-equalizer-settings",
-                    if glass { "Settings" } else { "[ SETTINGS ]" },
-                    AnimButtonKind::Subtle,
-                    false,
-                    true,
-                    Some(Message::OpenEqualizer),
-                ));
-            }
-            let mut cap_pills: Vec<Element<'_, Message>> = plugin
+        for plugin in &desktop_plugins {
+            let enabled = app.manifest_plugin_enabled(plugin);
+            let toggle: Element<'_, Message> = anim_toggle_switch(
+                app,
+                &format!("marketplace-toggle-{}", plugin.id),
+                enabled,
+                Message::ToggleManifestPlugin(plugin.id.clone()),
+            );
+            let mut meta_pills: Vec<Element<'_, Message>> = plugin
                 .capabilities
                 .iter()
                 .map(|cap| {
-                    container(txt(
-                        format!("{cap}"),
-                        10.0,
-                        muted,
-                        ui_regular(mode),
-                    ))
-                    .padding(if glass { [2, 7] } else { [1, 5] })
-                    .style(move |_| container::Style {
-                        text_color: Some(c(if glass { g.text_muted } else { t.text_dim })),
-                        background: None,
-                        border: Border {
-                            color: c(if glass { g.border } else { t.border }),
-                            width: 1.0,
-                            radius: if glass { 999.0.into() } else { 0.0.into() },
-                        },
-                        ..Default::default()
-                    })
-                    .into()
+                    container(txt(cap.clone(), 10.0, muted, ui_regular(mode)))
+                        .padding(if glass { [2, 7] } else { [1, 5] })
+                        .style(move |_| container::Style {
+                            text_color: Some(c(if glass { g.text_muted } else { t.text_dim })),
+                            background: None,
+                            border: Border {
+                                color: c(if glass { g.border } else { t.border }),
+                                width: 1.0,
+                                radius: if glass { 999.0.into() } else { 0.0.into() },
+                            },
+                            ..Default::default()
+                        })
+                        .into()
                 })
                 .collect();
-            cap_pills.push(
+            let platform_label = if plugin.desktop_only() {
+                "Desktop only".to_string()
+            } else {
+                plugin
+                    .platforms
+                    .iter()
+                    .map(|platform| platform.label())
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            };
+            meta_pills.push(
                 container(txt(
-                    if enabled { "Enabled" } else { "Disabled" },
+                    format!("{platform_label} · {}", if enabled { "Enabled" } else { "Disabled" }),
                     10.0,
                     if enabled { accent } else { muted },
                     ui_regular(mode),
                 ))
                 .padding(if glass { [2, 7] } else { [1, 5] })
                 .style(move |_| container::Style {
-                    text_color: Some(c(if enabled { accent } else { if glass { g.text_muted } else { t.text_dim } })),
+                    text_color: Some(c(if enabled { accent } else if glass { g.text_muted } else { t.text_dim })),
                     background: Some(Background::Color(c(if enabled && glass { g.accent_soft } else if glass { g.row } else { t.input }))),
                     border: Border {
-                        color: c(if enabled { accent } else { if glass { g.border } else { t.border } }),
+                        color: c(if enabled { accent } else if glass { g.border } else { t.border }),
                         width: 1.0,
                         radius: if glass { 999.0.into() } else { 0.0.into() },
                     },
@@ -263,8 +163,208 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 })
                 .into(),
             );
+
+            let mut actions: Vec<Element<'_, Message>> = vec![toggle];
+            match plugin.entry.as_str() {
+                "builtin:equalizer" => {
+                    actions.push(anim_pill_button(
+                        app,
+                        "marketplace-equalizer-settings",
+                        if glass { "Settings" } else { "[ SETTINGS ]" },
+                        AnimButtonKind::Subtle,
+                        false,
+                        true,
+                        Some(Message::OpenEqualizer),
+                    ));
+                }
+                _ => {}
+            }
+
+            let mut details: Vec<Element<'_, Message>> = vec![
+                row![
+                    txt(plugin.name.clone(), 14.0, bright, ui_weight(mode, iced::font::Weight::Semibold)),
+                    txt(format!("v{}", plugin.version), 10.0, muted, ui_regular(mode)),
+                    txt(format!("by {}", plugin.author), 10.0, muted, ui_regular(mode)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+                txt(plugin.description.clone(), 12.0, muted, ui_regular(mode)),
+                row(meta_pills).spacing(6).align_y(Alignment::Center).wrap().into(),
+            ];
+
+            if plugin.entry == "builtin:yt-dlp" {
+                let status_line = match &app.ytdlp_status {
+                    Some(status) => format!(
+                        "yt-dlp: {}   ·   ffmpeg: {}",
+                        status
+                            .version
+                            .clone()
+                            .map(|v| format!("{} ({})", v, status.source.clone().unwrap_or_else(|| "detected".to_string())))
+                            .unwrap_or_else(|| if status.available { "Available".to_string() } else { "Missing".to_string() }),
+                        status
+                            .ffmpeg_version
+                            .clone()
+                            .map(|v| format!("{} ({})", v, status.ffmpeg_source.clone().unwrap_or_else(|| "detected".to_string())))
+                            .unwrap_or_else(|| if status.ffmpeg_available { "Available".to_string() } else { "Missing".to_string() }),
+                    ),
+                    None => "Checking installed yt-dlp and ffmpeg binaries…".to_string(),
+                };
+                let deps_row = row![
+                    iced::widget::text(status_line)
+                        .size(11.0)
+                        .font(ui_regular(mode))
+                        .color(c(if glass { g.text_muted } else { t.text_dim })),
+                    space().width(Fill),
+                    anim_pill_button(
+                        app,
+                        "marketplace-ytdlp-recheck",
+                        if glass { "Re-check" } else { "[ RE-CHECK ]" },
+                        AnimButtonKind::Pill,
+                        false,
+                        true,
+                        Some(Message::RefreshYtdlpStatus),
+                    ),
+                    anim_pill_button(
+                        app,
+                        "marketplace-ytdlp-install",
+                        if glass { "Install dependencies" } else { "[ INSTALL DEPENDENCIES ]" },
+                        AnimButtonKind::Primary,
+                        false,
+                        true,
+                        Some(Message::OpenInstaller),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Fill);
+                details.push(
+                    container(deps_row)
+                        .padding(if glass { [8, 10] } else { [6, 8] })
+                        .width(Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c(if glass { g.row } else { t.input }))),
+                            border: Border {
+                                color: c(if glass { g.border } else { t.border }),
+                                width: 1.0,
+                                radius: if glass { 12.0.into() } else { 0.0.into() },
+                            },
+                            ..Default::default()
+                        })
+                        .into(),
+                );
+            } else if plugin.entry == "builtin:discord" {
+                let discord_enabled = app.settings.discord_enabled;
+                let discord_status_label = if !discord_enabled {
+                    "Disabled".to_string()
+                } else if app.discord_status.ready {
+                    "Connected".to_string()
+                } else if app.discord_status.error.is_some() {
+                    "Discord offline".to_string()
+                } else {
+                    "Connecting…".to_string()
+                };
+                let discord_status_line = if !discord_enabled {
+                    "Discord Rich Presence is disabled. Enable it to show your current track on Discord.".to_string()
+                } else if app.discord_status.ready {
+                    app.discord_status
+                        .activity
+                        .clone()
+                        .map(|activity| format!("Discord IPC connected · {activity}"))
+                        .unwrap_or_else(|| "Discord IPC connected. Start a track to publish activity.".to_string())
+                } else if let Some(error) = &app.discord_status.error {
+                    error.clone()
+                } else {
+                    "Probing Discord IPC socket…".to_string()
+                };
+                let app_id_input = text_input(DEFAULT_DISCORD_APP_ID, &app.settings.discord_custom_app_id)
+                    .id("aurora-discord-app-id")
+                    .on_input(Message::SetDiscordCustomAppId)
+                    .padding(iced::Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 })
+                    .size(t.xs())
+                    .font(ui_regular(mode))
+                    .width(Fill)
+                    .style(input_style(t, mode, glass, !glass));
+                details.push(
+                    container(
+                        column![
+                            iced::widget::text("Discord Rich Presence")
+                                .size(t.xs())
+                                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                                .color(c(if glass { g.text } else { t.text_bright })),
+                            iced::widget::text(
+                                "Show the current track, artist, live progress, and action buttons on your Discord profile."
+                            )
+                            .size(t.xs())
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_muted })),
+                            iced::widget::text("Application ID")
+                                .size(t.xs())
+                                .font(ui_regular(mode))
+                                .color(c(if glass { g.text_muted } else { t.text_muted })),
+                            app_id_input,
+                            row![
+                                iced::widget::text(discord_status_line)
+                                    .size(11.0)
+                                    .font(ui_regular(mode))
+                                    .color(c(if glass { g.text_muted } else { t.text_dim })),
+                                space().width(Fill),
+                                iced::widget::text(discord_status_label)
+                                    .size(10.0)
+                                    .font(ui_regular(mode))
+                                    .color(c(accent)),
+                                anim_pill_button(
+                                    app,
+                                    "marketplace-discord-recheck",
+                                    if glass { "Re-check" } else { "[ RE-CHECK ]" },
+                                    AnimButtonKind::Pill,
+                                    false,
+                                    true,
+                                    Some(Message::DiscordProbe),
+                                ),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .width(Fill),
+                        ]
+                        .spacing(t.s(0.75))
+                        .width(Fill),
+                    )
+                    .padding(t.s(0.75))
+                    .width(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c(if glass { g.row.with_alpha(0.55) } else { t.input }))),
+                        border: Border {
+                            color: c(if glass { g.border } else { t.border }),
+                            width: 1.0,
+                            radius: if glass { 14.0.into() } else { 0.0.into() },
+                        },
+                        ..Default::default()
+                    })
+                    .into(),
+                );
+            } else if plugin.plugin_type == plugins::PluginType::Declarative {
+                if !plugin.settings.is_empty() {
+                    let labels = plugin
+                        .settings
+                        .iter()
+                        .map(|setting| setting.label.clone())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    details.push(
+                        txt(format!("Declared settings: {labels}"), 11.0, muted, ui_regular(mode)),
+                    );
+                }
+                details.push(txt(
+                    "Manifest-only community plugin. Enable state is stored locally; native behaviour requires an audited built-in entry.",
+                    10.5,
+                    if glass { g.text_dim } else { t.text_dim },
+                    ui_regular(mode),
+                ));
+            }
+
             let body = row![
-                container(icon(plugin.icon_bytes, 18.0, c(accent)))
+                container(icon(plugin_icon(&plugin.entry), 18.0, c(accent)))
                     .width(40)
                     .height(40)
                     .center_x(Length::Fixed(40.0))
@@ -278,19 +378,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         },
                         ..Default::default()
                     }),
-                column![
-                    row![
-                        txt(plugin.name, 14.0, bright, ui_weight(mode, iced::font::Weight::Semibold)),
-                        txt(format!("v{}", plugin.version), 10.0, muted, ui_regular(mode)),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    txt(plugin.description, 12.0, muted, ui_regular(mode)),
-                    row(cap_pills).spacing(6).align_y(Alignment::Center).wrap(),
-                ]
-                .spacing(6)
-                .width(Fill),
-                row(actions).spacing(8).align_y(Alignment::Center),
+                column(details).spacing(6).width(Fill),
+                column(actions).spacing(8).align_x(Alignment::End),
             ]
             .spacing(12)
             .align_y(Alignment::Start)
@@ -307,6 +396,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .into(),
             );
         }
+
         let jam_id_text = app
             .jam_session_id
             .clone()
@@ -417,13 +507,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .align_y(Alignment::Center)
                     .width(Fill),
                     txt(
-                        "Legacy HTML/JS iframe plugins from AuroraMP v1.7.0 are not executed in this native pure-Rust build. No plugin sandbox or WebKit DOM is present, so uploaded JavaScript plugins require conversion into native modules; built-in modules such as Lyrics Overlay, Equalizer, and YouTube Downloader run natively with real controls.",
+                        "Community members submit plugins on Discord for manual review. Approved plugins are added under plugins/<id>/plugin.json in the repository, then embedded automatically on the next desktop + Android rebuild. Declarative manifests are portable metadata/settings; native code must be audited and registered as a built-in entry. React/HTML/JS iframe plugins from the old WebView build are not executed in the native renderer.",
                         12.0,
                         muted,
                         ui_regular(mode),
                     ),
                     txt(
-                        "Installed legacy plugins: 0 · Native plugin boundary ready for declarative manifests",
+                        format!(
+                            "Registered this build: {} plugins · see plugins/README.md for the schema and submission checklist",
+                            plugins::all().len()
+                        ),
                         11.0,
                         if glass { g.text_dim } else { t.text_dim },
                         ui_regular(mode),
@@ -441,7 +534,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
             })
             .into(),
         );
-        let _ = yellow;
     } else {
         let mut cards: Vec<Element<'_, Message>> = Vec::new();
         for id in ThemeId::ALL {
@@ -512,7 +604,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 column![
                     txt("Custom CSS Editor", 14.0, bright, ui_weight(mode, iced::font::Weight::Semibold)),
                     txt(
-                        "The v1.7.0 CSS editor targeted the WebKit DOM. Aurora's native iced renderer draws every widget itself, so arbitrary custom CSS cannot be applied. Existing custom CSS text is preserved in the v1.7.0 preferences schema, and theme presets above switch the full native token palette live.",
+                        "The legacy WebView CSS editor targeted the WebKit DOM. Aurora's native iced renderer draws every widget itself, so arbitrary custom CSS cannot be applied. Existing custom CSS text is preserved in the preferences schema, and theme presets above switch the full native token palette live.",
                         12.0,
                         muted,
                         ui_regular(mode),
@@ -554,6 +646,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .padding(iced::Padding { top: 0.0, right: 0.0, bottom: 24.0, left: 0.0 }),
     )
+    .id(iced::widget::Id::new("aurora-marketplace-scroll"))
     .width(Fill)
     .height(Fill)
     .style(scroll_style(t, mode))

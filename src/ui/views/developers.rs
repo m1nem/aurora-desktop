@@ -35,36 +35,36 @@ const CLASS_HOOKS: [(&str, &str); 5] = [
     ("[data-theme]", "Set on <html>; exposes the active theme id."),
 ];
 
-const HOST_API: [(&str, &str); 7] = [
-    ("player.play()", "Resume the current track."),
-    ("player.pause()", "Pause the current track."),
-    ("player.next()", "Skip to the next playable track."),
-    ("player.getCurrentTrack()", "Return a detached copy of the current track, or null."),
-    ("ui.showToast(message)", "Show a short AuroraMP notification."),
-    ("storage.getItem(key)", "Read a string scoped to this plugin."),
-    ("storage.setItem(key, value)", "Write a string scoped to this plugin."),
-];
 
-const MANIFEST_FIELDS: [(&str, &str, &str); 8] = [
-    ("id", "PluginId", "Stable key used by preferences and the settings store."),
-    ("name", "string", "Human-readable name shown in the Marketplace."),
-    ("version", "string", "Semver-style version for display."),
-    ("author", "string", "Maintainer name."),
-    ("description", "string", "One or two sentences describing the feature."),
-    ("wip", "boolean", "Shows red WIP labels and banners; does not disable the feature."),
-    ("defaultEnabled", "boolean", "Initial flag for new and legacy profiles."),
-    ("capabilities", "string[]", "Discovery tags such as player-panel or discord-presence."),
+
+const MANIFEST_FIELDS: [(&str, &str, &str); 10] = [
+    ("schema", "number", "Manifest schema version; currently 1."),
+    ("id", "string", "Lowercase slug matching the plugins/<id>/ folder name."),
+    ("type", "builtin | declarative", "Built-in native entry or portable manifest-only plugin."),
+    ("entry", "string", "builtin:<id> for native modules; empty or assets/ path for declarative plugins."),
+    ("platforms", "string[]", "Subset of desktop, android. Desktop-only plugins are hidden on Android."),
+    ("defaultEnabled", "boolean", "Initial state for declarative/community plugins."),
+    ("capabilities", "string[]", "Discovery tags such as lyrics-lookup or yt-dlp."),
+    ("settings", "object[]", "Declared safe settings with key, label, and kind."),
+    ("actions", "object[]", "Declared actions with id, label, and kind."),
+    ("assets", "string[]", "Optional relative paths under assets/; traversal and absolute paths are rejected."),
 ];
 
 const MANIFEST_EXAMPLE: &str = r##"{
+  "schema": 1,
   "id": "my-plugin",
   "name": "My Plugin",
   "version": "1.0.0",
   "author": "Your name",
-  "description": "What the plugin adds to AuroraMP.",
-  "wip": false,
+  "description": "What the plugin adds on desktop and Android.",
+  "type": "declarative",
+  "entry": "",
+  "platforms": ["desktop", "android"],
   "defaultEnabled": false,
-  "capabilities": ["player-panel"]
+  "capabilities": ["community"],
+  "settings": [{"key": "feature", "label": "Enable feature", "kind": "toggle"}],
+  "actions": [],
+  "assets": []
 }"##;
 
 const PREFS_EXAMPLE: &str = r##"{
@@ -95,19 +95,7 @@ const CSS_EXAMPLE: &str = r##"/* Accent override + custom player border */
   border-top-color: var(--term-accent);
 }"##;
 
-const JS_EXAMPLE: &str = r##"// Save this as now-playing-enhancer.js and upload it in Marketplace > Plugins.
-function init(hostAPI) {
-  const track = hostAPI.player.getCurrentTrack();
-  const title = track ? track.title : 'nothing playing';
-  hostAPI.storage.setItem('lastTrack', title);
-  hostAPI.ui.showToast('Now Playing Enhancer loaded');
-  return function cleanup() {
-    hostAPI.ui.showToast('Now Playing Enhancer stopped');
-  };
-}
 
-// CommonJS is also supported:
-// module.exports = { init };"##;
 
 fn table<'a>(
     app: &'a App,
@@ -382,22 +370,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
         app,
         "Plugin System",
         vec![
-            txt("Built-in plugins are registered at build time in src/lib/plugins.ts / the native module registry. Each plugin contributes a manifest and a boolean flag under preferences.plugins. Community plugins are uploaded at runtime instead; their per-user flags live under preferences.communityPlugins.", 12.0, muted, ui_regular(mode)),
-            txt("A plugin can be WIP while still being usable. JAM is the reference implementation: it carries a red WIP badge, and its feature flag controls player/track buttons and room access.", 12.0, muted, ui_regular(mode)),
-            txt("Create a plugin", 11.0, bright, ui_weight(mode, iced::font::Weight::Semibold)),
-            txt("1. Add an id to PluginId and a manifest to PLUGIN_CATALOG.\n2. Set defaultEnabled and optional wip.\n3. Read the flag in settings.\n4. Render UI only when the flag is on.\n5. Add capability tags and a description.\n6. Persist plugin-owned data separately.", 12.0, muted, ui_regular(mode)),
+            txt("Bundled modules and reviewed community plugins use one build-time registry: plugins/<id>/plugin.json is scanned and validated by build.rs and embedded into both desktop and Android. Dropping an approved manifest folder into plugins/ is enough for it to appear in Marketplace → Plugins after a rebuild.", 12.0, muted, ui_regular(mode)),
+            txt("Declarative plugins are portable metadata/settings across desktop and Android. Code-based modules use type=builtin with an audited entry implemented in Rust; desktop-only integrations such as Discord Rich Presence declare platforms [desktop] and are filtered out on Android. Runtime dependencies for yt-dlp live inside Marketplace → Plugins → yt-dlp.", 12.0, muted, ui_regular(mode)),
+            txt("Repository guide: plugins/README.md contains the schema, template, test commands, and review checklist.", 11.0, dim, ui_regular(mode)),
         ],
     ));
 
     sections.push(section_shell(
         app,
-        "Community JavaScript Plugins",
+        "Community Plugin Submissions",
         vec![
-            txt("Want to share or request a community .js plugin? Join discord.gg/GTDb58kMGK to submit your plugin for review and distribution. Local plugin files live in the AuroraMP XDG data directory under plugins/ and metadata is stored in the local SQLite plugins table.", 12.0, muted, ui_regular(mode)),
-            code_block(app, JS_EXAMPLE, mono),
-            txt("init(hostAPI) runs once when the plugin is enabled and enforces the restricted host API surface below. Usage of legacy iframe plugins in the native build:", 12.0, muted, ui_regular(mode)),
+            txt("Community members create a plugin manifest on PC and submit the folder on Discord (discord.gg/GTDb58kMGK). The maintainer audits every submission manually, drops approved folders into plugins/<id>/, and rebuilds desktop + Android.", 12.0, muted, ui_regular(mode)),
             container(txt(
-                "The native pure-Rust build has no WebKit DOM or sandboxed iframe. Legacy HTML/JS community plugins are preserved on disk and documented here, but they are not executed until converted into native modules or a future sandboxed script runtime. No fake plugin toggles are shown.",
+                "The native pure-Rust renderer has no WebKit DOM, iframe sandbox, Node, Deno or Wasmtime runtime. Legacy HTML/JS iframe plugins from the WebView build are not executed; convert them into a declarative manifest or an audited Rust built-in entry. Native .so/.dll plugins are not supported.",
                 12.0,
                 crate::theme::hex("#fecaca"),
                 ui_regular(mode),
@@ -420,11 +405,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     sections.push(section_shell(
         app,
-        "Host API & Security",
+        "Plugin Safety & Tests",
         vec![
-            txt("Legacy community plugins run in an isolated iframe without allow-same-origin; native modules are compiled and audited Rust code. The documented host API below is the contract a future native script runtime must implement.", 12.0, muted, ui_regular(mode)),
-            table(app, ("Method", "Behaviour"), HOST_API.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()),
-            txt("Storage keys are automatically namespaced as aurora-plugin:<plugin-id>:<key>. Plugins cannot read another plugin's storage through the host API. The host returns a copy of the current track so plugins cannot mutate player state directly.", 11.0, muted, ui_regular(mode)),
+            txt("Manifest validation rejects invalid IDs, missing fields, folder/id mismatches, duplicate entries, unknown built-in entries, and unsafe asset paths (absolute paths, .. traversal, backslashes, drive prefixes). Settings and actions use safe keys and are persisted locally; declarative enable flags live under communityPlugins.", 12.0, muted, ui_regular(mode)),
+            txt("Run cargo test --lib plugins::tests before submitting. Platform filtering is verified by host tests so desktop-only plugins never expose broken controls on Android.", 11.0, muted, ui_regular(mode)),
         ],
     ));
 

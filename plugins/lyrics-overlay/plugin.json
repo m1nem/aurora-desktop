@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "lyrics-overlay",
+  "name": "Lyrics Overlay",
+  "version": "1.0.0",
+  "author": "AuroraMP",
+  "description": "Adds the synced lyrics panel and player overlay, with LRCLIB / Lyrics.ovh lookup and offline romanization.",
+  "type": "builtin",
+  "entry": "builtin:lyrics-overlay",
+  "platforms": ["desktop", "android"],
+  "defaultEnabled": true,
+  "capabilities": ["lyrics-lookup", "player-panel"],
+  "settings": [],
+  "actions": []
+}

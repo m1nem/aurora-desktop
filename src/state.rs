@@ -1151,6 +1151,7 @@ pub enum Message {
     SetDiscordMode(String),
     SetDiscordCustomAppId(String),
     TogglePlugin(PluginKind),
+    ToggleManifestPlugin(String),
     RefreshAudioDevices,
     AudioDevicesLoaded(Result<AudioOutputState, String>),
     SelectAudioDevice(String),
@@ -1644,6 +1645,52 @@ impl App {
 
     pub fn is_remote_target(&self) -> bool {
         self.playback_target == PlaybackTarget::RemotePc
+    }
+
+    pub fn manifest_plugin_enabled(&self, manifest: &crate::plugins::PluginManifest) -> bool {
+        match manifest.entry.as_str() {
+            "builtin:yt-dlp" => self.settings.plugins.yt_dlp,
+            "builtin:discord" => self.settings.discord_enabled,
+            "builtin:lyrics-overlay" => self.settings.plugins.lyrics_overlay,
+            "builtin:equalizer" => self.settings.plugins.equalizer,
+            _ => *self
+                .settings
+                .community_plugins
+                .get(&manifest.id)
+                .unwrap_or(&manifest.default_enabled),
+        }
+    }
+
+    fn toggle_manifest_plugin(&mut self, id: &str) -> Task<Message> {
+        let Some(manifest) = crate::plugins::by_id(id).cloned() else {
+            return Task::none();
+        };
+        let enabled = !self.manifest_plugin_enabled(&manifest);
+        match manifest.entry.as_str() {
+            "builtin:yt-dlp" => self.settings.plugins.yt_dlp = enabled,
+            "builtin:discord" => {
+                self.settings.discord_enabled = enabled;
+                self.discord_sync_key = None;
+                if enabled {
+                    self.discord.probe(Some(&self.discord_app_id()));
+                    self.sync_discord_presence(true);
+                } else {
+                    self.discord.clear();
+                    self.discord_status = self.discord.status();
+                }
+            }
+            "builtin:lyrics-overlay" => self.settings.plugins.lyrics_overlay = enabled,
+            "builtin:equalizer" => {
+                self.settings.plugins.equalizer = enabled;
+                self.settings.equalizer_enabled = enabled;
+            }
+            _ => {
+                self.settings
+                    .community_plugins
+                    .insert(manifest.id.clone(), enabled);
+            }
+        }
+        self.apply_settings_change()
     }
 
     fn titlebar_toggle_task(
@@ -4363,6 +4410,7 @@ impl App {
                 }
                 self.apply_settings_change()
             }
+            Message::ToggleManifestPlugin(id) => self.toggle_manifest_plugin(&id),
             Message::RefreshAudioDevices => self.refresh_audio_devices_internal(),
             Message::AudioDevicesLoaded(result) => {
                 self.audio_output_busy = false;
@@ -6831,7 +6879,7 @@ impl App {
                 if !self.mobile_ytdlp_ready() {
                     if let Some(state) = self.mobile_csv_import.as_mut() {
                         state.last_error = Some(
-                            "yt-dlp is not installed. Open Settings → Install dependencies, then return and retry."
+                            "yt-dlp is not installed. Open Marketplace → Plugins → yt-dlp, choose Install dependencies, then return and retry."
                                 .to_string(),
                         );
                     }
@@ -6938,7 +6986,8 @@ impl App {
             }
             Message::MobileCsvGoSettings => {
                 self.mobile_csv_import = None;
-                self.route = Route::Settings;
+                self.route = Route::Marketplace;
+                self.marketplace_tab = MarketplaceTab::Plugins;
                 self.route_anim_started = Some(Instant::now());
                 self.clear_hover_targets();
                 self.unfocus_text_inputs()

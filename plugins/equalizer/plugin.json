@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "equalizer",
+  "name": "Equalizer",
+  "version": "1.0.0",
+  "author": "AuroraMP",
+  "description": "Configure Aurora's native 10-band equalizer, custom bands, and listening presets.",
+  "type": "builtin",
+  "entry": "builtin:equalizer",
+  "platforms": ["desktop", "android"],
+  "defaultEnabled": false,
+  "capabilities": ["audio-processing", "presets"],
+  "settings": [],
+  "actions": [
+    { "id": "open-equalizer", "label": "Equalizer settings", "kind": "open-equalizer" }
+  ]
+}

@@ -421,7 +421,7 @@ async fn resolve_inner(paths: &AppPaths) -> Result<YtDlpCommand, AppError> {
             }
         }
         return Err(AppError::unavailable(
-            "yt-dlp is not installed. Open Settings -> Install dependencies to download the official pure-Python release.",
+            "yt-dlp is not installed. Open Marketplace → Plugins → yt-dlp → Install dependencies to download the official pure-Python release.",
         ));
     }
     #[cfg(not(target_os = "android"))]
@@ -844,7 +844,7 @@ pub async fn status(paths: &AppPaths) -> YtDlpStatus {
             source: None,
             version: None,
             error: Some(
-                "yt-dlp is not installed. Open Settings -> Install dependencies."
+                "yt-dlp is not installed. Open Marketplace → Plugins → yt-dlp → Install dependencies."
                     .to_string(),
             ),
             path: None,

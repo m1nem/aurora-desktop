@@ -21,6 +21,7 @@ use iced::{
 
 use crate::backend::android_deps::{DepPhase, FFMPEG_NOTE, JS_RUNTIME_NOTE};
 use crate::icons;
+use crate::plugins::{self, PluginPlatform, PluginType};
 use crate::state::{
     App, ContextSource, DownloadStatus, Message, PluginKind, Route, SearchMode, format_duration,
     format_time,
@@ -5293,9 +5294,9 @@ fn mobile_csv_import_layer(app: &App) -> Element<'_, Message> {
     } else if !ytdlp_ready {
         body = body.push(
             text(if glass {
-                "yt-dlp is not installed. Install it in Settings → Install dependencies to download missing YouTube tracks."
+                "yt-dlp is not installed. Open Marketplace → Plugins → yt-dlp → Install dependencies to download missing YouTube tracks."
             } else {
-                "> yt-dlp not installed — open settings → install dependencies"
+                "> yt-dlp not installed — marketplace → plugins → yt-dlp → install dependencies"
             })
             .size(if glass { 11.5 } else { 10.5 })
             .font(ui_regular(mode))
@@ -5317,8 +5318,8 @@ fn mobile_csv_import_layer(app: &App) -> Element<'_, Message> {
             container(action_button(
                 app,
                 "csv-open-settings",
-                Some(icons::SETTINGS),
-                if glass { "Open Settings" } else { "[ SETTINGS ]" },
+                Some(icons::STORE),
+                if glass { "Open Marketplace" } else { "[ MARKETPLACE ]" },
                 mode_variant(glass, false, true),
                 Fill,
                 true,
@@ -5509,7 +5510,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     {
         layers.push(mobile_csv_import_layer(app));
     }
-
     if let Some(toast) = app.toasts.last() {
         let id = toast.id;
         let message = toast.message.clone();
@@ -5679,7 +5679,8 @@ fn mobile_route(app: &App) -> Element<'_, Message> {
     match &app.route {
         Route::Search => search_view(app),
         Route::Playlists => playlists_view(app),
-        Route::Settings | Route::Marketplace | Route::Developers => settings_view(app),
+        Route::Marketplace => mobile_marketplace_view(app),
+        Route::Settings | Route::Developers => settings_view(app),
         Route::Home | Route::Library | Route::Track(_) => library_view(app),
     }
 }
@@ -5754,6 +5755,17 @@ fn library_view(app: &App) -> Element<'_, Message> {
             .wrapping(Wrapping::None),
         space().width(Fill),
         live_dot,
+        icon_button(
+            app,
+            "library-marketplace",
+            icons::STORE,
+            17.0,
+            40.0,
+            mode_variant(glass, false, false),
+            true,
+            app.route == Route::Marketplace,
+            Some(Message::OpenMarketplacePlugins),
+        ),
         action_button(
             app,
             "library-remote",
@@ -6177,11 +6189,11 @@ fn search_view(app: &App) -> Element<'_, Message> {
                         app,
                         "search-install-deps",
                         Some(icons::PACKAGE),
-                        if glass { "Install dependencies" } else { "[ DEPS ]" },
+                        if glass { "Open Marketplace" } else { "[ DEPS ]" },
                         mode_variant(glass, false, false),
                         Length::Shrink,
-                        !app.deps_busy,
-                        Some(Message::MobileDepsRefresh),
+                        true,
+                        Some(Message::OpenMarketplacePlugins),
                     ),
                 ]
                 .spacing(8)
@@ -7226,7 +7238,280 @@ fn meta_row<'a>(app: &'a App, label: &str, value: String) -> Element<'a, Message
     .into()
 }
 
-fn settings_view(app: &App) -> Element<'_, Message> {
+fn mobile_plugin_icon(entry: &str) -> &'static [u8] {
+    match entry {
+        "builtin:yt-dlp" => icons::DOWNLOAD,
+        "builtin:discord" => icons::GLOBE,
+        "builtin:lyrics-overlay" => icons::MIC,
+        "builtin:equalizer" => icons::AUDIO_LINES,
+        _ => icons::STORE,
+    }
+}
+
+fn mobile_marketplace_view(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let screen_w = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let _content_w = screen_w - H_PAD * 2.0;
+
+    let android_plugins = plugins::for_platform(PluginPlatform::Android);
+    let enabled_count = android_plugins
+        .iter()
+        .filter(|plugin| app.manifest_plugin_enabled(plugin))
+        .count();
+    let subtitle = if glass {
+        format!(
+            "Themes, verified plugins and yt-dlp runtime dependencies · {enabled_count} of {} enabled",
+            android_plugins.len()
+        )
+    } else {
+        format!(
+            "themes / plugins / yt-dlp deps · {enabled_count} of {} enabled",
+            android_plugins.len()
+        )
+    };
+    let version_extra: Element<'_, Message> = row![
+        space().width(Fill),
+        status_badge(app, format!("v{APP_VERSION}"), BadgeTone::Muted),
+    ]
+    .width(Fill)
+    .into();
+    let header = header_card(app, "Marketplace", subtitle, Some(version_extra));
+
+    let tab_row = row![
+        container(action_button(
+            app,
+            "mobile-marketplace-tab-plugins",
+            None,
+            if glass { "Plugins" } else { "[ PLUGINS ]" },
+            mode_variant(glass, app.marketplace_tab == crate::state::MarketplaceTab::Plugins, false),
+            Fill,
+            true,
+            Some(Message::MarketplaceTabChanged(crate::state::MarketplaceTab::Plugins)),
+        ))
+        .width(FillPortion(1)),
+        container(action_button(
+            app,
+            "mobile-marketplace-tab-themes",
+            None,
+            if glass { "Themes" } else { "[ THEMES ]" },
+            mode_variant(glass, app.marketplace_tab == crate::state::MarketplaceTab::Themes, false),
+            Fill,
+            true,
+            Some(Message::MarketplaceTabChanged(crate::state::MarketplaceTab::Themes)),
+        ))
+        .width(FillPortion(1)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let mut content = column![header, tab_row].spacing(10).width(Fill);
+    if app.marketplace_tab == crate::state::MarketplaceTab::Plugins {
+        for plugin in &android_plugins {
+            let enabled = app.manifest_plugin_enabled(plugin);
+            let accent = if glass { g.accent } else { t.border_bright };
+            let platform_label = plugin
+                .platforms
+                .iter()
+                .map(|platform| platform.label())
+                .collect::<Vec<_>>()
+                .join(" + ");
+            let header_row = row![
+                container(icon(
+                    mobile_plugin_icon(&plugin.entry),
+                    19.0,
+                    c(accent),
+                ))
+                .width(40.0)
+                .height(40.0)
+                .center_x(Length::Fixed(40.0))
+                .center_y(Length::Fixed(40.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(if glass {
+                        g.accent_soft
+                    } else {
+                        t.input
+                    }))),
+                    border: Border {
+                        color: c(if glass { g.border_strong } else { t.border }),
+                        width: 1.0,
+                        radius: if glass { 12.0.into() } else { 0.0.into() },
+                    },
+                    ..Default::default()
+                }),
+                column![
+                    row![
+                        text(plugin.name.clone())
+                            .size(if glass { 14.5 } else { 13.0 })
+                            .font(ui_weight(mode, iced::font::Weight::Semibold))
+                            .color(c(if glass { g.text_bright } else { t.text_bright }))
+                            .wrapping(Wrapping::None),
+                        text(format!("v{}", plugin.version))
+                            .size(if glass { 10.0 } else { 9.5 })
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_muted }))
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .width(Fill),
+                    text(format!("{} · {}", plugin.author, platform_label))
+                        .size(if glass { 10.5 } else { 9.5 })
+                        .font(ui_regular(mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted }))
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(2)
+                .width(Fill),
+                anim_toggle_switch(
+                    app,
+                    &format!("marketplace-toggle-{}", plugin.id),
+                    enabled,
+                    Message::ToggleManifestPlugin(plugin.id.clone()),
+                ),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .width(Fill);
+
+            let mut card_col = column![
+                header_row,
+                text(plugin.description.clone())
+                    .size(if glass { 12.0 } else { 11.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted }))
+                    .wrapping(Wrapping::Word),
+                text(plugin.capabilities.join(" · "))
+                    .size(if glass { 10.0 } else { 9.5 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_dim } else { t.text_dim }))
+                    .wrapping(Wrapping::Word),
+            ]
+            .spacing(7)
+            .width(Fill);
+
+            if plugin.entry == "builtin:yt-dlp" {
+                card_col = card_col.push(mobile_ytdlp_dependency_card(app));
+            } else if plugin.plugin_type == PluginType::Declarative {
+                if !plugin.settings.is_empty() {
+                    let labels = plugin
+                        .settings
+                        .iter()
+                        .map(|setting| setting.label.clone())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    card_col = card_col.push(
+                        text(format!("Declared settings: {labels}"))
+                            .size(if glass { 11.0 } else { 10.0 })
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_muted }))
+                            .wrapping(Wrapping::Word),
+                    );
+                }
+                card_col = card_col.push(
+                    text(if glass {
+                        "Manifest-only community plugin. Enable state is saved locally; native behaviour requires an audited built-in entry."
+                    } else {
+                        "> manifest-only plugin · enable state saved locally"
+                    })
+                    .size(if glass { 10.5 } else { 9.5 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_dim } else { t.text_dim }))
+                    .wrapping(Wrapping::Word),
+                );
+            }
+            content = content.push(panel_surface(
+                app,
+                card_col.into(),
+                iced::Padding {
+                    top: 12.0,
+                    right: 12.0,
+                    bottom: 12.0,
+                    left: 12.0,
+                },
+                if glass { 22.0 } else { 0.0 },
+                false,
+            ));
+        }
+
+        content = content.push(panel_surface(
+            app,
+            column![
+                section_heading(app, "Community Plugins", "reviewed manifests"),
+                text(if glass {
+                    "Submit plugins on Discord for manual review. Approved manifests live in plugins/<id>/plugin.json and appear on desktop and Android after a rebuild; desktop-only plugins are hidden here."
+                } else {
+                    "> submit on discord · reviewed plugins/<id>/plugin.json · desktop-only hidden"
+                })
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .wrapping(Wrapping::Word),
+                action_button(
+                    app,
+                    "mobile-marketplace-submit-discord",
+                    Some(icons::EXTERNAL_LINK),
+                    if glass { "Submit on Discord" } else { "[ SUBMIT ON DISCORD ]" },
+                    mode_variant(glass, false, false),
+                    Fill,
+                    true,
+                    Some(Message::OpenExternal("https://discord.gg/GTDb58kMGK".to_string())),
+                ),
+            ]
+            .spacing(8)
+            .width(Fill)
+            .into(),
+            iced::Padding {
+                top: 12.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+            if glass { 22.0 } else { 0.0 },
+            false,
+        ));
+    } else {
+        content = content.push(mobile_theme_gallery(app));
+        content = content.push(panel_surface(
+            app,
+            column![
+                section_heading(app, "Themes & Custom CSS", "native tokens"),
+                text(if glass {
+                    "Theme presets switch the full native token palette live. Legacy WebView custom CSS is preserved in the preferences schema but is not executed by the native renderer."
+                } else {
+                    "> native theme tokens · legacy webview css preserved, not executed"
+                })
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .wrapping(Wrapping::Word),
+            ]
+            .spacing(7)
+            .width(Fill)
+            .into(),
+            iced::Padding {
+                top: 12.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+            if glass { 22.0 } else { 0.0 },
+            false,
+        ));
+    }
+
+    mscroll(content, t, mode)
+        .id(iced::widget::Id::new("aurora-mobile-marketplace-scroll"))
+        .height(Fill)
+        .width(Fill)
+        .into()
+}
+
+
+fn mobile_ytdlp_dependency_card<'a>(app: &'a App) -> Element<'a, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
@@ -7235,20 +7520,6 @@ fn settings_view(app: &App) -> Element<'_, Message> {
     let content_w = (screen_w - H_PAD * 2.0).max(280.0);
     let deps = &app.deps_status;
     let busy = app.deps_busy;
-
-    let subtitle = if glass {
-        "Appearance, playback, storage and runtime dependencies".to_string()
-    } else {
-        "appearance / playback / storage / runtime".to_string()
-    };
-    let title = if glass { "Settings" } else { "System Config" };
-    let version_extra: Element<'_, Message> = row![
-        space().width(Fill),
-        status_badge(app, format!("v{APP_VERSION}"), BadgeTone::Muted),
-    ]
-    .width(Fill)
-    .into();
-    let header = header_card(app, title, subtitle, Some(version_extra));
 
     // ---- Install dependencies (compact) ----
     let (badge_label, badge_tone, status_color) = match deps.phase {
@@ -7614,6 +7885,127 @@ fn settings_view(app: &App) -> Element<'_, Message> {
         true,
     );
 
+    deps_card
+}
+
+fn mobile_theme_gallery<'a>(app: &'a App) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+
+    let theme_card = {
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        let mut ids = ThemeId::ALL.to_vec();
+        ids.truncate(6);
+        for chunk in ids.chunks(2) {
+            let mut cells: Vec<Element<'_, Message>> = Vec::new();
+            for theme in chunk {
+                cells.push(container(theme_preview_card(app, *theme)).width(FillPortion(1)).into());
+            }
+            if cells.len() == 1 {
+                cells.push(space().width(FillPortion(1)).into());
+            }
+            rows.push(row(cells).spacing(9).width(Fill).into());
+        }
+        panel_surface(
+            app,
+            column![
+                section_heading(app, "Theme", "palette presets"),
+                column(rows).spacing(9).width(Fill),
+            ]
+            .spacing(10)
+            .width(Fill)
+            .into(),
+            iced::Padding {
+                top: 12.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+            if glass { 22.0 } else { 0.0 },
+            false,
+        )
+    };
+
+    theme_card
+}
+
+fn settings_view(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let screen_w = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let content_w = (screen_w - H_PAD * 2.0).max(280.0);
+
+    let subtitle = if glass {
+        "Appearance, storage, Marketplace and updates".to_string()
+    } else {
+        "appearance / storage / marketplace / updates".to_string()
+    };
+    let title = if glass { "Settings" } else { "System Config" };
+    let version_extra: Element<'_, Message> = row![
+        space().width(Fill),
+        status_badge(app, format!("v{APP_VERSION}"), BadgeTone::Muted),
+    ]
+    .width(Fill)
+    .into();
+    let header = header_card(app, title, subtitle, Some(version_extra));
+    let marketplace_card = panel_surface(
+        app,
+        column![
+            section_heading(app, "Marketplace & Updates", "plugins / themes / release notes"),
+            text(if glass {
+                "Plugins, themes, yt-dlp runtime dependencies, and What's New now live in Marketplace."
+            } else {
+                "> plugins / themes / yt-dlp deps / what's new live in marketplace"
+            })
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+            row![
+                container(action_button(
+                    app,
+                    "settings-open-marketplace",
+                    Some(icons::STORE),
+                    if glass { "Marketplace" } else { "[ MARKETPLACE ]" },
+                    mode_variant(glass, false, true),
+                    Fill,
+                    true,
+                    Some(Message::OpenMarketplacePlugins),
+                ))
+                .width(FillPortion(1)),
+                container(action_button(
+                    app,
+                    "settings-open-whatsnew",
+                    Some(icons::SPARKLES),
+                    if glass { "What's New" } else { "[ WHAT'S NEW ]" },
+                    mode_variant(glass, false, false),
+                    Fill,
+                    true,
+                    Some(Message::OpenChangelog),
+                ))
+                .width(FillPortion(1)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        ]
+        .spacing(9)
+        .width(Fill)
+        .into(),
+        iced::Padding {
+            top: 12.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 12.0,
+        },
+        if glass { 22.0 } else { 0.0 },
+        false,
+    );
+
     // ---- Appearance mini-preview cards ----
     let appearance_card = {
         let glass_active = mode == UiMode::Glass;
@@ -7686,44 +8078,9 @@ fn settings_view(app: &App) -> Element<'_, Message> {
         )
     };
 
-    // ---- Theme preview grid (2 columns) ----
-    let theme_card = {
-        let mut rows: Vec<Element<'_, Message>> = Vec::new();
-        let mut ids = ThemeId::ALL.to_vec();
-        ids.truncate(6);
-        for chunk in ids.chunks(2) {
-            let mut cells: Vec<Element<'_, Message>> = Vec::new();
-            for theme in chunk {
-                cells.push(container(theme_preview_card(app, *theme)).width(FillPortion(1)).into());
-            }
-            if cells.len() == 1 {
-                cells.push(space().width(FillPortion(1)).into());
-            }
-            rows.push(row(cells).spacing(9).width(Fill).into());
-        }
-        panel_surface(
-            app,
-            column![
-                section_heading(app, "Theme", "palette presets"),
-                column(rows).spacing(9).width(Fill),
-            ]
-            .spacing(10)
-            .width(Fill)
-            .into(),
-            iced::Padding {
-                top: 12.0,
-                right: 12.0,
-                bottom: 12.0,
-                left: 12.0,
-            },
-            if glass { 22.0 } else { 0.0 },
-            false,
-        )
-    };
+    let theme_card = mobile_theme_gallery(app);
 
-    // ---- Plugins & storage ----
-    let plugin_enabled = app.settings.plugins.yt_dlp;
-    let lyrics_enabled = app.settings.plugins.lyrics_overlay;
+    // ---- Storage & maintenance ----
     let plugin_card = {
         let toggle_row = |label: &'static str, sub: &'static str, toggle_id: &'static str, enabled: bool, msg: Message| -> Element<'_, Message> {
             row![
@@ -7755,21 +8112,7 @@ fn settings_view(app: &App) -> Element<'_, Message> {
         panel_surface(
             app,
             column![
-                section_heading(app, "Plugins & Storage", "modules / local data"),
-                toggle_row(
-                    "YouTube Downloader",
-                    "external yt-dlp search & downloads",
-                    "toggle-ytdlp",
-                    plugin_enabled,
-                    Message::TogglePlugin(PluginKind::YtDlp),
-                ),
-                toggle_row(
-                    "Lyrics lookup",
-                    "LRCLIB / Lyrics.ovh synced lyrics",
-                    "toggle-lyrics-overlay",
-                    lyrics_enabled,
-                    Message::TogglePlugin(PluginKind::LyricsOverlay),
-                ),
+                section_heading(app, "Storage & Maintenance", "covers / local data"),
                 toggle_row(
                     "Save album cover cache",
                     "cached locally until cleared",
@@ -7892,7 +8235,7 @@ fn settings_view(app: &App) -> Element<'_, Message> {
 
     let scroll_content = column![
         header,
-        deps_card,
+        marketplace_card,
         appearance_card,
         theme_card,
         plugin_card,
@@ -7907,6 +8250,7 @@ fn settings_view(app: &App) -> Element<'_, Message> {
         left: H_PAD,
     });
     mscroll(scroll_content, t, mode)
+        .id(iced::widget::Id::new("aurora-mobile-settings-scroll"))
         .height(Fill)
         .width(Fill)
         .into()

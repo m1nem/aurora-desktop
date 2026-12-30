@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "discord-rich-presence",
+  "name": "Discord Rich Presence",
+  "version": "1.0.0",
+  "author": "AuroraMP",
+  "description": "Shows the current track, artist, live progress, and action buttons on your Discord profile using the local Discord IPC socket.",
+  "type": "builtin",
+  "entry": "builtin:discord",
+  "platforms": ["desktop"],
+  "defaultEnabled": true,
+  "capabilities": ["discord-presence", "desktop-only"],
+  "settings": [
+    { "key": "custom-app-id", "label": "Application ID", "kind": "text" }
+  ],
+  "actions": [
+    { "id": "recheck", "label": "Re-check", "kind": "recheck" }
+  ]
+}

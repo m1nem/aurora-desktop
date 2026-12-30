@@ -7,6 +7,8 @@ pub mod backend;
 pub mod changelog;
 pub mod icons;
 pub mod persistence;
+pub mod plugin_manifest;
+pub mod plugins;
 pub mod settings;
 pub mod state;
 pub mod theme;

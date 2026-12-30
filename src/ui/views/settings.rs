@@ -4,9 +4,9 @@ use iced::{
 };
 
 use crate::icons;
-use crate::settings::{DEFAULT_DISCORD_APP_ID, EQUALIZER_BANDS, EQUALIZER_PRESETS};
-use crate::state::{App, Message, PluginKind, Route};
-use crate::theme::{ThemeId, UiMode, is_hex_color};
+use crate::settings::{EQUALIZER_BANDS, EQUALIZER_PRESETS};
+use crate::state::{App, Message, Route};
+use crate::theme::{APP_VERSION, ThemeId, UiMode, is_hex_color};
 use crate::ui::common::{
     c, chunk_rows, icon, input_style, panel_style, regular, scroll_style, slider_style, ui_regular, ui_weight, weight,
 };
@@ -35,7 +35,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .spacing(t.s(0.5))
             .align_y(Alignment::Center),
             iced::widget::text(
-                "Configure appearance theme, Discord Rich Presence integration, and storage."
+                "Configure appearance, playback, LAN remote, and storage."
             )
             .size(t.xs())
             .font(ui_regular(app.settings.ui_mode))
@@ -101,14 +101,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Message::Route(Route::Developers),
             false
         ),
+        small_button(
+            app,
+            "settings-whats-new",
+            if glass { "What's New" } else { "[ What's New ]" },
+            Message::OpenChangelog,
+            false
+        ),
     ]
     .spacing(t.s(0.5))
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .wrap();
 
     sections.push(
         section_shell(
             app,
-            "Appearance & Plugins",
+            "Appearance",
             Some(format!("Active: {}", theme.name)),
             column![
                 swatches,
@@ -119,7 +127,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .color(c(if glass { g.text } else { t.text_bright })),
                 ui_selector,
                 iced::widget::text(
-                    "Theme galleries, plugin toggles, player colors, font size and the raw custom CSS editor have moved to the Marketplace."
+                    "Theme galleries, player colors, font size, and plugin management have moved to the Marketplace."
                 )
                 .size(t.xs())
                 .font(ui_regular(app.settings.ui_mode))
@@ -443,217 +451,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into(),
     );
 
-    // Discord Rich Presence
-    let discord_enabled = app.settings.discord_enabled;
-    let discord_control: Element<'_, Message> = if glass {
-        row![
-            iced::widget::text("Discord Rich Presence")
-                .size(t.xs())
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(g.text)),
-            space().width(Fill),
-            anim_toggle_switch(app, "toggle-discord", discord_enabled, Message::SetDiscordEnabled(!discord_enabled)),
-        ]
-        .align_y(Alignment::Center)
-        .width(Fill)
-        .into()
-    } else {
-        row![
-            anim_toggle_switch(app, "toggle-discord", discord_enabled, Message::SetDiscordEnabled(!discord_enabled)),
-            iced::widget::text("Discord Rich Presence")
-                .size(t.xs())
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(t.text_bright)),
-        ]
-        .spacing(t.s(0.5))
-        .align_y(Alignment::Center)
-        .into()
-    };
-    let app_id_input = text_input(DEFAULT_DISCORD_APP_ID, &app.settings.discord_custom_app_id).id("aurora-discord-app-id")
-        .on_input(Message::SetDiscordCustomAppId)
-        .padding(iced::Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 })
-        .size(t.xs())
-        .font(ui_regular(app.settings.ui_mode))
-        .width(Fill)
-        .style(input_style(t, mode, glass, !glass));
-    let discord_status_label = if !discord_enabled {
-        "Disabled".to_string()
-    } else if app.discord_status.ready {
-        "Connected".to_string()
-    } else if app.discord_status.error.is_some() {
-        "Discord offline".to_string()
-    } else {
-        "Connecting…".to_string()
-    };
-    let discord_status_line = if !discord_enabled {
-        "Discord Rich Presence is disabled. Enable it to show your current track on Discord.".to_string()
-    } else if app.discord_status.ready {
-        app.discord_status
-            .activity
-            .clone()
-            .map(|activity| format!("Discord IPC connected · {activity}"))
-            .unwrap_or_else(|| "Discord IPC connected. Start a track to publish activity.".to_string())
-    } else if let Some(error) = &app.discord_status.error {
-        error.clone()
-    } else {
-        "Probing Discord IPC socket…".to_string()
-    };
-    let probe_discord = anim_pill_button(
-        app,
-        "settings-discord-recheck",
-        if glass { "Re-check" } else { "[ RE-CHECK ]" },
-        AnimButtonKind::Pill,
-        false,
-        true,
-        Some(Message::DiscordProbe),
-    );
-    sections.push(
-        section_shell(
-            app,
-            "Discord Rich Presence",
-            Some(discord_status_label),
-            column![
-                discord_control,
-                iced::widget::text(
-                    "Show the current track, artist, live progress, and action buttons on your Discord profile."
-                )
-                .size(t.xs())
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(if glass { g.text_muted } else { t.text_muted })),
-                iced::widget::text("Application ID")
-                    .size(t.xs())
-                    .font(ui_regular(app.settings.ui_mode))
-                    .color(c(if glass { g.text_muted } else { t.text_muted })),
-                app_id_input,
-                row![
-                    iced::widget::text(discord_status_line)
-                        .size(11.0)
-                        .font(ui_regular(app.settings.ui_mode))
-                        .color(c(if glass { g.text_muted } else { t.text_dim })),
-                    space().width(Fill),
-                    probe_discord,
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .width(Fill),
-            ]
-            .spacing(t.s(0.75))
-            .width(Fill)
-            .into(),
-        )
-        .into(),
-    );
-
-    // yt-dlp plugin
-    let ytdlp_control: Element<'_, Message> = if glass {
-        row![
-            iced::widget::text("YouTube Downloader (yt-dlp)")
-                .size(t.xs())
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(g.text)),
-            space().width(Fill),
-            anim_toggle_switch(
-                app,
-                "toggle-ytdlp",
-                app.settings.plugins.yt_dlp,
-                Message::TogglePlugin(PluginKind::YtDlp),
-            ),
-        ]
-        .align_y(Alignment::Center)
-        .width(Fill)
-        .into()
-    } else {
-        row![
-            anim_toggle_switch(
-                app,
-                "toggle-ytdlp",
-                app.settings.plugins.yt_dlp,
-                Message::TogglePlugin(PluginKind::YtDlp),
-            ),
-            iced::widget::text("YouTube Downloader (yt-dlp)")
-                .size(t.xs())
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(t.text_bright)),
-        ]
-        .spacing(t.s(0.5))
-        .align_y(Alignment::Center)
-        .into()
-    };
-    sections.push(
-        section_shell(
-            app,
-            "YouTube Downloader Plugin",
-            Some(if app.settings.plugins.yt_dlp {
-                "Enabled".to_string()
-            } else {
-                "Disabled".to_string()
-            }),
-            column![
-                iced::widget::text(
-                    "Optional external integration for yt-dlp searches and MP3 downloads. Disabled by default; requires external yt-dlp and ffmpeg binaries."
-                )
-                .size(t.xs())
-                .font(ui_regular(app.settings.ui_mode))
-                .color(c(if glass { g.text_muted } else { t.text_muted })),
-                ytdlp_control,
-                {
-                    let status_line = match &app.ytdlp_status {
-                        Some(status) => format!(
-                            "yt-dlp: {}   ·   ffmpeg: {}",
-                            status
-                                .version
-                                .clone()
-                                .map(|v| format!("{} ({})", v, status.source.clone().unwrap_or_else(|| "detected".to_string())))
-                                .unwrap_or_else(|| if status.available { "Available".to_string() } else { "Missing".to_string() }),
-                            status
-                                .ffmpeg_version
-                                .clone()
-                                .map(|v| format!("{} ({})", v, status.ffmpeg_source.clone().unwrap_or_else(|| "detected".to_string())))
-                                .unwrap_or_else(|| if status.ffmpeg_available { "Available".to_string() } else { "Missing".to_string() }),
-                        ),
-                        None => "Checking installed yt-dlp and ffmpeg binaries…".to_string(),
-                    };
-                    let check: Element<'_, Message> = anim_pill_button(
-                        app,
-                        "settings-ytdlp-recheck",
-                        if glass { "Re-check" } else { "[ RE-CHECK ]" },
-                        AnimButtonKind::Pill,
-                        false,
-                        true,
-                        Some(Message::RefreshYtdlpStatus),
-                    );
-                    let install: Element<'_, Message> = anim_pill_button(
-                        app,
-                        "settings-ytdlp-install",
-                        if glass { "Install Dependencies" } else { "[ INSTALL DEPENDENCIES ]" },
-                        AnimButtonKind::Primary,
-                        false,
-                        true,
-                        Some(Message::OpenInstaller),
-                    );
-                    let controls: Element<'_, Message> = row![
-                        iced::widget::text(status_line)
-                            .size(11.0)
-                            .font(ui_regular(app.settings.ui_mode))
-                            .color(c(if glass { g.text_muted } else { t.text_dim })),
-                        space().width(Fill),
-                        check,
-                        install,
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center)
-                    .width(Fill)
-                    .into();
-                    controls
-                },
-            ]
-            .spacing(t.s(0.75))
-            .width(Fill)
-            .into(),
-        )
-        .into(),
-    );
-
     // First-launch setup
     sections.push(
         section_shell(
@@ -794,6 +591,34 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .align_y(Alignment::Center)
                 .width(Fill),
                 remote_details,
+            ]
+            .spacing(t.s(0.75))
+            .width(Fill)
+            .into(),
+        )
+        .into(),
+    );
+
+    // Updates & What's New
+    sections.push(
+        section_shell(
+            app,
+            "Updates & What's New",
+            Some(format!("AuroraMP v{APP_VERSION}")),
+            column![
+                iced::widget::text(
+                    "Review release highlights for this build or open the GitHub release notes and compare link."
+                )
+                .size(t.xs())
+                .font(ui_regular(app.settings.ui_mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+                small_button(
+                    app,
+                    "settings-open-whats-new",
+                    if glass { "Open What's New" } else { "[ Open What's New ]" },
+                    Message::OpenChangelog,
+                    true
+                ),
             ]
             .spacing(t.s(0.75))
             .width(Fill)
@@ -1042,7 +867,7 @@ fn ui_mode_selector(app: &App) -> Element<'_, Message> {
         (
             UiMode::Glass,
             "Liquid Glass",
-            "Default · v1.7.0",
+            "Default interface",
             "Translucent layered panes, soft aurora ambient glow, rounded geometry and a floating player dock.",
         ),
         (
