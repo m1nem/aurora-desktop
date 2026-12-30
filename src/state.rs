@@ -29,6 +29,9 @@ use crate::backend::networking::lyrics::BestLyrics;
 use crate::backend::networking::lyrics_parse::{ParsedLyrics, parse_lyrics};
 use crate::backend::networking::romanization::{Detection, RomanizedLyrics, detect, romanize_lines};
 use crate::backend::networking::ytmusic;
+use crate::backend::remote::{
+    self, RemoteCommand, RemoteLyricLine, RemoteServerHandle, RemoteSnapshot, RemoteTrack,
+};
 #[cfg(target_os = "windows")]
 use crate::backend::process::HideConsole;
 use crate::backend::storage::paths::AppPaths;
@@ -507,6 +510,9 @@ pub struct App {
     pub mobile_lyrics_manual_until: Option<Instant>,
     pub mobile_lyrics_programmatic_at: Option<Instant>,
     pub mobile_lyrics_scroll_y: f32,
+    pub remote_server: RemoteServerHandle,
+    pub remote_artwork_track: Option<String>,
+    pub remote_artwork_rev: u64,
 }
 
 #[derive(Clone)]
@@ -750,6 +756,8 @@ pub enum Message {
     MobileSheetRelease {
         velocity: f32,
     },
+    ToggleLanRemote,
+    RegenerateLanPin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -982,6 +990,9 @@ impl App {
             mobile_lyrics_manual_until: None,
             mobile_lyrics_programmatic_at: None,
             mobile_lyrics_scroll_y: 0.0,
+            remote_server: RemoteServerHandle::new(),
+            remote_artwork_track: None,
+            remote_artwork_rev: 0,
         };
 
         let mut boot_tasks = vec![
@@ -1644,6 +1655,7 @@ impl App {
     }
 
     fn close_window(&mut self) -> Task<Message> {
+        self.remote_server.stop();
         self.discord.shutdown();
         self.media.shutdown();
         if let Some(id) = self.window {
@@ -1884,6 +1896,14 @@ impl App {
                         },
                     ));
                 }
+                let remote_commands = self.remote_server.drain_commands();
+                for command in remote_commands {
+                    tasks.push(self.apply_remote_command(command));
+                }
+                if self.remote_server.status().enabled && self.current.is_some() {
+                    tasks.push(self.ensure_lyrics_loaded(false));
+                }
+                self.sync_remote_server_snapshot();
                 Task::batch(tasks)
             }
             Message::AudioStateLoaded(snapshot) => {
@@ -3840,8 +3860,149 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ToggleLanRemote => {
+                let status = self.remote_server.status();
+                if status.enabled {
+                    self.remote_server.stop();
+                    self.push_toast("LAN Remote disabled.".to_string());
+                } else {
+                    match self.remote_server.start(remote::DEFAULT_PORT) {
+                        Ok(status) => {
+                            self.push_toast(format!(
+                                "LAN Remote enabled at {} · PIN {}",
+                                status.address.unwrap_or_default(),
+                                status.pin
+                            ));
+                        }
+                        Err(error) => self.push_toast(format!("LAN Remote failed: {error}")),
+                    }
+                }
+                Task::none()
+            }
+            Message::RegenerateLanPin => {
+                let pin = self.remote_server.regenerate_pin();
+                self.push_toast(format!("New LAN pairing PIN: {pin}"));
+                Task::none()
+            }
             Message::Noop => Task::none(),
         }
+    }
+
+    fn apply_remote_command(&mut self, command: RemoteCommand) -> Task<Message> {
+        match command {
+            RemoteCommand::Play => {
+                if !self.playback.is_playing {
+                    self.toggle_playback()
+                } else {
+                    Task::none()
+                }
+            }
+            RemoteCommand::Pause => {
+                if self.playback.is_playing {
+                    self.toggle_playback()
+                } else {
+                    Task::none()
+                }
+            }
+            RemoteCommand::Toggle => self.toggle_playback(),
+            RemoteCommand::Next => self.next_track(),
+            RemoteCommand::Previous => self.previous_track(),
+            RemoteCommand::Seek(position) => self.seek_absolute(position.max(0.0)),
+            RemoteCommand::Shuffle => {
+                self.shuffle = !self.shuffle;
+                self.sync_ui_anim_targets(false);
+                self.rebuild_play_order();
+                self.spawn_library_save()
+            }
+            RemoteCommand::CycleRepeat => {
+                self.repeat = self.repeat.next();
+                self.sync_ui_anim_targets(false);
+                self.spawn_library_save()
+            }
+            RemoteCommand::Volume(volume) => self.set_volume(volume.clamp(0.0, 1.0)),
+        }
+    }
+
+    fn sync_remote_server_snapshot(&mut self) {
+        if !self.remote_server.status().enabled {
+            return;
+        }
+        let track = self.current.clone();
+        let mut has_artwork = false;
+        if let Some(track) = &track {
+            let handle = self.thumbnails.get(&track.id);
+            let same_track = self.remote_artwork_track.as_deref() == Some(track.id.as_str());
+            if handle.is_some() && (!same_track || self.remote_artwork_rev == 0) {
+                if let Some(iced::widget::image::Handle::Rgba {
+                    width,
+                    height,
+                    pixels,
+                    ..
+                }) = handle
+                {
+                    if let Some(bytes) = remote::encode_rgba_png(*width, *height, pixels.as_ref()) {
+                        self.remote_artwork_rev = self.remote_artwork_rev.saturating_add(1).max(1);
+                        self.remote_server
+                            .set_artwork(self.remote_artwork_rev, Some(bytes), "image/png");
+                    }
+                }
+                self.remote_artwork_track = Some(track.id.clone());
+            } else if handle.is_none() && !same_track {
+                self.remote_artwork_track = Some(track.id.clone());
+                self.remote_artwork_rev = 0;
+                self.remote_server.set_artwork(0, None, "image/png");
+            }
+            has_artwork = handle.is_some() && self.remote_artwork_rev > 0;
+        } else {
+            self.remote_artwork_track = None;
+            self.remote_artwork_rev = 0;
+            self.remote_server.set_artwork(0, None, "image/png");
+        }
+        let (lyrics, lyrics_available, lyrics_synced) = if let Some(parsed) = &self.lyrics.parsed {
+            let lines: Vec<RemoteLyricLine> = parsed
+                .lines
+                .iter()
+                .map(|line| RemoteLyricLine {
+                    time: line.time,
+                    end_time: line.end_time,
+                    text: line.text.clone(),
+                })
+                .collect();
+            let available = !lines.is_empty();
+            (lines, available, available && !parsed.is_estimated)
+        } else {
+            (Vec::new(), false, false)
+        };
+        let duration_ms = if self.playback.duration > 0.0 {
+            (self.playback.duration * 1000.0).round() as u64
+        } else {
+            track.as_ref().map(|t| t.duration * 1000).unwrap_or(0)
+        };
+        let snapshot = RemoteSnapshot {
+            server_name: "AuroraMP".to_string(),
+            version: crate::theme::APP_VERSION.to_string(),
+            track: track.map(|track| RemoteTrack {
+                id: track.id.clone(),
+                title: track.title.clone(),
+                artist: track.author.clone(),
+                album: track.album.clone(),
+                duration_ms: track.duration * 1000,
+                artwork_rev: if has_artwork { self.remote_artwork_rev } else { 0 },
+                has_artwork,
+            }),
+            playing: self.playback.is_playing,
+            position_ms: (self.playback.position.max(0.0) * 1000.0).round() as u64,
+            duration_ms,
+            shuffle: self.shuffle,
+            repeat: self.repeat.as_str().to_string(),
+            volume: self.volume,
+            lyrics_available,
+            lyrics_synced,
+            lyrics,
+            artwork_rev: if has_artwork { self.remote_artwork_rev } else { 0 },
+            updated_ms: now_ms() as u64,
+        };
+        self.remote_server.set_snapshot(snapshot);
     }
 
     fn push_toast(&mut self, message: impl Into<String>) {

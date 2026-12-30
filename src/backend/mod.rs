@@ -13,5 +13,6 @@ pub mod media_controls;
 pub mod models;
 pub mod networking;
 pub mod process;
+pub mod remote;
 pub mod services;
 pub mod storage;

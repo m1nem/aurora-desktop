@@ -700,6 +700,135 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ].spacing(t.s(0.75)).width(Fill).into(),
     ).into());
 
+    // LAN Remote Control
+    let remote_status = app.remote_server.status();
+    let remote_badge = if remote_status.enabled {
+        if remote_status.connected_clients > 0 {
+            format!("{} connected", remote_status.connected_clients)
+        } else {
+            "Listening".to_string()
+        }
+    } else {
+        "Off".to_string()
+    };
+    let remote_toggle = anim_toggle_switch(
+        app,
+        "toggle-lan-remote",
+        remote_status.enabled,
+        Message::ToggleLanRemote,
+    );
+    let remote_details: Element<'_, Message> = if remote_status.enabled {
+        let address = remote_status.address.clone().unwrap_or_else(|| "Unavailable".to_string());
+        let pin = remote_status.pin.clone();
+        column![
+            row![
+                iced::widget::text("LAN Address")
+                    .size(t.xs())
+                    .font(ui_regular(app.settings.ui_mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted })),
+                space().width(12),
+                iced::widget::text(address)
+                    .size(t.xs())
+                    .font(weight(iced::font::Weight::Semibold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright })),
+            ]
+            .align_y(Alignment::Center),
+            row![
+                iced::widget::text("Pairing PIN")
+                    .size(t.xs())
+                    .font(ui_regular(app.settings.ui_mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted })),
+                space().width(12),
+                container(
+                    iced::widget::text(pin)
+                        .size(t.sm())
+                        .font(weight(iced::font::Weight::Bold))
+                        .color(c(if glass { g.accent } else { t.border_bright })),
+                )
+                .padding(iced::Padding { top: 3.0, right: 10.0, bottom: 3.0, left: 10.0 })
+                .style(move |_: &iced::Theme| container::Style {
+                    background: Some(Background::Color(c(if glass { g.accent_soft } else { t.input }))),
+                    border: Border {
+                        color: c(if glass { g.border_strong } else { t.border_bright }),
+                        width: 1.0,
+                        radius: if glass { 999.0.into() } else { 0.0.into() },
+                    },
+                    ..Default::default()
+                }),
+                space().width(Fill),
+                small_button(
+                    app,
+                    "settings-lan-regenerate",
+                    if glass { "Regenerate PIN" } else { "[ REGENERATE PIN ]" },
+                    Message::RegenerateLanPin,
+                    true,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+            iced::widget::text(format!(
+                "{} · Connected controllers: {}",
+                if remote_status.connected_clients > 0 { "Controller active" } else { "Waiting for controller" },
+                remote_status.connected_clients
+            ))
+            .size(11.0)
+            .font(ui_regular(app.settings.ui_mode))
+            .color(c(if remote_status.connected_clients > 0 {
+                if glass { g.accent } else { t.border_bright }
+            } else if glass {
+                g.text_muted
+            } else {
+                t.text_muted
+            })),
+        ]
+        .spacing(t.s(0.5))
+        .width(Fill)
+        .into()
+    } else {
+        iced::widget::text(
+            "Enable LAN Remote to control AuroraMP from the Android app on the same Wi-Fi/router. LAN-only peer filtering, pairing PIN required, no UPnP or cloud relay.",
+        )
+        .size(11.0)
+        .font(ui_regular(app.settings.ui_mode))
+        .color(c(if glass { g.text_muted } else { t.text_muted }))
+        .into()
+    };
+    sections.push(
+        section_shell(
+            app,
+            "LAN Remote Control",
+            Some(remote_badge),
+            column![
+                row![
+                    column![
+                        iced::widget::text("Allow local-network remote control")
+                            .size(t.xs())
+                            .font(ui_regular(app.settings.ui_mode))
+                            .color(c(if glass { g.text } else { t.text })),
+                        iced::widget::text(
+                            "Strictly loopback / RFC1918 / link-local / IPv6 ULA peers. Every request requires the pairing PIN."
+                        )
+                        .size(11.0)
+                        .font(ui_regular(app.settings.ui_mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted })),
+                    ]
+                    .spacing(3)
+                    .width(Fill),
+                    remote_toggle,
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .width(Fill),
+                remote_details,
+            ]
+            .spacing(t.s(0.75))
+            .width(Fill)
+            .into(),
+        )
+        .into(),
+    );
+
     // Storage & maintenance
     sections.push(
         section_shell(
