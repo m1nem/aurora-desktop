@@ -2494,6 +2494,20 @@ impl App {
 
     fn leave_remote_target(&mut self) {
         self.playback_target = PlaybackTarget::Local;
+        let _ = audio_stop_send(&self.audio);
+        self.play_in_flight = false;
+        self.engine_loaded_track_id = None;
+        clear_local_playback_state(
+            &mut self.current,
+            &mut self.current_entry_id,
+            &mut self.queue,
+            &mut self.play_order,
+            &mut self.queue_playlist_id,
+            &mut self.playback,
+        );
+        self.cover_track_id = None;
+        self.seeking = false;
+        self.pending_seek = None;
         self.remote_status = None;
         self.remote_upload = None;
         self.remote_client.queue.clear();
@@ -2517,6 +2531,57 @@ impl App {
             .trim_start_matches("https://")
             .trim_end_matches('/')
             .to_string()
+    }
+
+    pub fn mobile_track_is_active(&self, track: &Track) -> bool {
+        if self.is_remote_target() {
+            self.remote_client
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.track.as_ref())
+                .is_some_and(|pc_track| remote_track_matches_local(pc_track, track))
+        } else {
+            self.current
+                .as_ref()
+                .is_some_and(|current| current.id == track.id)
+        }
+    }
+
+    pub fn mobile_track_is_playing(&self, track: &Track) -> bool {
+        if self.is_remote_target() {
+            self.remote_client
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.playing)
+                && self.mobile_track_is_active(track)
+        } else {
+            self.mobile_track_is_active(track) && self.playback.is_playing
+        }
+    }
+
+    pub fn mobile_search_result_is_active(&self, item: &SearchResult) -> bool {
+        if self.is_remote_target() {
+            self.remote_client
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.track.as_ref())
+                .is_some_and(|pc_track| remote_track_matches_search_result(pc_track, item))
+        } else {
+            self.current
+                .as_ref()
+                .is_some_and(|current| current.id == item.id)
+        }
+    }
+
+    pub fn remote_queue_entry_is_current(
+        &self,
+        entry: &crate::backend::remote::RemoteQueueEntry,
+    ) -> bool {
+        self.remote_client
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.track.as_ref())
+            .is_some_and(|pc_track| remote_track_matches_queue_entry(pc_track, entry))
     }
 
     fn start_remote_discovery(&mut self, auto: bool) -> Task<Message> {
@@ -5706,9 +5771,17 @@ impl App {
                         let _ = audio_stop_send(&self.audio);
                         self.play_in_flight = false;
                         self.engine_loaded_track_id = None;
-                        self.playback.is_playing = false;
-                        self.playback.position = 0.0;
-                        self.playback.ended = false;
+                        clear_local_playback_state(
+                            &mut self.current,
+                            &mut self.current_entry_id,
+                            &mut self.queue,
+                            &mut self.play_order,
+                            &mut self.queue_playlist_id,
+                            &mut self.playback,
+                        );
+                        self.cover_track_id = None;
+                        self.seeking = false;
+                        self.pending_seek = None;
                         self.media.set_playback("stopped", 0.0);
                         self.playback_target = PlaybackTarget::RemotePc;
                         self.remote_client.media_track_key = None;

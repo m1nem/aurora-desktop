@@ -5432,11 +5432,8 @@ fn library_view(app: &App) -> Element<'_, Message> {
 
     let mono = !glass;
     for track in tracks.into_iter().take(400) {
-        let is_current = app
-            .current
-            .as_ref()
-            .map(|current| current.id == track.id)
-            .unwrap_or(false);
+        let is_current = app.mobile_track_is_active(track);
+        let is_playing = app.mobile_track_is_playing(track);
         let title = display_title(track);
         let title_fitted = fit_text(&title, text_w, if glass { 14.5 } else { 13.5 }, mono);
         let meta_raw = if track.author.trim().is_empty() {
@@ -5467,7 +5464,7 @@ fn library_view(app: &App) -> Element<'_, Message> {
         .spacing(11)
         .align_y(Alignment::Center)
         .width(Fill);
-        let trailing: Element<'_, Message> = if is_current {
+        let trailing: Element<'_, Message> = if is_current && is_playing {
             equalizer_bars(app, 16.0, 2.5, 2.0)
         } else {
             text(format_time(track.duration as f64))
@@ -5998,6 +5995,7 @@ fn search_view(app: &App) -> Element<'_, Message> {
                 )
             };
             let row_id = format!("search-result-{}", item.id);
+            let search_is_current = app.mobile_search_result_is_active(item);
             let body = container(
                 row![
                     art_tile(app, Some(&item.id), art, 12.0),
@@ -6015,7 +6013,7 @@ fn search_view(app: &App) -> Element<'_, Message> {
                 left: ROW_PAD_H,
             })
             .width(Fill);
-            let style = row_style_for(app, &row_id, is_downloading);
+            let style = row_style_for(app, &row_id, search_is_current || is_downloading);
             let row_el: Element<'_, Message> = container(body)
                 .width(Fill)
                 .style(move |_: &Theme| style)
@@ -6499,11 +6497,8 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                     .get(index)
                     .cloned()
                     .unwrap_or_else(|| track_id.clone());
-                let is_current = app
-                    .current
-                    .as_ref()
-                    .map(|current| current.id == track.id)
-                    .unwrap_or(false);
+                let is_current = app.mobile_track_is_active(track);
+                let is_playing = app.mobile_track_is_playing(track);
                 let title = fit_text(&display_title(track), track_text_w, 13.5, mono);
                 let author = fit_text(&track.author, track_text_w, 11.0, mono);
                 let message = if entry_id.is_empty() {
@@ -6538,7 +6533,7 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                     .spacing(1)
                     .width(Fill),
                     container(
-                        if is_current {
+                        if is_current && is_playing {
                             equalizer_bars(app, 14.0, 2.5, 2.0)
                         } else {
                             text(format_duration(track.duration))
@@ -9133,12 +9128,11 @@ fn remote_queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
         app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
     let text_w = (screen_w_seed - 44.0 - 2.0 * 14.0 - 2.0 * 12.0 - 40.0 - 12.0 - 36.0).max(80.0);
     let queue = &app.remote_client.queue;
-    let current_id = app
+    let remote_playing = app
         .remote_client
         .snapshot
         .as_ref()
-        .and_then(|snapshot| snapshot.track.as_ref())
-        .map(|track| track.id.as_str());
+        .is_some_and(|snapshot| snapshot.playing);
     let mono = !glass;
     let mut list = column![].spacing(4).width(Fill);
     if queue.is_empty() {
@@ -9155,7 +9149,7 @@ fn remote_queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
         );
     }
     for (index, entry) in queue.iter().enumerate() {
-        let is_current = current_id == Some(entry.track_id.as_str());
+        let is_current = app.remote_queue_entry_is_current(entry);
         let title = fit_text(&entry.title, text_w, 13.0, mono);
         let author = fit_text(&entry.artist, text_w, 10.5, mono);
         let row_inner = row![
@@ -9184,7 +9178,7 @@ fn remote_queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
             ]
             .spacing(1)
             .width(Fill),
-            if is_current {
+            if is_current && remote_playing {
                 equalizer_bars(app, 13.0, 2.2, 1.8)
             } else {
                 Element::from(space().width(0))
