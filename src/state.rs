@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use iced::{Size, Task, window};
 use iced::widget::image::Handle as ImageHandle;
 
+use crate::backend::android_deps::{DependencyStatus, DepPhase, DepProgress};
 use crate::backend::audio_engine::{
     AudioEngineState, AudioOutputState, AudioPlaybackState, audio_get_state,
     audio_get_visualization, audio_list_output_devices, audio_pause_send,
@@ -303,6 +304,14 @@ pub struct LyricsState {
     pub last_scroll_line: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SafeInsets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct InstallerState {
     pub open: bool,
@@ -473,6 +482,12 @@ pub struct App {
     pub playback_anchor_at: Instant,
     pub toasts: Vec<ToastItem>,
     pub toast_counter: u64,
+    pub safe_insets: SafeInsets,
+    pub mobile_now_playing: bool,
+    pub deps_status: DependencyStatus,
+    pub deps_busy: bool,
+    pub deps_checking: bool,
+    pub device_audio_scanning: bool,
 }
 
 #[derive(Clone)]
@@ -684,6 +699,23 @@ pub enum Message {
     RefreshYtdlpStatus,
     YtdlpStatusLoaded(YtDlpStatus),
     DismissToast(u64),
+    // Android mobile shell
+    MobileOpenNowPlaying,
+    MobileCloseNowPlaying,
+    MobileDepsRefresh,
+    MobileDepsStatus(DependencyStatus),
+    MobileDepsProgress {
+        phase: String,
+        received: u64,
+        total: Option<u64>,
+        message: Option<String>,
+    },
+    MobileDepsInstall,
+    MobileDepsFinished(Result<DependencyStatus, String>),
+    MobileDepsRemove,
+    MobileDepsRemoveFinished(Result<DependencyStatus, String>),
+    MobileScanDeviceAudio,
+    MobileInstallCompanionHelper,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,6 +737,23 @@ pub struct BootData {
     pub db: Db,
     pub settings: AppSettings,
     pub library: LibraryStore,
+}
+
+fn initial_safe_insets() -> SafeInsets {
+    #[cfg(target_os = "android")]
+    {
+        let insets = crate::android_bridge::safe_insets();
+        SafeInsets {
+            top: insets[0],
+            right: insets[1],
+            bottom: insets[2],
+            left: insets[3],
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        SafeInsets::default()
+    }
 }
 
 fn tokens_for(settings: &AppSettings) -> Tokens {
@@ -883,14 +932,29 @@ impl App {
             playback_anchor_position: 0.0, playback_anchor_at: Instant::now(),
             toasts: Vec::new(),
             toast_counter: 0,
+            safe_insets: initial_safe_insets(),
+            mobile_now_playing: false,
+            deps_status: DependencyStatus::default(),
+            deps_busy: false,
+            deps_checking: false,
+            device_audio_scanning: false,
         };
 
-        let task = Task::batch([
+        let mut boot_tasks = vec![
             window::latest().map(Message::WindowReady),
             Task::perform(bootstrap(paths), |data| {
                 Message::Bootstrapped(Box::new(data))
             }),
-        ]);
+        ];
+        #[cfg(target_os = "android")]
+        {
+            let deps_paths = app.paths.clone();
+            boot_tasks.push(Task::perform(
+                async move { crate::backend::android_deps::status(&deps_paths, true).await },
+                Message::MobileDepsStatus,
+            ));
+        }
+        let task = Task::batch(boot_tasks);
         (app, task)
     }
 
@@ -1710,6 +1774,16 @@ impl App {
                 Task::none()
             }
             Message::Tick => {
+                #[cfg(target_os = "android")]
+                {
+                    let insets = crate::android_bridge::safe_insets();
+                    self.safe_insets = SafeInsets {
+                        top: insets[0],
+                        right: insets[1],
+                        bottom: insets[2],
+                        left: insets[3],
+                    };
+                }
                 self.advance_playback_clock();
                 self.advance_animations();
                 if let SleepTimer::Minutes { ends_at, .. } = self.sleep_timer { if Instant::now() >= ends_at { self.sleep_timer=SleepTimer::Off; self.push_toast("Sleep timer finished. Playback paused.".to_string()); let _=audio_pause_send(&self.audio); self.playback.is_playing=false; self.reset_playback_anchor(self.playback.position); self.media.set_playback("paused", self.playback.position); } }
@@ -2140,6 +2214,7 @@ impl App {
             }
             Message::ImportFinished(result) => match result {
                 Ok(outcome) => {
+                    self.device_audio_scanning = false;
                     if !outcome.tracks.is_empty() {
                         let mut existing: HashMap<String, Track> = self
                             .tracks
@@ -2161,6 +2236,7 @@ impl App {
                     }
                 }
                 Err(error) => {
+                    self.device_audio_scanning = false;
                     self.toast = Some(error);
                     Task::none()
                 }
@@ -3393,6 +3469,186 @@ impl App {
             Message::YtdlpStatusLoaded(status) => {
                 self.ytdlp_status = Some(status);
                 self.ytdlp_status_loading = false;
+                Task::none()
+            }
+            Message::MobileOpenNowPlaying => {
+                self.mobile_now_playing = true;
+                Task::none()
+            }
+            Message::MobileCloseNowPlaying => {
+                self.mobile_now_playing = false;
+                Task::none()
+            }
+            Message::MobileDepsRefresh => {
+                if self.deps_checking {
+                    return Task::none();
+                }
+                self.deps_checking = true;
+                let paths = self.paths.clone();
+                Task::perform(
+                    async move { crate::backend::android_deps::status(&paths, true).await },
+                    Message::MobileDepsStatus,
+                )
+            }
+            Message::MobileDepsStatus(status) => {
+                self.deps_checking = false;
+                if !self.deps_busy {
+                    self.deps_status = status;
+                }
+                Task::none()
+            }
+            Message::MobileDepsProgress {
+                phase,
+                received,
+                total,
+                message,
+            } => {
+                self.deps_status.phase = match phase.as_str() {
+                    "downloading" => DepPhase::Downloading,
+                    "verifying" => DepPhase::Verifying,
+                    "removing" => DepPhase::Removing,
+                    "installed" => DepPhase::Installed,
+                    "update_available" => DepPhase::UpdateAvailable,
+                    "error" => DepPhase::Error,
+                    _ => DepPhase::NotInstalled,
+                };
+                if let Some(message) = message {
+                    self.deps_status.error = Some(message);
+                }
+                if matches!(self.deps_status.phase, DepPhase::Downloading) {
+                    self.deps_status.received_bytes = received;
+                    self.deps_status.total_bytes = total;
+                }
+                Task::none()
+            }
+            Message::MobileDepsInstall => {
+                if self.deps_busy {
+                    return Task::none();
+                }
+                self.deps_busy = true;
+                self.deps_status.phase = DepPhase::Downloading;
+                self.deps_status.error = None;
+                self.deps_status.received_bytes = 0;
+                self.deps_status.total_bytes = None;
+                let paths = self.paths.clone();
+                let (tx, rx) = mpsc::unbounded::<Message>();
+                let progress_tx = tx.clone();
+                let progress: Arc<dyn Fn(DepProgress) + Send + Sync> = Arc::new(move |event| {
+                    let message = match event {
+                        DepProgress::Phase(phase) => Message::MobileDepsProgress {
+                            phase: phase.as_str().to_string(),
+                            received: 0,
+                            total: None,
+                            message: None,
+                        },
+                        DepProgress::Bytes { received, total } => Message::MobileDepsProgress {
+                            phase: "downloading".to_string(),
+                            received,
+                            total,
+                            message: None,
+                        },
+                    };
+                    let _ = progress_tx.unbounded_send(message);
+                });
+                let future = async move {
+                    let result = crate::backend::android_deps::install(&paths, progress.as_ref()).await;
+                    let _ = tx.unbounded_send(Message::MobileDepsFinished(result));
+                };
+                Task::batch([
+                    Task::run(rx, |message| message),
+                    Task::perform(future, |_| Message::Noop),
+                ])
+            }
+            Message::MobileDepsFinished(result) => {
+                self.deps_busy = false;
+                match result {
+                    Ok(status) => {
+                        self.deps_status = status;
+                        self.settings.plugins.yt_dlp = true;
+                        self.push_toast("yt-dlp dependency installed and verified.".to_string());
+                        Task::batch([self.refresh_ytdlp_status_internal(), self.spawn_settings_save()])
+                    }
+                    Err(error) => {
+                        self.deps_status.phase = DepPhase::Error;
+                        self.deps_status.error = Some(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::MobileDepsRemove => {
+                if self.deps_busy {
+                    return Task::none();
+                }
+                self.deps_busy = true;
+                self.deps_status.phase = DepPhase::Removing;
+                let paths = self.paths.clone();
+                let future = async move {
+                    crate::backend::android_deps::remove(&paths).await
+                };
+                Task::perform(future, Message::MobileDepsRemoveFinished)
+            }
+            Message::MobileDepsRemoveFinished(result) => {
+                self.deps_busy = false;
+                match result {
+                    Ok(status) => {
+                        self.deps_status = status;
+                        self.push_toast("yt-dlp dependency removed.".to_string());
+                        self.refresh_ytdlp_status_internal()
+                    }
+                    Err(error) => {
+                        self.deps_status.phase = DepPhase::Error;
+                        self.deps_status.error = Some(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::MobileScanDeviceAudio => {
+                if self.device_audio_scanning {
+                    return Task::none();
+                }
+                self.device_audio_scanning = true;
+                #[cfg(target_os = "android")]
+                {
+                    let paths = self.paths.clone();
+                    let existing = self.tracks.clone();
+                    Task::perform(
+                        async move {
+                            let result = tokio::task::spawn_blocking(move || {
+                                import_device_audio_blocking(&paths, &existing)
+                            })
+                            .await
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                            match result {
+                                Ok(outcome) => Message::ImportFinished(Ok(ImportOutcome {
+                                    added: outcome.tracks.len(),
+                                    message: outcome.message,
+                                    tracks: outcome.tracks,
+                                })),
+                                Err(error) => Message::ImportFinished(Err(error)),
+                            }
+                        },
+                        |message| message,
+                    )
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    self.device_audio_scanning = false;
+                    Task::none()
+                }
+            }
+            Message::MobileInstallCompanionHelper => {
+                #[cfg(target_os = "android")]
+                {
+                    let path = self
+                        .paths
+                        .data_dir
+                        .join("companion")
+                        .join("auroramp-ffmpeg-helper.apk");
+                    match crate::android_bridge::install_companion_helper(&path.to_string_lossy()) {
+                        Ok(message) => self.push_toast(message),
+                        Err(error) => self.push_toast(format!("Companion helper: {error}")),
+                    }
+                }
                 Task::none()
             }
             Message::Noop => Task::none(),
@@ -4655,6 +4911,126 @@ fn import_audio_path(
         format!("Imported {} audio file(s).", tracks.len())
     };
     Ok(AudioImportOutcome { tracks, message })
+}
+
+#[cfg(target_os = "android")]
+fn import_device_audio_blocking(
+    paths: &AppPaths,
+    existing: &[Track],
+) -> Result<AudioImportOutcome, String> {
+    let raw = crate::android_bridge::scan_device_audio()?;
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|error| format!("Invalid MediaStore response: {error}"))?;
+    if let Some(error) = value.get("error").and_then(Value::as_str) {
+        return Err(error.to_string());
+    }
+    let entries = value.as_array().cloned().unwrap_or_default();
+    std::fs::create_dir_all(&paths.uploads_dir).map_err(|error| error.to_string())?;
+    let existing_uris: HashSet<String> = existing
+        .iter()
+        .filter_map(|track| track.external_uri.clone())
+        .collect();
+    let mut metadata: HashMap<String, (String, String, String, String, u64)> = HashMap::new();
+    let mut copied = 0usize;
+    for entry in entries {
+        let uri = entry.get("uri").and_then(Value::as_str).unwrap_or("");
+        if uri.is_empty() || existing_uris.contains(uri) {
+            continue;
+        }
+        let display = entry
+            .get("displayName")
+            .and_then(Value::as_str)
+            .unwrap_or("audio.mp3");
+        let ext = Path::new(display)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("mp3")
+            .to_ascii_lowercase();
+        let ext = if mime::AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+            ext
+        } else {
+            continue;
+        };
+        let suffix: String = uuid::Uuid::new_v4().to_string().chars().take(8).collect();
+        let file_name = format!("device-{}-{}.{}", now_ms(), suffix, ext);
+        let destination = paths.uploads_dir.join(&file_name);
+        let dest_string = destination.to_string_lossy().to_string();
+        match crate::android_bridge::import_device_audio(uri, &dest_string) {
+            Ok(true) => {
+                copied += 1;
+                let canonical = destination
+                    .canonicalize()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| dest_string.clone());
+                let title = entry
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let artist = entry
+                    .get("artist")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let album = entry
+                    .get("album")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let duration = entry
+                    .get("duration")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    / 1000;
+                let record = (uri.to_string(), title, artist, album, duration);
+                metadata.insert(dest_string, record.clone());
+                metadata.insert(canonical, record);
+            }
+            Ok(false) => {}
+            Err(error) => log::warn!("MediaStore import failed for {uri}: {error}"),
+        }
+    }
+    let raw_dir = paths.uploads_dir.to_string_lossy().to_string();
+    let mut outcome = import_audio_path(paths, existing, &raw_dir, ImportKind::Folder)?;
+    for track in &mut outcome.tracks {
+        let Some(file_path) = track.file_path.as_deref() else {
+            continue;
+        };
+        if let Some((uri, title, artist, album, duration)) = metadata.get(file_path) {
+            if !title.is_empty() {
+                track.title = title.clone();
+            }
+            if !artist.is_empty() && !artist.eq_ignore_ascii_case("<unknown>") {
+                track.author = artist.clone();
+            }
+            if !album.is_empty() && !album.eq_ignore_ascii_case("<unknown>") {
+                track.album = Some(album.clone());
+            }
+            if *duration > 0 && track.duration == 0 {
+                track.duration = *duration;
+            }
+            track.external_uri = Some(uri.clone());
+        }
+    }
+    if copied > 0 {
+        outcome.message = format!(
+            "Imported {} audio file(s) from device storage ({} copied).",
+            outcome.tracks.len(),
+            copied
+        );
+    }
+    Ok(outcome)
+}
+
+#[cfg(not(target_os = "android"))]
+fn import_device_audio_blocking(
+    _paths: &AppPaths,
+    _existing: &[Track],
+) -> Result<AudioImportOutcome, String> {
+    Err("Device media import is only available on Android.".to_string())
 }
 
 fn recover_media(paths: &AppPaths, existing: &[Track]) -> Result<AudioImportOutcome, String> {

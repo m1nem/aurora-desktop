@@ -1,3 +1,7 @@
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(target_os = "android")]
+pub mod android_bridge;
 pub mod backend;
 pub mod changelog;
 pub mod icons;
@@ -182,6 +186,8 @@ pub fn run() -> iced::Result {
     let debug_perf = std::env::var_os("AURORA_DEBUG_PERF").is_some();
     if std::env::var_os("RUST_LOG").is_some() { builder.parse_default_env(); } else if debug_perf {
         builder.parse_filters("aurora_native=info,iced_wgpu=info,wgpu=info,zbus=warn,zbus::object_server=error,tracing=warn,naga=warn,iced=warn,reqwest=warn,sqlx=warn,symphonia=warn,cpal=warn,rodio=warn,souvlaki=warn");
+    } else if cfg!(target_os = "android") {
+        builder.parse_filters("aurora_native=info,iced_wgpu=info,wgpu=warn,wgpu_hal=warn,naga=warn,iced=warn,reqwest=warn,sqlx=warn,symphonia=warn,cpal=warn,rodio=warn,souvlaki=warn");
     } else {
         builder.parse_filters("aurora_native=info,zbus=warn,zbus::object_server=error,tracing=warn,wgpu=warn,naga=warn,iced=warn,reqwest=warn,sqlx=warn,symphonia=warn,cpal=warn,rodio=warn,souvlaki=warn");
     }
@@ -198,7 +204,7 @@ pub fn run() -> iced::Result {
     let mut settings = window::Settings {
         size: Size::new(1280.0, 860.0),
         min_size: Some(Size::new(820.0, 600.0)),
-        decorations: false,
+        decorations: cfg!(not(target_os = "android")),
         transparent: false,
         resizable: true,
         platform_specific,
@@ -223,7 +229,7 @@ pub fn run() -> iced::Result {
         // On Windows, full-window canvas stages and lyric sweeps render into an
         // MSAA target that is very expensive on software rasterizers, so keep
         // MSAA disabled there while leaving other platforms unchanged.
-        .antialiasing(!cfg!(windows))
+        .antialiasing(!cfg!(any(windows, target_os = "android")))
         .run();
     #[cfg(windows)]
     if let Err(error) = &result {
@@ -416,7 +422,17 @@ fn subscription(app: &App) -> Subscription<Message> {
         iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
             if status == iced::event::Status::Ignored =>
         {
-            Some(Message::Key(key, modifiers))
+            #[cfg(not(target_os = "android"))]
+            {
+                Some(Message::Key(key, modifiers))
+            }
+            #[cfg(target_os = "android")]
+            {
+                // Mobile shell has no desktop keyboard shortcuts; text input
+                // widgets still receive events through iced's event pipeline.
+                let _ = (key, modifiers);
+                None
+            }
         }
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::CursorMoved(position)),
         iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),

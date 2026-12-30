@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+pub mod mobile;
 pub mod common;
 pub mod context_menu;
 pub mod download_queue;
@@ -28,6 +30,12 @@ use crate::theme::UiMode;
 use common::{c, scroll_style};
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    #[cfg(target_os = "android")]
+    {
+        return mobile::view(app);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
@@ -166,6 +174,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         })
         .into();
     modals::overlay(app, root)
+    }
 }
 
 #[allow(dead_code)]
