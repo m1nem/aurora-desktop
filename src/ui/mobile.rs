@@ -392,6 +392,18 @@ fn mscroll<'a>(
         .style(mobile_scroll_style(t, mode))
 }
 
+fn mscroll_hidden<'a>(
+    content: impl Into<Element<'a, Message>>,
+    t: Tokens,
+    mode: UiMode,
+) -> scrollable::Scrollable<'a, Message> {
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::hidden(),
+        ))
+        .style(mobile_scroll_style(t, mode))
+}
+
 fn mobile_slider_style(
     t: Tokens,
     mode: UiMode,
@@ -4439,7 +4451,7 @@ fn now_playing_layer(
         }));
     }
 
-    let scroll = mscroll(body, t, mode).height(Fill).width(Fill);
+    let scroll = mscroll_hidden(body, t, mode).height(Fill).width(Fill);
 
     let safe_content = container(scroll)
         .width(Fill)
@@ -4758,15 +4770,374 @@ fn queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
     )
 }
 
+fn lyric_sweep_chunks(text: &str, max_units: f32) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut units = 0.0_f32;
+    let max_units = max_units.max(4.0);
+    for ch in text.chars() {
+        let u = if ch.is_ascii() { 1.0 } else { 1.9 };
+        if units + u > max_units && !current.is_empty() {
+            if let Some(pos) = current.rfind(' ') {
+                if pos > 0 {
+                    let rest = current[pos + 1..].to_string();
+                    current.truncate(pos);
+                    chunks.push(std::mem::take(&mut current));
+                    current = rest;
+                    units = current.chars().map(|c| if c.is_ascii() { 1.0 } else { 1.9 }).sum();
+                } else {
+                    chunks.push(std::mem::take(&mut current));
+                    units = 0.0;
+                }
+            } else {
+                chunks.push(std::mem::take(&mut current));
+                units = 0.0;
+            }
+        }
+        current.push(ch);
+        units += u;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    if chunks.is_empty() {
+        chunks.push(text.to_string());
+    }
+    chunks
+}
+
+fn swept_lyric_text<'a>(
+    value: &'a str,
+    size: f32,
+    base: Rgba,
+    lit: Rgba,
+    progress: f32,
+    font: iced::Font,
+    glass: bool,
+    max_width: f32,
+) -> Element<'a, Message> {
+    let total_units: f32 = value
+        .chars()
+        .map(|ch| if ch.is_ascii() { 1.0 } else { 1.9 })
+        .sum::<f32>()
+        .max(1.0);
+    let front = progress.clamp(0.0, 1.0) * total_units;
+    let char_factor = if glass { 0.55 } else { 0.62 };
+    let max_units = (max_width / (size * char_factor)).max(6.0);
+    let chunks = lyric_sweep_chunks(value, max_units);
+    let feather = if glass { 2.2_f32 } else { 0.0_f32 };
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    let mut cumulative = 0.0_f32;
+    for chunk in chunks {
+        let mut cells: Vec<Element<'a, Message>> = Vec::new();
+        for ch in chunk.chars() {
+            let u = if ch.is_ascii() { 1.0 } else { 1.9 };
+            let mid = cumulative + u * 0.5;
+            let mix = if glass {
+                ((front - mid) / (2.0 * feather) + 0.5).clamp(0.0, 1.0)
+            } else if front >= cumulative + u * 0.35 {
+                1.0
+            } else {
+                0.0
+            };
+            cumulative += u;
+            let color = base.mix(lit, mix);
+            if ch == ' ' {
+                cells.push(
+                    container(space())
+                        .width(Length::Fixed(size * 0.30))
+                        .height(Length::Fixed(size * 1.05))
+                        .into(),
+                );
+            } else {
+                cells.push(
+                    text(ch.to_string())
+                        .size(size)
+                        .font(font)
+                        .color(c(color))
+                        .into(),
+                );
+            }
+        }
+        rows.push(
+            container(row(cells).spacing(0).align_y(Alignment::Center))
+                .width(Fill)
+                .center_x(Fill)
+                .into(),
+        );
+    }
+    column(rows)
+        .spacing(0)
+        .align_x(Alignment::Center)
+        .width(Fill)
+        .into()
+}
+
+struct LyricViewLine<'a> {
+    time: f64,
+    end_time: f64,
+    text: &'a str,
+    romanized: Option<&'a str>,
+}
+
+fn lyrics_lines_element<'a>(
+    app: &'a App,
+    lines: &[LyricViewLine<'a>],
+    position: f64,
+    remote: bool,
+    scroll_id: &'static str,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let animations = app.settings.animations_enabled;
+    let screen_w = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let sweep_w = (screen_w - 44.0 - 24.0 - 20.0 - 12.0).max(170.0);
+    let active = lines
+        .iter()
+        .rposition(|line| position + 0.04 >= line.time)
+        .map(|index| index as i32)
+        .unwrap_or(-1);
+    let mut lines_col = column![].spacing(0).width(Fill);
+    for (index, line) in lines.iter().enumerate() {
+        let is_active = index as i32 == active;
+        let sung = index as i32 <= active;
+        let line_start = line.time;
+        let line_span = (line.end_time - line.time).max(0.35);
+        let progress = if is_active {
+            ((position - line_start) / line_span).clamp(0.0, 1.0) as f32
+        } else if sung {
+            1.0
+        } else {
+            0.0
+        };
+        let entry = if is_active {
+            ((position - line_start) / 0.42).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        let bounce = if animations && is_active {
+            (std::f32::consts::PI * entry).sin().max(0.0)
+        } else {
+            0.0
+        };
+        let lift = 3.2 * bounce;
+        let font_size = if is_active {
+            if glass { 17.0 + 1.0 * bounce } else { 15.5 + 0.8 * bounce }
+        } else if glass {
+            15.0
+        } else {
+            13.5
+        };
+        let base_font = ui_weight(
+            mode,
+            if is_active {
+                iced::font::Weight::Semibold
+            } else {
+                iced::font::Weight::Normal
+            },
+        );
+        let line_text = if line.text.trim().is_empty() {
+            "♪"
+        } else {
+            line.text
+        };
+        let base_color = if is_active {
+            if glass {
+                g.text_muted.mix(g.text, 0.35)
+            } else {
+                t.text_muted
+            }
+        } else if sung {
+            if glass { g.text } else { t.text }
+        } else if glass {
+            g.text_muted.with_alpha(0.72)
+        } else {
+            t.text_muted
+        };
+        let lit_color = if glass { g.accent } else { t.border_bright };
+        let mut line_col = column![].spacing(2).width(Fill).align_x(Alignment::Center);
+        if is_active || sung {
+            line_col = line_col.push(swept_lyric_text(
+                line_text,
+                font_size,
+                base_color,
+                lit_color,
+                progress,
+                base_font,
+                glass,
+                sweep_w,
+            ));
+        } else {
+            let inactive_line: Element<'_, Message> = text(line_text.to_string())
+                .size(font_size)
+                .font(base_font)
+                .color(c(base_color))
+                .align_x(Alignment::Center)
+                .wrapping(Wrapping::Word)
+                .width(Fill)
+                .into();
+            line_col = line_col.push(inactive_line);
+        }
+        if let Some(romanized) = line.romanized {
+            if !romanized.trim().is_empty() && romanized.trim() != line_text.trim() {
+                let rom_size = if is_active {
+                    if glass { 12.0 + 0.5 * bounce } else { 11.0 + 0.4 * bounce }
+                } else if glass {
+                    11.2
+                } else {
+                    10.2
+                };
+                let rom_font = ui_regular(mode);
+                if is_active || sung {
+                    line_col = line_col.push(swept_lyric_text(
+                        romanized,
+                        rom_size,
+                        if is_active {
+                            if glass { g.text_muted.with_alpha(0.85) } else { t.text_muted }
+                        } else if glass {
+                            g.text_muted.with_alpha(0.85)
+                        } else {
+                            t.text_muted
+                        },
+                        if glass {
+                            t.accent_secondary
+                        } else {
+                            t.border_bright.with_alpha(0.75)
+                        },
+                        progress,
+                        rom_font,
+                        glass,
+                        sweep_w,
+                    ));
+                } else {
+                    let rom_el: Element<'_, Message> = text(romanized.to_string())
+                        .size(rom_size)
+                        .font(rom_font)
+                        .color(c(if glass { g.text_muted.with_alpha(0.75) } else { t.text_dim }))
+                        .align_x(Alignment::Center)
+                        .wrapping(Wrapping::Word)
+                        .width(Fill)
+                        .into();
+                    line_col = line_col.push(rom_el);
+                }
+            }
+        }
+        let inner = container(line_col)
+            .padding(iced::Padding {
+                top: 8.0 - lift,
+                right: 10.0,
+                bottom: 8.0 + lift,
+                left: 10.0,
+            })
+            .width(Fill)
+            .style(move |_| {
+                if is_active {
+                    if glass {
+                        container::Style {
+                            background: Some(Background::Color(c(g.accent_soft.with_alpha(0.58)))),
+                            border: Border {
+                                color: c(g.accent.with_alpha(0.36)),
+                                width: 1.0,
+                                radius: 12.0.into(),
+                            },
+                            shadow: Shadow {
+                                color: c(g.accent_glow.with_alpha(0.30)),
+                                offset: Vector::new(0.0, 2.0),
+                                blur_radius: 14.0,
+                            },
+                            ..Default::default()
+                        }
+                    } else {
+                        container::Style {
+                            background: Some(Background::Color(c(t.hover))),
+                            border: Border {
+                                color: c(t.border_bright),
+                                width: 1.0,
+                                radius: 0.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    }
+                } else {
+                    container::Style::default()
+                }
+            });
+        let line_id = format!("lyric-{index}");
+        let message = if remote {
+            Message::SeekTo(line.time)
+        } else {
+            Message::SeekTo(line.time)
+        };
+        let line_btn = button(inner)
+            .padding(0)
+            .width(Fill)
+            .on_press(tap(line_id, message))
+            .style(move |_, status| {
+                let pressed = matches!(status, button::Status::Pressed);
+                button::Style {
+                    background: if pressed {
+                        Some(Background::Color(c(if glass {
+                            g.row_hover.with_alpha(0.30)
+                        } else {
+                            t.hover.with_alpha(0.35)
+                        })))
+                    } else {
+                        None
+                    },
+                    text_color: Color::WHITE,
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: true,
+                }
+            });
+        lines_col = lines_col.push(line_btn);
+    }
+    mscroll(lines_col, t, mode)
+        .id(iced::widget::Id::new(scroll_id))
+        .height(Length::Fixed(258.0))
+        .width(Fill)
+        .on_scroll(move |viewport| Message::MobileLyricsScrolled {
+            remote,
+            y: viewport.absolute_offset().y,
+            viewport_h: viewport.bounds().height,
+            content_h: viewport.content_bounds().height,
+        })
+        .into()
+}
+
 fn lyrics_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
     let g = t.glass;
     let _ = t_anim;
-    let mut header_right: Element<'_, Message> = Element::from(space().width(0));
+    let romanized_mode = app.settings.lyrics_display_mode == "romanized";
+    let romaji_label = if glass {
+        if romanized_mode { "Original" } else { "Romaji" }
+    } else if romanized_mode {
+        "[ ORIGINAL ]"
+    } else {
+        "[ ROMAJI ]"
+    };
+    let romaji_btn = action_button(
+        app,
+        "lyrics-romaji-toggle",
+        Some(icons::GLOBE),
+        romaji_label,
+        mode_variant(glass, romanized_mode, false),
+        Length::Shrink,
+        true,
+        Some(Message::SetLyricsMode(if romanized_mode {
+            "original".to_string()
+        } else {
+            "romanized".to_string()
+        })),
+    );
+    let mut header_right: Element<'_, Message> = space().width(0).into();
     if let Some(result) = &app.lyrics.result {
-        header_right = text(fit_text(&result.source, 110.0, 10.0, true))
+        header_right = text(fit_text(&result.source, 90.0, 10.0, true))
             .size(10.0)
             .font(ui_regular(mode))
             .color(c(if glass { g.text_muted } else { t.text_muted }))
@@ -4780,12 +5151,13 @@ fn lyrics_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
             .color(c(if glass { g.text_bright } else { t.text_bright })),
         space().width(Fill),
         header_right,
+        romaji_btn,
     ]
     .spacing(7)
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let mut content = column![header].spacing(9).width(Fill);
+    let mut content = column![header].spacing(8).width(Fill);
     if app.lyrics.loading {
         content = content.push(
             row![
@@ -4821,100 +5193,49 @@ fn lyrics_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
             Some(Message::LyricsRetry),
         ));
     } else if let Some(parsed) = &app.lyrics.parsed {
-        let position = app.playback.position.max(0.0);
-        let active = crate::ui::lyrics_view::active_line_index(&parsed.lines, position);
-        let mut lines_col = column![].spacing(0).width(Fill);
-        for (index, line) in parsed.lines.iter().enumerate() {
-            let is_active = index as i32 == active;
-            let sung = index as i32 <= active;
-            let line_text = if line.text.trim().is_empty() {
-                "♪".to_string()
-            } else {
-                line.text.clone()
-            };
-            let color = if is_active {
-                if glass { g.text_bright } else { t.border_bright }
-            } else if sung {
-                if glass { g.text } else { t.text }
-            } else if glass {
-                g.text_muted.with_alpha(0.78)
-            } else {
-                t.text_muted
-            };
-            let line_el = container(
-                text(line_text)
-                    .size(if is_active {
-                        if glass { 17.5 } else { 15.5 }
-                    } else if glass {
-                        15.0
-                    } else {
-                        13.5
-                    })
-                    .font(ui_weight(
-                        mode,
-                        if is_active {
-                            iced::font::Weight::Semibold
-                        } else {
-                            iced::font::Weight::Normal
-                        },
-                    ))
-                    .color(c(color))
-                    .align_x(Alignment::Center)
-                    .wrapping(Wrapping::Word)
-                    .width(Fill),
-            )
-            .padding(iced::Padding {
-                top: 8.0,
-                right: 10.0,
-                bottom: 8.0,
-                left: 10.0,
+        let romanized = if romanized_mode {
+            app.lyrics.romanized.as_ref()
+        } else {
+            None
+        };
+        let view_lines: Vec<LyricViewLine<'_>> = parsed
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| LyricViewLine {
+                time: line.time,
+                end_time: line.end_time,
+                text: line.text.as_str(),
+                romanized: romanized
+                    .and_then(|rom| rom.lines.get(index))
+                    .map(String::as_str),
             })
-            .width(Fill)
-            .style(move |_| {
-                if is_active {
-                    if glass {
-                        container::Style {
-                            background: Some(Background::Color(c(g.accent_soft.with_alpha(0.62)))),
-                            border: Border {
-                                color: c(g.accent.with_alpha(0.32)),
-                                width: 1.0,
-                                radius: 12.0.into(),
-                            },
-                            shadow: Shadow {
-                                color: c(g.accent_glow.with_alpha(0.28)),
-                                offset: Vector::new(0.0, 2.0),
-                                blur_radius: 14.0,
-                            },
-                            ..Default::default()
-                        }
-                    } else {
-                        container::Style {
-                            background: Some(Background::Color(c(t.hover))),
-                            border: Border {
-                                color: c(t.border_bright),
-                                width: 1.0,
-                                radius: 0.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    }
+            .collect();
+        content = content.push(lyrics_lines_element(
+            app,
+            &view_lines,
+            app.playback.position.max(0.0),
+            false,
+            "mobile-lyrics-scroll",
+        ));
+        if romanized_mode && app.lyrics.romanized.as_ref().is_some_and(|r| r.incomplete_japanese) {
+            content = content.push(
+                text(if glass {
+                    "Partial romaji: some kanji readings could not be resolved offline."
                 } else {
-                    container::Style::default()
-                }
-            });
-            lines_col = lines_col.push(line_el);
+                    "> partial romaji: unresolved kanji remain"
+                })
+                .size(if glass { 10.0 } else { 9.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .wrapping(Wrapping::Word),
+            );
         }
         content = content.push(
-            mscroll(lines_col, t, mode)
-                .id(iced::widget::Id::new("mobile-lyrics-scroll"))
-                .height(Length::Fixed(258.0))
-                .width(Fill),
-        );
-        content = content.push(
             text(if glass {
-                "Synced line highlighting follows playback."
+                "Tap a line to seek · drag to scroll without seeking"
             } else {
-                "> synced highlight follows playback"
+                "> tap line: seek / drag: scroll"
             })
             .size(if glass { 10.5 } else { 9.5 })
             .font(ui_regular(mode))

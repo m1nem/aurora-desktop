@@ -251,6 +251,27 @@ fn romanize_kana_run(text: &str) -> String {
             i += 1;
             continue;
         }
+        if ch == 'ん' || ch == 'ン' {
+            let following = chars.get(i + 1).copied();
+            let next_sound = following.and_then(|next_ch| {
+                let after = chars.get(i + 2).copied();
+                if let Some((value, _)) = kana_digraph(KANA, next_ch, after) {
+                    value.chars().next()
+                } else {
+                    KANA_SINGLE
+                        .iter()
+                        .find(|(key, _)| key.chars().next() == Some(next_ch))
+                        .and_then(|(_, value)| value.chars().next())
+                }
+            });
+            match next_sound {
+                Some('b' | 'p' | 'm') => out.push('m'),
+                Some('a' | 'i' | 'u' | 'e' | 'o' | 'y') => out.push_str("n'"),
+                _ => out.push('n'),
+            }
+            i += 1;
+            continue;
+        }
         let (romaji, consumed) = if let Some((value, len)) = kana_digraph(KANA, ch, next) {
             (value, len)
         } else if let Some((_, value)) = KANA_SINGLE.iter().find(|(key, _)| key.chars().next() == Some(ch)) {
@@ -544,6 +565,18 @@ mod tests {
         let r = romanize_lines(&["Hello 世界".to_string(), "안녕 세상".to_string()], &mixed);
         assert!(r.lines[0].contains("Hello") && r.lines[0].contains("shì") && !r.lines[0].contains('世'));
         assert!(!r.lines[1].contains('안') && r.lines[1].is_ascii());
+    }
+
+    #[test]
+    fn kana_romaji_handles_digraphs_gemination_long_vowels_and_n() {
+        let value = romanize_kana_run("きゃしゃっしゃーせんせい");
+        assert!(value.contains("kya"), "digraph kya: {value}");
+        assert!(value.contains("ssha"), "gemination: {value}");
+        assert!(value.contains("shaa"), "long vowel: {value}");
+        assert!(value.ends_with("sensei"), "kana run: {value}");
+        assert_eq!(romanize_kana_run("しんぶん"), "shimbun");
+        assert_eq!(romanize_kana_run("かんぱい"), "kampai");
+        assert_eq!(romanize_kana_run("しんいち"), "shin'ichi");
     }
 
     #[test]

@@ -304,6 +304,15 @@ pub struct LyricsState {
     pub last_scroll_line: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MobileLyricsScrollAnim {
+    pub from: f32,
+    pub to: f32,
+    pub started: Instant,
+    pub remote: bool,
+    pub line: i32,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SafeInsets {
     pub top: f32,
@@ -493,6 +502,11 @@ pub struct App {
     pub mobile_queue_open: bool,
     pub mobile_notes_open: bool,
     pub mobile_anim_time: f32,
+    pub mobile_lyrics_scroll_anim: Option<MobileLyricsScrollAnim>,
+    pub mobile_lyrics_line: Option<(bool, i32)>,
+    pub mobile_lyrics_manual_until: Option<Instant>,
+    pub mobile_lyrics_programmatic_at: Option<Instant>,
+    pub mobile_lyrics_scroll_y: f32,
 }
 
 #[derive(Clone)]
@@ -724,6 +738,12 @@ pub enum Message {
     MobileTap { id: String, action: Box<Message> },
     MobileToggleQueue,
     MobileToggleNotes,
+    MobileLyricsScrolled {
+        remote: bool,
+        y: f32,
+        viewport_h: f32,
+        content_h: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -951,6 +971,11 @@ impl App {
             mobile_queue_open: false,
             mobile_notes_open: false,
             mobile_anim_time: 0.0,
+            mobile_lyrics_scroll_anim: None,
+            mobile_lyrics_line: None,
+            mobile_lyrics_manual_until: None,
+            mobile_lyrics_programmatic_at: None,
+            mobile_lyrics_scroll_y: 0.0,
         };
 
         let mut boot_tasks = vec![
@@ -1297,6 +1322,9 @@ impl App {
     }
 
     fn seek_absolute(&mut self, position: f64) -> Task<Message> {
+        self.mobile_lyrics_scroll_anim = None;
+        self.mobile_lyrics_line = None;
+        self.mobile_lyrics_manual_until = None;
         let max = if self.playback.duration > 0.0 {
             self.playback.duration
         } else {
@@ -2828,6 +2856,11 @@ impl App {
                 self.lyrics.open = true;
                 self.lyrics_scroll_y = 0.0;
                 self.lyrics_scroll_target = -1.0;
+                self.mobile_lyrics_scroll_anim = None;
+                self.mobile_lyrics_line = None;
+                self.mobile_lyrics_manual_until = None;
+                self.mobile_lyrics_programmatic_at = None;
+                self.mobile_lyrics_scroll_y = 0.0;
                 self.set_anim_target("mobile:lyrics", 1.0);
                 if self.mobile_queue_open {
                     self.mobile_queue_open = false;
@@ -2840,6 +2873,7 @@ impl App {
             Message::CloseLyrics => {
                 self.clear_hover_targets();
                 self.lyrics.open = false;
+                self.mobile_lyrics_scroll_anim = None;
                 self.set_anim_target("mobile:lyrics", 0.0);
                 self.sync_ui_anim_targets(false);
                 Task::none()
@@ -3561,6 +3595,35 @@ impl App {
                 self.set_anim_target("mobile:notes", value);
                 Task::none()
             }
+            Message::MobileLyricsScrolled {
+                remote,
+                y,
+                viewport_h,
+                content_h,
+            } => {
+                let now = Instant::now();
+                let programmatic = self
+                    .mobile_lyrics_programmatic_at
+                    .map(|at| now.saturating_duration_since(at) < Duration::from_millis(180))
+                    .unwrap_or(false);
+                if !programmatic {
+                    let delta = (y - self.mobile_lyrics_scroll_y).abs();
+                    self.mobile_lyrics_scroll_y = y.max(0.0);
+                    if delta > 2.5 {
+                        self.mobile_lyrics_manual_until = Some(now + Duration::from_secs(4));
+                        self.mobile_lyrics_scroll_anim = None;
+                        self.mobile_lyrics_line = None;
+                    }
+                }
+                if viewport_h > 0.0 {
+                    self.lyrics_viewport_h = viewport_h;
+                }
+                if content_h > 0.0 {
+                    self.lyrics_content_h = content_h;
+                }
+                let _ = remote;
+                Task::none()
+            }
             Message::MobileTap { id, action } => {
                 if self.settings.animations_enabled {
                     let key = format!("tap:{id}");
@@ -3908,6 +3971,11 @@ impl App {
         self.lyrics_manual_until = None;
         self.update_lyrics_romanization();
         self.lyrics_scroll_last_send_at = None;
+        self.mobile_lyrics_scroll_anim = None;
+        self.mobile_lyrics_line = None;
+        self.mobile_lyrics_manual_until = None;
+        self.mobile_lyrics_programmatic_at = None;
+        self.mobile_lyrics_scroll_y = 0.0;
         crate::ui::lyrics_view::schedule_lyrics_layout_prewarm(self);
     }
 
@@ -4410,32 +4478,83 @@ impl App {
 
     #[cfg(target_os = "android")]
     fn update_mobile_lyrics_scroll(&mut self) -> Task<Message> {
-        let Some(parsed) = self.lyrics.parsed.as_ref() else {
+        let now = Instant::now();
+        if self
+            .mobile_lyrics_manual_until
+            .is_some_and(|until| now < until)
+        {
             return Task::none();
+        }
+        let remote_mode = false;
+        let (active, line_count, id) = {
+            let Some(parsed) = self.lyrics.parsed.as_ref() else {
+                return Task::none();
+            };
+            if parsed.lines.is_empty() {
+                return Task::none();
+            }
+            let active = crate::ui::lyrics_view::active_line_index(&parsed.lines, self.playback.position);
+            (active, parsed.lines.len(), iced::widget::Id::new("mobile-lyrics-scroll"))
         };
-        let active = crate::ui::lyrics_view::active_line_index(&parsed.lines, self.playback.position);
         if active < 0 {
             return Task::none();
         }
-        let line_h = 33.0_f32;
-        let viewport_h = 258.0_f32;
-        let target = (active as f32 * line_h - viewport_h * 0.36 + line_h * 0.5).max(0.0);
-        let previous_target = self.lyrics_scroll_target;
-        let current = self.lyrics_scroll_y;
-        let next = smooth_dt(current, target, 1.0 / 60.0, 0.11);
-        self.lyrics_scroll_target = target;
-        self.lyrics_scroll_y = next;
-        if (previous_target - target).abs() > 0.5 || (next - current).abs() > 0.01 {
-            iced::widget::operation::scroll_to::<Message>(
-                iced::widget::Id::new("mobile-lyrics-scroll"),
+        const LINE_H: f32 = 36.0;
+        const VIEWPORT_H: f32 = 258.0;
+        let max_scroll = (line_count as f32 * LINE_H - VIEWPORT_H).max(0.0);
+        let target = (active as f32 * LINE_H - VIEWPORT_H * 0.36 + LINE_H * 0.5)
+            .clamp(0.0, max_scroll);
+        let key = (remote_mode, active);
+        if let Some(anim) = self.mobile_lyrics_scroll_anim {
+            if anim.remote == remote_mode && anim.line == active {
+                let elapsed = now.saturating_duration_since(anim.started).as_secs_f32();
+                let t = (elapsed / 0.42).clamp(0.0, 1.0);
+                let y = anim.from + (anim.to - anim.from) * ease_out_cubic(t);
+                if (y - self.mobile_lyrics_scroll_y).abs() > 0.2 || t >= 1.0 {
+                    self.mobile_lyrics_scroll_y = y;
+                    self.mobile_lyrics_programmatic_at = Some(now);
+                    if t >= 1.0 {
+                        self.mobile_lyrics_scroll_anim = None;
+                        self.mobile_lyrics_line = Some(key);
+                    }
+                    return iced::widget::operation::scroll_to::<Message>(
+                        id,
+                        iced::widget::operation::AbsoluteOffset {
+                            x: None,
+                            y: Some(y.max(0.0)),
+                        },
+                    );
+                }
+                return Task::none();
+            }
+        }
+        if self.mobile_lyrics_line == Some(key)
+            && (self.mobile_lyrics_scroll_y - target).abs() <= 6.0
+        {
+            return Task::none();
+        }
+        let from = self.mobile_lyrics_scroll_y.max(0.0);
+        if !self.settings.animations_enabled || (target - from).abs() < 0.5 {
+            self.mobile_lyrics_scroll_y = target;
+            self.mobile_lyrics_scroll_anim = None;
+            self.mobile_lyrics_line = Some(key);
+            self.mobile_lyrics_programmatic_at = Some(now);
+            return iced::widget::operation::scroll_to::<Message>(
+                id,
                 iced::widget::operation::AbsoluteOffset {
                     x: None,
-                    y: Some(next.max(0.0)),
+                    y: Some(target.max(0.0)),
                 },
-            )
-        } else {
-            Task::none()
+            );
         }
+        self.mobile_lyrics_scroll_anim = Some(MobileLyricsScrollAnim {
+            from,
+            to: target,
+            started: now,
+            remote: remote_mode,
+            line: active,
+        });
+        Task::none()
     }
 
     fn update_lyrics_scroll(&mut self) -> Task<Message> {
