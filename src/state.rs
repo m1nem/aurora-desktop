@@ -451,11 +451,93 @@ pub enum MobileDialogKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct MobilePlaylistImportData {
+pub struct MobilePlaylistImportEntry {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration: u64,
+    pub matched_track_id: Option<String>,
+    pub youtube_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobilePlaylistImportGroup {
     pub name: String,
-    pub track_ids: Vec<String>,
+    pub entries: Vec<MobilePlaylistImportEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobilePlaylistImportData {
+    pub playlists: Vec<MobilePlaylistImportGroup>,
     pub total: usize,
-    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileCsvSlotState {
+    Matched,
+    Pending,
+    Downloaded,
+    Skipped,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileCsvImportSlot {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration: u64,
+    pub youtube_id: Option<String>,
+    pub track_id: Option<String>,
+    pub state: MobileCsvSlotState,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileCsvImportGroupState {
+    pub playlist_id: String,
+    pub name: String,
+    pub base_track_ids: Vec<String>,
+    pub base_entry_ids: Vec<String>,
+    pub slots: Vec<MobileCsvImportSlot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileCsvTaskStatus {
+    Pending,
+    Downloading,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileCsvDownloadTask {
+    pub video_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration: u64,
+    pub status: MobileCsvTaskStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileCsvImportState {
+    pub sheet_open: bool,
+    pub groups: Vec<MobileCsvImportGroupState>,
+    pub tasks: Vec<MobileCsvDownloadTask>,
+    pub created_playlists: usize,
+    pub updated_playlists: usize,
+    pub matched_local: usize,
+    pub skipped_local: usize,
+    pub skipped_examples: Vec<String>,
+    pub running: bool,
+    pub cancelled: bool,
+    pub finished: bool,
+    pub current_video: Option<String>,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub last_error: Option<String>,
+    pub cancel_flag: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone)]
@@ -672,6 +754,7 @@ pub struct App {
     pub mobile_dismiss_gesture: Arc<std::sync::Mutex<MobileSheetGesture>>,
     pub mobile_context_menu: Option<MobileContextMenuState>,
     pub mobile_dialog: Option<MobileDialogState>,
+    pub mobile_csv_import: Option<MobileCsvImportState>,
 }
 
 #[derive(Clone)]
@@ -940,6 +1023,15 @@ pub enum Message {
     MobilePlaylistImportFinished(Result<MobilePlaylistImportData, String>),
     MobilePlaylistExport,
     MobilePlaylistExportFinished(Result<String, String>),
+    MobilePickAudio,
+    MobileImportCancelled,
+    MobileCsvStartDownloads,
+    MobileCsvCancelDownloads,
+    MobileCsvSkip,
+    MobileCsvGoSettings,
+    MobileCsvDownloadStarted { video_id: String },
+    MobileCsvDownloadResult { video_id: String, result: Result<Track, String> },
+    MobileCsvDownloadFinished { cancelled: bool },
     ToggleLanRemote,
     RegenerateLanPin,
     MobileOpenRemote,
@@ -1207,6 +1299,7 @@ impl App {
             mobile_dismiss_gesture: Arc::new(std::sync::Mutex::new(MobileSheetGesture::default())),
             mobile_context_menu: None,
             mobile_dialog: None,
+            mobile_csv_import: None,
         };
 
         let mut boot_tasks = vec![
@@ -4942,15 +5035,8 @@ impl App {
                                     .and_then(Value::as_str)
                                     .ok_or_else(|| "Selected file was empty or unreadable.".to_string())?;
                                 let parsed = parse_exportify_csv(content)?;
-                                let name = playlist_name_from_file(file_name);
-                                let total = parsed.rows.len();
-                                let (track_ids, skipped) = match_exportify_rows(&parsed.rows, &tracks);
-                                Ok(MobilePlaylistImportData {
-                                    name,
-                                    track_ids,
-                                    total,
-                                    skipped,
-                                })
+                                let fallback_name = playlist_name_from_file(file_name);
+                                Ok(match_import_groups(&parsed, &fallback_name, &tracks))
                             })
                             .await
                             .unwrap_or_else(|error| Err(format!("Import task failed: {error}")))
@@ -4974,26 +5060,110 @@ impl App {
                 self.csv_import_busy = false;
                 match result {
                     Ok(data) => {
-                        let playlist_id = self.create_playlist_internal(&data.name);
-                        for track_id in &data.track_ids {
-                            self.add_track_to_playlist_internal(&playlist_id, track_id);
-                        }
-                        let matched = data.track_ids.len();
-                        let skipped = data.total.saturating_sub(matched);
-                        let mut note = format!(
-                            "{} — {}/{} matched to local library, {} skipped.",
-                            data.name, matched, data.total, skipped
-                        );
-                        if !data.skipped.is_empty() {
-                            note.push_str(" Unmatched: ");
-                            note.push_str(&data.skipped.iter().take(3).cloned().collect::<Vec<_>>().join("; "));
-                            if data.skipped.len() > 3 {
-                                note.push_str(", …");
+                        let missing_tasks = unique_missing_youtube_tasks(&data);
+                        let tasks: Vec<MobileCsvDownloadTask> = missing_tasks
+                            .into_iter()
+                            .map(|(video_id, title, artist, album, duration)| MobileCsvDownloadTask {
+                                video_id,
+                                title,
+                                artist,
+                                album,
+                                duration,
+                                status: MobileCsvTaskStatus::Pending,
+                                error: None,
+                            })
+                            .collect();
+                        let mut groups = Vec::new();
+                        let mut created = 0usize;
+                        let mut updated = 0usize;
+                        let mut matched_local = 0usize;
+                        let mut skipped_local = 0usize;
+                        let mut skipped_examples = Vec::new();
+                        for group in data.playlists {
+                            let existing_index = existing_playlist_index_for_import(&self.playlists, &group.name);
+                            let (playlist_id, base_track_ids, base_entry_ids) =
+                                if let Some(index) = existing_index {
+                                    let playlist = &mut self.playlists[index];
+                                    playlist.normalize_entries();
+                                    updated += 1;
+                                    (
+                                        playlist.id.clone(),
+                                        playlist.track_ids.clone(),
+                                        playlist.entry_ids.clone(),
+                                    )
+                                } else {
+                                    let id = self.create_playlist_internal(&group.name);
+                                    created += 1;
+                                    (id, Vec::new(), Vec::new())
+                                };
+                            let mut slots = Vec::new();
+                            for entry in group.entries {
+                                let state = if entry.matched_track_id.is_some() {
+                                    matched_local += 1;
+                                    MobileCsvSlotState::Matched
+                                } else if entry.youtube_id.is_some() {
+                                    MobileCsvSlotState::Pending
+                                } else {
+                                    skipped_local += 1;
+                                    if skipped_examples.len() < 5 {
+                                        skipped_examples.push(format!(
+                                            "{} — {}",
+                                            entry.title,
+                                            if entry.artist.trim().is_empty() { "Unknown" } else { entry.artist.trim() }
+                                        ));
+                                    }
+                                    MobileCsvSlotState::Skipped
+                                };
+                                slots.push(MobileCsvImportSlot {
+                                    title: entry.title,
+                                    artist: entry.artist,
+                                    album: entry.album,
+                                    duration: entry.duration,
+                                    youtube_id: entry.youtube_id,
+                                    track_id: entry.matched_track_id,
+                                    state,
+                                });
                             }
+                            groups.push(MobileCsvImportGroupState {
+                                playlist_id,
+                                name: group.name,
+                                base_track_ids,
+                                base_entry_ids,
+                                slots,
+                            });
                         }
-                        self.selected_playlist = Some(playlist_id);
+                        if groups.is_empty() {
+                            self.playlist_notice = Some("CSV contained no playlist rows.".to_string());
+                            return Task::none();
+                        }
+                        let first_playlist_id = groups.first().map(|g| g.playlist_id.clone());
+                        self.mobile_csv_import = Some(MobileCsvImportState {
+                            sheet_open: true,
+                            groups,
+                            tasks,
+                            created_playlists: created,
+                            updated_playlists: updated,
+                            matched_local,
+                            skipped_local,
+                            skipped_examples,
+                            running: false,
+                            cancelled: false,
+                            finished: false,
+                            current_video: None,
+                            succeeded: 0,
+                            failed: 0,
+                            last_error: None,
+                            cancel_flag: Arc::new(AtomicBool::new(false)),
+                        });
+                        self.rebuild_mobile_csv_playlists();
+                        if first_playlist_id.is_some() {
+                            self.selected_playlist = first_playlist_id;
+                        }
                         self.playlist_visible_count = 100;
-                        self.playlist_notice = Some(note);
+                        self.playlist_notice = Some(format!(
+                            "Imported {} playlist(s) from CSV.",
+                            created + updated
+                        ));
                         self.now_ms = now_ms();
                         self.spawn_library_save()
                     }
@@ -5002,6 +5172,262 @@ impl App {
                         Task::none()
                     }
                 }
+            }
+            Message::MobileCsvStartDownloads => {
+                if !self.mobile_ytdlp_ready() {
+                    if let Some(state) = self.mobile_csv_import.as_mut() {
+                        state.last_error = Some(
+                            "yt-dlp is not installed. Open Settings → Install dependencies, then return and retry."
+                                .to_string(),
+                        );
+                    }
+                    return Task::none();
+                }
+                if self.download_busy {
+                    if let Some(state) = self.mobile_csv_import.as_mut() {
+                        state.last_error = Some("Another download is already in progress.".to_string());
+                    }
+                    return Task::none();
+                }
+                let Some(state) = self.mobile_csv_import.as_mut() else {
+                    return Task::none();
+                };
+                if state.running {
+                    return Task::none();
+                }
+                let mut items = Vec::new();
+                for task in &mut state.tasks {
+                    if task.status != MobileCsvTaskStatus::Completed {
+                        task.status = MobileCsvTaskStatus::Pending;
+                        task.error = None;
+                        items.push((
+                            task.video_id.clone(),
+                            task.title.clone(),
+                            task.artist.clone(),
+                            task.album.clone(),
+                            task.duration,
+                        ));
+                    }
+                }
+                if items.is_empty() {
+                    return Task::none();
+                }
+                state.running = true;
+                state.cancelled = false;
+                state.finished = false;
+                state.current_video = None;
+                state.succeeded = state
+                    .tasks
+                    .iter()
+                    .filter(|t| t.status == MobileCsvTaskStatus::Completed)
+                    .count();
+                state.failed = 0;
+                state.last_error = None;
+                state.cancel_flag.store(false, Ordering::Relaxed);
+                let cancel = Arc::clone(&state.cancel_flag);
+                let paths = self.paths.clone();
+                self.download_busy = true;
+                let (tx, rx) = mpsc::unbounded::<Message>();
+                let future = async move {
+                    for (video_id, title, artist, album, duration) in items {
+                        if cancel.load(Ordering::Relaxed) {
+                            let _ = tx.unbounded_send(Message::MobileCsvDownloadFinished { cancelled: true });
+                            return;
+                        }
+                        let _ = tx.unbounded_send(Message::MobileCsvDownloadStarted {
+                            video_id: video_id.clone(),
+                        });
+                        let thumbnail = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+                        let result = download::download_track(
+                            &paths,
+                            &video_id,
+                            &title,
+                            &artist,
+                            album.as_deref(),
+                            Some(duration),
+                            Some(&thumbnail),
+                        )
+                        .await
+                        .map_err(|error| error.message);
+                        let _ = tx.unbounded_send(Message::MobileCsvDownloadResult {
+                            video_id,
+                            result,
+                        });
+                    }
+                    let _ = tx.unbounded_send(Message::MobileCsvDownloadFinished { cancelled: false });
+                };
+                Task::batch([
+                    Task::run(rx, |msg| msg),
+                    Task::perform(future, |_| Message::Noop),
+                ])
+            }
+            Message::MobileCsvCancelDownloads => {
+                if let Some(state) = self.mobile_csv_import.as_mut() {
+                    if state.running {
+                        state.cancel_flag.store(true, Ordering::Relaxed);
+                        state.cancelled = true;
+                    }
+                }
+                Task::none()
+            }
+            Message::MobileCsvSkip => {
+                if self
+                    .mobile_csv_import
+                    .as_ref()
+                    .map(|state| state.running)
+                    .unwrap_or(false)
+                {
+                    return Task::none();
+                }
+                self.mobile_csv_import = None;
+                Task::none()
+            }
+            Message::MobileCsvGoSettings => {
+                self.mobile_csv_import = None;
+                self.route = Route::Settings;
+                self.route_anim_started = Some(Instant::now());
+                self.clear_hover_targets();
+                self.unfocus_text_inputs()
+            }
+            Message::MobileCsvDownloadStarted { video_id } => {
+                if let Some(state) = self.mobile_csv_import.as_mut() {
+                    state.current_video = Some(video_id.clone());
+                    if let Some(task) = state.tasks.iter_mut().find(|task| task.video_id == video_id) {
+                        task.status = MobileCsvTaskStatus::Downloading;
+                    }
+                }
+                Task::none()
+            }
+            Message::MobileCsvDownloadResult { video_id, result } => match result {
+                Ok(track) => {
+                    let track_id = track.id.clone();
+                    self.upsert_track(track);
+                    let mut completed = false;
+                    if let Some(state) = self.mobile_csv_import.as_mut() {
+                        if let Some(task) = state.tasks.iter_mut().find(|task| task.video_id == video_id) {
+                            task.status = MobileCsvTaskStatus::Completed;
+                            task.error = None;
+                            completed = true;
+                        }
+                        if completed {
+                            state.succeeded = state
+                                .tasks
+                                .iter()
+                                .filter(|t| t.status == MobileCsvTaskStatus::Completed)
+                                .count();
+                        }
+                        for group in &mut state.groups {
+                            for slot in &mut group.slots {
+                                if slot.youtube_id.as_deref() == Some(video_id.as_str())
+                                    && slot.track_id.is_none()
+                                {
+                                    slot.track_id = Some(track_id.clone());
+                                    slot.state = MobileCsvSlotState::Downloaded;
+                                }
+                            }
+                        }
+                        state.current_video = None;
+                    }
+                    self.rebuild_mobile_csv_playlists();
+                    self.now_ms = now_ms();
+                    self.spawn_library_save()
+                }
+                Err(error) => {
+                    log::warn!("CSV YouTube download failed for {video_id}: {error}");
+                    if let Some(state) = self.mobile_csv_import.as_mut() {
+                        if let Some(task) = state.tasks.iter_mut().find(|task| task.video_id == video_id) {
+                            task.status = MobileCsvTaskStatus::Failed;
+                            task.error = Some(error.clone());
+                            let title = task.title.clone();
+                            state.last_error = Some(format!("{title}: {error}"));
+                        }
+                        state.failed = state
+                            .tasks
+                            .iter()
+                            .filter(|t| t.status == MobileCsvTaskStatus::Failed)
+                            .count();
+                        for group in &mut state.groups {
+                            for slot in &mut group.slots {
+                                if slot.youtube_id.as_deref() == Some(video_id.as_str())
+                                    && slot.track_id.is_none()
+                                {
+                                    slot.state = MobileCsvSlotState::Failed;
+                                }
+                            }
+                        }
+                        state.current_video = None;
+                    }
+                    Task::none()
+                }
+            },
+            Message::MobileCsvDownloadFinished { cancelled } => {
+                self.download_busy = false;
+                let mut task = Task::none();
+                if let Some(state) = self.mobile_csv_import.as_mut() {
+                    state.running = false;
+                    state.current_video = None;
+                    state.finished = true;
+                    state.cancelled = cancelled;
+                    let succeeded = state.succeeded;
+                    let failed = state.failed;
+                    let remaining = state
+                        .tasks
+                        .iter()
+                        .filter(|t| t.status != MobileCsvTaskStatus::Completed)
+                        .count();
+                    let note = if remaining == 0 && failed == 0 {
+                        format!("CSV download complete: {succeeded} downloaded.")
+                    } else {
+                        format!(
+                            "CSV download {}: {succeeded} downloaded, {failed} failed, {remaining} remaining.",
+                            if cancelled { "cancelled" } else { "finished" }
+                        )
+                    };
+                    self.playlist_notice = Some(note);
+                }
+                self.rebuild_mobile_csv_playlists();
+                self.now_ms = now_ms();
+                task = Task::batch([task, self.spawn_library_save()]);
+                task
+            }
+            Message::MobilePickAudio => {
+                if self.device_audio_scanning {
+                    return Task::none();
+                }
+                self.device_audio_scanning = true;
+                #[cfg(target_os = "android")]
+                {
+                    let paths = self.paths.clone();
+                    let existing = self.tracks.clone();
+                    Task::perform(
+                        async move {
+                            let result = tokio::task::spawn_blocking(move || {
+                                import_picked_audio_blocking(&paths, &existing)
+                            })
+                            .await
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                            match result {
+                                Ok(outcome) => Message::ImportFinished(Ok(ImportOutcome {
+                                    added: outcome.tracks.len(),
+                                    message: outcome.message,
+                                    tracks: outcome.tracks,
+                                })),
+                                Err(error) if error == "cancelled" => Message::MobileImportCancelled,
+                                Err(error) => Message::ImportFinished(Err(error)),
+                            }
+                        },
+                        |message| message,
+                    )
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    self.device_audio_scanning = false;
+                    Task::none()
+                }
+            }
+            Message::MobileImportCancelled => {
+                self.device_audio_scanning = false;
+                Task::none()
             }
             Message::MobilePlaylistExport => {
                 if self.playlists.is_empty() {
@@ -5135,6 +5561,46 @@ impl App {
         #[cfg(not(target_os = "android"))]
         {
             Task::none()
+        }
+    }
+
+    fn mobile_ytdlp_ready(&self) -> bool {
+        self.deps_status.installed
+            || self
+                .ytdlp_status
+                .as_ref()
+                .map(|status| status.available)
+                .unwrap_or(false)
+            || crate::backend::android_deps::installed_archive(&self.paths).is_some()
+    }
+
+    fn rebuild_mobile_csv_playlists(&mut self) {
+        let Some(state) = self.mobile_csv_import.as_ref() else {
+            return;
+        };
+        let groups = state.groups.clone();
+        for group in groups {
+            let additions: Vec<String> = group
+                .slots
+                .iter()
+                .filter_map(|slot| slot.track_id.clone())
+                .collect();
+            if let Some(playlist) = self
+                .playlists
+                .iter_mut()
+                .find(|playlist| playlist.id == group.playlist_id)
+            {
+                playlist.track_ids = group.base_track_ids.clone();
+                playlist.entry_ids = group.base_entry_ids.clone();
+                playlist.normalize_entries();
+                for track_id in additions {
+                    if !playlist.track_ids.iter().any(|existing| existing == &track_id) {
+                        playlist.track_ids.push(track_id);
+                        playlist.entry_ids.push(format!("e-{}", generate_id()));
+                    }
+                }
+                playlist.normalize_entries();
+            }
         }
     }
 
@@ -6689,6 +7155,120 @@ fn import_audio_path(
 }
 
 #[cfg(target_os = "android")]
+fn import_picked_audio_blocking(
+    paths: &AppPaths,
+    existing: &[Track],
+) -> Result<AudioImportOutcome, String> {
+    let raw = crate::android_bridge::pick_audio_documents()?;
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|error| format!("Invalid audio picker response: {error}"))?;
+    if let Some(error) = value.get("error").and_then(Value::as_str) {
+        return Err(if error == "cancelled" {
+            "cancelled".to_string()
+        } else {
+            error.to_string()
+        });
+    }
+    let entries = value
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if entries.is_empty() {
+        return Err("cancelled".to_string());
+    }
+    std::fs::create_dir_all(&paths.uploads_dir).map_err(|error| error.to_string())?;
+    let existing_uris: HashSet<String> = existing
+        .iter()
+        .filter_map(|track| track.external_uri.clone())
+        .collect();
+    let mut seen_uris: HashSet<String> = HashSet::new();
+    let mut tracks = Vec::new();
+    let mut skipped = 0usize;
+    for entry in entries {
+        let uri = entry.get("uri").and_then(Value::as_str).unwrap_or("").trim();
+        if uri.is_empty()
+            || existing_uris.contains(uri)
+            || !seen_uris.insert(uri.to_string())
+        {
+            skipped += 1;
+            continue;
+        }
+        let display = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("audio.mp3");
+        let ext = Path::new(display)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let ext = if mime::AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+            ext
+        } else {
+            skipped += 1;
+            continue;
+        };
+        let suffix: String = uuid::Uuid::new_v4().to_string().chars().take(8).collect();
+        let file_name = format!("device-{}-{}.{}", now_ms(), suffix, ext);
+        let destination = paths.uploads_dir.join(&file_name);
+        let dest_string = destination.to_string_lossy().to_string();
+        match crate::android_bridge::import_device_audio(uri, &dest_string) {
+            Ok(true) => {
+                let mut track = if let Some(track) = track_from_path(&destination) {
+                    track
+                } else {
+                    skipped += 1;
+                    let _ = std::fs::remove_file(&destination);
+                    continue;
+                };
+                let display_stem = Path::new(display)
+                    .file_stem()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or("")
+                    .trim();
+                if !display_stem.is_empty()
+                    && (track.title.starts_with("device-") || track.title.trim().is_empty())
+                {
+                    track.title = display_stem.to_string();
+                    if track.author.trim().is_empty() || track.author == "Local audio" {
+                        track.author = "Uploaded audio".to_string();
+                    }
+                }
+                track.external_uri = Some(uri.to_string());
+                tracks.push(track);
+            }
+            Ok(false) => skipped += 1,
+            Err(error) => {
+                log::warn!("SAF audio import failed for {uri}: {error}");
+                skipped += 1;
+            }
+        }
+    }
+    let message = if tracks.is_empty() {
+        if skipped > 0 {
+            format!("0 imported · {skipped} skipped (already in library or unsupported)")
+        } else {
+            "No audio files imported.".to_string()
+        }
+    } else if skipped > 0 {
+        format!(
+            "Imported {} track{} · {} skipped (already in library or unsupported)",
+            tracks.len(),
+            if tracks.len() == 1 { "" } else { "s" },
+            skipped
+        )
+    } else {
+        format!(
+            "Imported {} track{}",
+            tracks.len(),
+            if tracks.len() == 1 { "" } else { "s" }
+        )
+    };
+    Ok(AudioImportOutcome { tracks, message })
+}
+
+#[cfg(target_os = "android")]
 fn import_device_audio_blocking(
     paths: &AppPaths,
     existing: &[Track],
@@ -6895,8 +7475,15 @@ fn playlist_name_from_file(file_name: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ParsedCsvPlaylist {
+    name: String,
+    rows: Vec<CsvPlaylistRow>,
+}
+
 struct ParsedCsv {
     rows: Vec<CsvPlaylistRow>,
+    playlists: Vec<ParsedCsvPlaylist>,
 }
 
 fn normalize_match_text(value: &str) -> String {
@@ -6951,6 +7538,138 @@ fn find_reusable_track<'a>(
         }
         true
     })
+}
+
+fn is_youtube_video_id(value: &str) -> bool {
+    let value = value.trim();
+    value.len() == 11
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn extract_youtube_id(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_youtube_video_id(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    for marker in ["v=", "youtu.be/", "/shorts/", "/embed/", "/live/"] {
+        if let Some(rest) = trimmed.split(marker).nth(1) {
+            let candidate = rest
+                .split(['&', '?', '/', '#'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if is_youtube_video_id(candidate) {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn csv_playlist_group_name(name: &str, fallback: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else if trimmed.eq_ignore_ascii_case("Liked") {
+        "Liked".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn existing_playlist_index_for_import(playlists: &[Playlist], name: &str) -> Option<usize> {
+    let target = name.trim();
+    if target.eq_ignore_ascii_case("Liked") {
+        playlists
+            .iter()
+            .position(|playlist| playlist.name.eq_ignore_ascii_case("Liked"))
+    } else {
+        playlists
+            .iter()
+            .position(|playlist| playlist.name.eq_ignore_ascii_case(target))
+    }
+}
+
+fn match_import_groups(
+    parsed: &ParsedCsv,
+    fallback_name: &str,
+    tracks: &[Track],
+) -> MobilePlaylistImportData {
+    let groups: Vec<&ParsedCsvPlaylist> = if parsed.playlists.is_empty() {
+        Vec::new()
+    } else {
+        parsed.playlists.iter().collect()
+    };
+    let mut out = Vec::new();
+    for group in groups {
+        let name = csv_playlist_group_name(&group.name, fallback_name);
+        let mut entries = Vec::new();
+        for row in &group.rows {
+            let raw_id = row.track_uri.as_deref().map(str::trim).unwrap_or("");
+            let library_by_id = if !raw_id.is_empty() {
+                tracks
+                    .iter()
+                    .find(|track| track.id == raw_id && is_playable(track))
+                    .map(|track| track.id.clone())
+            } else {
+                None
+            };
+            let matched_track_id = if library_by_id.is_some() {
+                library_by_id
+            } else {
+                find_reusable_track(tracks, &row.title, &row.artist, row.duration)
+                    .map(|track| track.id.clone())
+            };
+            let youtube_id = if matched_track_id.is_none() {
+                extract_youtube_id(raw_id)
+            } else {
+                None
+            };
+            entries.push(MobilePlaylistImportEntry {
+                title: row.title.clone(),
+                artist: row.artist.clone(),
+                album: row.album.clone(),
+                duration: row.duration,
+                matched_track_id,
+                youtube_id,
+            });
+        }
+        out.push(MobilePlaylistImportGroup { name, entries });
+    }
+    MobilePlaylistImportData {
+        playlists: out,
+        total: parsed.rows.len(),
+    }
+}
+
+fn unique_missing_youtube_tasks(data: &MobilePlaylistImportData) -> Vec<(String, String, String, Option<String>, u64)> {
+    let mut seen = HashSet::new();
+    let mut tasks = Vec::new();
+    for group in &data.playlists {
+        for entry in &group.entries {
+            if entry.matched_track_id.is_some() {
+                continue;
+            }
+            let Some(video_id) = entry.youtube_id.as_ref() else {
+                continue;
+            };
+            if seen.insert(video_id.clone()) {
+                tasks.push((
+                    video_id.clone(),
+                    entry.title.clone(),
+                    entry.artist.clone(),
+                    entry.album.clone(),
+                    entry.duration,
+                ));
+            }
+        }
+    }
+    tasks
 }
 
 fn count_text_plain(count: usize, singular: &str, plural: &str) -> String {
@@ -7048,6 +7767,7 @@ fn parse_exportify_csv(content: &str) -> Result<ParsedCsv, String> {
         String::new()
     };
     let mut rows = Vec::new();
+    let mut playlists: Vec<ParsedCsvPlaylist> = Vec::new();
     for (index, record) in reader.records().enumerate() {
         let Ok(record) = record else { continue };
         if rows.len() >= 5000 {
@@ -7069,6 +7789,9 @@ fn parse_exportify_csv(content: &str) -> Result<ParsedCsv, String> {
             raw_artists.replace(';', ", ")
         };
         let album = first(&record, &["albumname", "album"]);
+        let playlist_name = first(&record, &["playlistname"]);
+        let raw_track_id = first(&record, &["trackid", "trackuri", "uri"]);
+        let isrc = first(&record, &["isrc"]);
         let duration = ["trackdurationms", "durationms"]
             .iter()
             .find_map(|key| {
@@ -7078,18 +7801,27 @@ fn parse_exportify_csv(content: &str) -> Result<ParsedCsv, String> {
             })
             .map(|ms| (ms / 1000.0).round().max(1.0) as u64)
             .unwrap_or(0);
-        rows.push(CsvPlaylistRow {
+        let row = CsvPlaylistRow {
             index,
             title,
             artists,
             artist,
             album: if album.is_empty() { None } else { Some(album) },
             duration,
-            track_uri: None,
-            isrc: None,
-        });
+            track_uri: if raw_track_id.is_empty() { None } else { Some(raw_track_id) },
+            isrc: if isrc.is_empty() { None } else { Some(isrc) },
+        };
+        rows.push(row.clone());
+        if let Some(group) = playlists.last_mut().filter(|group| group.name == playlist_name) {
+            group.rows.push(row);
+        } else {
+            playlists.push(ParsedCsvPlaylist {
+                name: playlist_name,
+                rows: vec![row],
+            });
+        }
     }
-    Ok(ParsedCsv { rows })
+    Ok(ParsedCsv { rows, playlists })
 }
 
 pub fn format_time(seconds: f64) -> String {
@@ -7644,6 +8376,150 @@ mod mobile_playlist_tests {
         assert_eq!(matched, vec!["t1".to_string(), "t2".to_string()]);
         assert_eq!(skipped.len(), 1);
         assert!(skipped[0].contains("Missing Song"));
+    }
+
+    fn video_id(index: usize) -> String {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+        let mut n = index;
+        let mut out = String::new();
+        for _ in 0..11 {
+            out.push(alphabet[n % alphabet.len()] as char);
+            n /= alphabet.len();
+        }
+        out
+    }
+
+    #[test]
+    fn extracts_youtube_ids_from_bare_ids_and_urls_only() {
+        assert_eq!(extract_youtube_id("WXOTbm3MtO0").as_deref(), Some("WXOTbm3MtO0"));
+        assert_eq!(
+            extract_youtube_id("https://www.youtube.com/watch?v=1BDOJCKKiEE&t=30s").as_deref(),
+            Some("1BDOJCKKiEE")
+        );
+        assert_eq!(
+            extract_youtube_id("https://youtu.be/DttWpRemVfU?si=abc").as_deref(),
+            Some("DttWpRemVfU")
+        );
+        assert_eq!(extract_youtube_id("cloud-1798595783324-iwgm7dcw2b0leind"), None);
+        assert_eq!(extract_youtube_id("spotify:track:abc"), None);
+        assert_eq!(extract_youtube_id("short"), None);
+    }
+
+    #[test]
+    fn groups_realistic_multi_playlist_export_matches_schema_stats() {
+        let mut csv = String::from(
+            "Playlist Name,Track ID,Track Name,Artist Name(s),Album Name,Duration (ms)\n",
+        );
+        let groups = [
+            ("[ X ] just me ig", 19usize),
+            ("[ ? ] polish shit", 6),
+            ("[ VI ] Grand Theft Auto VI", 6),
+            ("Omori OST [FULL]", 10),
+            ("[ GAY ] I na cweli", 30),
+            ("Liked", 0),
+        ];
+        let mut next_video = 0usize;
+        let mut row_counter = 0usize;
+        for (group_index, (name, youtube_count)) in groups.iter().enumerate() {
+            let cloud_count = match group_index {
+                0 => 1,
+                4 | 5 => 4,
+                _ => 0,
+            };
+            for i in 0..(youtube_count + cloud_count) {
+                let id = if i < *youtube_count {
+                    let id = video_id(next_video);
+                    next_video += 1;
+                    id
+                } else if group_index == 0 {
+                    "cloud-1700000000000-onlylocal".to_string()
+                } else {
+                    format!("cloud-170000000000{}-shared{}", i, i)
+                };
+                let artist = if id.starts_with("cloud-") {
+                    "Uploaded audio".to_string()
+                } else {
+                    format!("Artist {}", next_video % 7)
+                };
+                let album = if row_counter < 21 { "" } else { "Some Album" };
+                row_counter += 1;
+                csv.push_str(&format!(
+                    "{},{},Track {},{},{},180000\n",
+                    name, id, next_video, artist, album
+                ));
+            }
+        }
+        let parsed = parse_exportify_csv(&csv).expect("parse fixture");
+        assert_eq!(parsed.rows.len(), 80);
+        let names: Vec<&str> = parsed.playlists.iter().map(|group| group.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "[ X ] just me ig",
+                "[ ? ] polish shit",
+                "[ VI ] Grand Theft Auto VI",
+                "Omori OST [FULL]",
+                "[ GAY ] I na cweli",
+                "Liked"
+            ]
+        );
+        let counts: Vec<usize> = parsed.playlists.iter().map(|group| group.rows.len()).collect();
+        assert_eq!(counts, vec![20, 6, 6, 10, 34, 4]);
+        assert_eq!(
+            parsed.rows.iter().filter(|row| row.album.is_none()).count(),
+            21
+        );
+        assert_eq!(parsed.rows.iter().filter(|row| row.track_uri.is_some()).count(), 80);
+        let data = match_import_groups(&parsed, "Fallback", &[]);
+        assert_eq!(data.playlists.len(), 6);
+        let video_rows: usize = data
+            .playlists
+            .iter()
+            .flat_map(|group| group.entries.iter())
+            .filter(|entry| entry.youtube_id.is_some())
+            .count();
+        assert_eq!(video_rows, 71);
+        let cloud_rows: usize = data
+            .playlists
+            .iter()
+            .flat_map(|group| group.entries.iter())
+            .filter(|entry| entry.youtube_id.is_none())
+            .count();
+        assert_eq!(cloud_rows, 9);
+        let tasks = unique_missing_youtube_tasks(&data);
+        assert_eq!(tasks.len(), 71);
+        assert_eq!(data.playlists[5].name, "Liked");
+    }
+
+    #[test]
+    fn deduplicates_missing_youtube_tasks_across_playlists_and_reuses_liked() {
+        let csv = "Playlist Name,Track ID,Track Name,Artist Name(s),Album Name,Duration (ms)\nAlpha,WXOTbm3MtO0,Shared One,Artist A,,180000\nBeta,WXOTbm3MtO0,Shared One,Artist A,,180000\nBeta,cloud-123-abc,Uploaded,Uploaded audio,,90000\n";
+        let parsed = parse_exportify_csv(csv).expect("parse");
+        let library = vec![sample_track("cloud-123-abc", "Uploaded", "Uploaded audio", 90)];
+        let data = match_import_groups(&parsed, "Fallback", &library);
+        assert_eq!(data.playlists.len(), 2);
+        assert_eq!(data.playlists[0].entries[0].youtube_id.as_deref(), Some("WXOTbm3MtO0"));
+        assert_eq!(data.playlists[1].entries[0].matched_track_id.as_deref(), None);
+        assert_eq!(data.playlists[1].entries[1].matched_track_id.as_deref(), Some("cloud-123-abc"));
+        let tasks = unique_missing_youtube_tasks(&data);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].0, "WXOTbm3MtO0");
+
+        let existing = vec![Playlist {
+            id: "liked-id".to_string(),
+            name: "Liked".to_string(),
+            track_ids: vec![],
+            entry_ids: vec![],
+            created_at: 0,
+        }];
+        assert_eq!(existing_playlist_index_for_import(&existing, "liked"), Some(0));
+        assert_eq!(csv_playlist_group_name("  liked ", "Fallback"), "Liked");
+
+        let single = "Track Name,Artist Name(s),Album Name,Duration (ms)\nSong,Artist,,120000\n";
+        let parsed = parse_exportify_csv(single).expect("parse single");
+        let data = match_import_groups(&parsed, "Road Trip", &[]);
+        assert_eq!(data.playlists[0].name, "Road Trip");
+        assert_eq!(data.playlists[0].entries.len(), 1);
     }
 
     #[test]

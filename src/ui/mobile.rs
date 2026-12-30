@@ -26,8 +26,8 @@ use crate::state::{
 };
 use crate::theme::{APP_VERSION, Rgba, ThemeId, Tokens, UiMode};
 use crate::ui::common::{
-    ButtonKind, btn_style, c, icon, panel_style, row_card_style, slider_style, ui_regular,
-    ui_weight,
+    ButtonKind, btn_style, c, frosted_surface, icon, panel_style, row_card_style, slider_style,
+    ui_regular, ui_weight,
 };
 use crate::ui::widgets::anim_toggle_switch;
 
@@ -3235,14 +3235,21 @@ impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDismiss<'a> {
 // Mobile overlay layers (action sheet, playlist picker, dialogs)
 // ---------------------------------------------------------------------------
 
-fn overlay_backdrop<'a>(message: Message, alpha: f32) -> Element<'a, Message> {
+fn overlay_backdrop<'a>(app: &App, message: Message) -> Element<'a, Message> {
+    let t = app.tokens;
+    let glass = app.settings.ui_mode == UiMode::Glass;
+    let scrim = if glass {
+        t.glass.scrim
+    } else {
+        t.bg.mix(Rgba::rgb(0, 0, 0), 0.55).with_alpha(0.58)
+    };
     button(space())
         .width(Fill)
         .height(Fill)
         .on_press(message)
         .padding(0)
         .style(move |_, _| button::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, alpha))),
+            background: Some(Background::Color(c(scrim))),
             text_color: Color::TRANSPARENT,
             border: Border::default(),
             shadow: Shadow::default(),
@@ -3256,36 +3263,10 @@ fn mobile_sheet_panel<'a>(
     content: Element<'a, Message>,
     padding: iced::Padding,
 ) -> Element<'a, Message> {
-    let t = app.tokens;
     let mode = app.settings.ui_mode;
-    let glass = mode == UiMode::Glass;
-    container(content)
+    let radius = if mode == UiMode::Glass { 26.0 } else { 0.0 };
+    container(frosted_surface(app, content, radius, padding))
         .width(Fill)
-        .padding(padding)
-        .style(move |_| {
-            if glass {
-                container::Style {
-                    text_color: Some(c(t.glass.text)),
-                    background: Some(Background::Color(c(t.glass.surface_solid))),
-                    border: Border {
-                        color: c(t.overlay_rim()),
-                        width: 1.0,
-                        radius: 26.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: c(t.glass.shadow),
-                        offset: Vector::new(0.0, -8.0),
-                        blur_radius: 30.0,
-                    },
-                    snap: true,
-                }
-            } else {
-                let mut style = panel_style(t, mode, false);
-                style.border.color = c(t.border_bright);
-                style.shadow = Shadow::default();
-                style
-            }
-        })
         .into()
 }
 
@@ -3647,7 +3628,7 @@ fn mobile_track_menu_layer(app: &App) -> Element<'_, Message> {
         Message::CloseMobileContextMenu,
     ));
     let layer = stack(vec![
-        overlay_backdrop(Message::CloseMobileContextMenu, if glass { 0.58 } else { 0.62 }),
+        overlay_backdrop(app, Message::CloseMobileContextMenu),
         column![
             space().height(Fill),
             container(sheet)
@@ -3837,7 +3818,7 @@ fn mobile_playlist_picker_layer(app: &App) -> Element<'_, Message> {
         Message::ClosePlaylistPicker,
     ));
     let layer = stack(vec![
-        overlay_backdrop(Message::ClosePlaylistPicker, if glass { 0.58 } else { 0.62 }),
+        overlay_backdrop(app, Message::ClosePlaylistPicker),
         column![
             space().height(Fill),
             container(sheet)
@@ -4191,7 +4172,7 @@ fn mobile_dialog_layer(app: &App) -> Element<'_, Message> {
     };
     let card = event_barrier(card);
     let layer = stack(vec![
-        overlay_backdrop(Message::MobileDialogClose, if glass { 0.58 } else { 0.62 }),
+        overlay_backdrop(app, Message::MobileDialogClose),
         container(card)
             .width(Fill)
             .height(Fill)
@@ -4204,6 +4185,306 @@ fn mobile_dialog_layer(app: &App) -> Element<'_, Message> {
                 left: insets.left + 18.0,
             })
             .into(),
+    ])
+    .width(Fill)
+    .height(Fill);
+    event_barrier(layer)
+}
+
+fn mobile_csv_import_layer(app: &App) -> Element<'_, Message> {
+    let Some(state) = app.mobile_csv_import.as_ref() else {
+        return event_barrier(space());
+    };
+    if !state.sheet_open {
+        return event_barrier(space());
+    }
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let content_w = (screen_w - H_PAD * 2.0 - 24.0).max(220.0);
+    let ytdlp_ready = app.deps_status.installed
+        || app.ytdlp_status.as_ref().map(|s| s.available).unwrap_or(false)
+        || crate::backend::android_deps::installed_archive(&app.paths).is_some();
+    let total_tasks = state.tasks.len();
+    let done_tasks = state
+        .tasks
+        .iter()
+        .filter(|task| matches!(task.status, crate::state::MobileCsvTaskStatus::Completed | crate::state::MobileCsvTaskStatus::Failed))
+        .count();
+    let remaining = state
+        .tasks
+        .iter()
+        .filter(|task| task.status != crate::state::MobileCsvTaskStatus::Completed)
+        .count();
+    let row_text = |label: &'static str, value: String, accent: bool| -> Element<'_, Message> {
+        row![
+            text(label)
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .width(Fill),
+            text(value)
+                .size(if glass { 13.0 } else { 12.0 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(if accent {
+                    if glass { g.accent } else { t.border_bright }
+                } else if glass {
+                    g.text_bright
+                } else {
+                    t.text_bright
+                })),
+        ]
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .into()
+    };
+    let mut body = column![
+        container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+        text(if glass { "CSV Playlist Import" } else { "> CSV PLAYLIST IMPORT" })
+            .size(if glass { 17.0 } else { 14.5 })
+            .font(ui_weight(mode, iced::font::Weight::Bold))
+            .color(c(if glass { g.text_bright } else { t.text_bright })),
+        row_text(
+            "Playlists created / updated",
+            format!("{} / {}", state.created_playlists, state.updated_playlists),
+            false,
+        ),
+        row_text("Matched locally", state.matched_local.to_string(), false),
+        row_text("Missing YouTube tracks", total_tasks.to_string(), total_tasks > 0),
+        row_text("Non-YouTube / local skipped", state.skipped_local.to_string(), false),
+    ]
+    .spacing(8)
+    .width(Fill);
+
+    if !state.skipped_examples.is_empty() {
+        body = body.push(
+            text(format!(
+                "Skipped local entries: {}",
+                state.skipped_examples.join("; ")
+            ))
+            .size(if glass { 10.5 } else { 9.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+        );
+    }
+
+    if let Some(error) = &state.last_error {
+        body = body.push(
+            text(error.clone())
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(t.danger))
+                .wrapping(Wrapping::Word),
+        );
+    }
+
+    if state.running {
+        let current_title = state
+            .current_video
+            .as_ref()
+            .and_then(|video_id| state.tasks.iter().find(|task| &task.video_id == video_id))
+            .map(|task| task.title.clone())
+            .unwrap_or_else(|| "Preparing…".to_string());
+        let step = done_tasks.saturating_add(1).min(total_tasks.max(1));
+        body = body.push(
+            text(format!(
+                "Downloading {} / {}: {}",
+                step,
+                total_tasks,
+                fit_text(&current_title, content_w - 40.0, if glass { 12.0 } else { 11.0 }, !glass)
+            ))
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { g.text_bright } else { t.text_bright }))
+            .wrapping(Wrapping::None),
+        );
+        body = body.push(activity_bar(app, content_w - 4.0, 4.0));
+        body = body.push(
+            text(format!(
+                "{} downloaded · {} failed · {} remaining",
+                state.succeeded, state.failed, remaining
+            ))
+            .size(if glass { 11.0 } else { 10.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted })),
+        );
+        body = body.push(action_button(
+            app,
+            "csv-cancel-downloads",
+            Some(icons::X),
+            if glass { "Cancel Downloads" } else { "[ CANCEL ]" },
+            ButtonKind::Danger,
+            Fill,
+            true,
+            Some(Message::MobileCsvCancelDownloads),
+        ));
+    } else if total_tasks == 0 || (state.finished && remaining == 0) {
+        if total_tasks > 0 {
+            body = body.push(
+                text(format!(
+                    "{} downloaded · {} failed",
+                    state.succeeded, state.failed
+                ))
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+            );
+        }
+        body = body.push(action_button(
+            app,
+            "csv-done",
+            Some(icons::CHECK),
+            if glass { "Done" } else { "[ DONE ]" },
+            mode_variant(glass, false, true),
+            Fill,
+            true,
+            Some(Message::MobileCsvSkip),
+        ));
+    } else if !ytdlp_ready {
+        body = body.push(
+            text(if glass {
+                "yt-dlp is not installed. Install it in Settings → Install dependencies to download missing YouTube tracks."
+            } else {
+                "> yt-dlp not installed — open settings → install dependencies"
+            })
+            .size(if glass { 11.5 } else { 10.5 })
+            .font(ui_regular(mode))
+            .color(c(t.danger))
+            .wrapping(Wrapping::Word),
+        );
+        body = body.push(row![
+            container(action_button(
+                app,
+                "csv-skip",
+                None,
+                if glass { "Skip for now" } else { "[ SKIP ]" },
+                mode_variant(glass, false, false),
+                Fill,
+                true,
+                Some(Message::MobileCsvSkip),
+            ))
+            .width(FillPortion(1)),
+            container(action_button(
+                app,
+                "csv-open-settings",
+                Some(icons::SETTINGS),
+                if glass { "Open Settings" } else { "[ SETTINGS ]" },
+                mode_variant(glass, false, true),
+                Fill,
+                true,
+                Some(Message::MobileCsvGoSettings),
+            ))
+            .width(FillPortion(1)),
+        ]
+        .spacing(8)
+        .width(Fill));
+    } else if state.finished || state.cancelled {
+        body = body.push(
+            text(format!(
+                "{} downloaded · {} failed · {} remaining",
+                state.succeeded, state.failed, remaining
+            ))
+            .size(if glass { 11.5 } else { 10.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted })),
+        );
+        body = body.push(row![
+            container(action_button(
+                app,
+                "csv-close",
+                None,
+                if glass { "Done" } else { "[ DONE ]" },
+                mode_variant(glass, false, false),
+                Fill,
+                true,
+                Some(Message::MobileCsvSkip),
+            ))
+            .width(FillPortion(1)),
+            container(action_button(
+                app,
+                "csv-retry",
+                Some(icons::DOWNLOAD),
+                if glass {
+                    format!("Retry remaining ({remaining})")
+                } else {
+                    format!("[ RETRY {} ]", remaining)
+                },
+                mode_variant(glass, false, true),
+                Fill,
+                true,
+                Some(Message::MobileCsvStartDownloads),
+            ))
+            .width(FillPortion(1)),
+        ]
+        .spacing(8)
+        .width(Fill));
+    } else {
+        body = body.push(row![
+            container(action_button(
+                app,
+                "csv-skip",
+                None,
+                if glass { "Skip for now" } else { "[ SKIP ]" },
+                mode_variant(glass, false, false),
+                Fill,
+                true,
+                Some(Message::MobileCsvSkip),
+            ))
+            .width(FillPortion(1)),
+            container(action_button(
+                app,
+                "csv-download-missing",
+                Some(icons::DOWNLOAD),
+                if glass {
+                    format!("Download missing ({total_tasks})")
+                } else {
+                    format!("[ DOWNLOAD MISSING ({total_tasks}) ]")
+                },
+                mode_variant(glass, false, true),
+                Fill,
+                true,
+                Some(Message::MobileCsvStartDownloads),
+            ))
+            .width(FillPortion(1)),
+        ]
+        .spacing(8)
+        .width(Fill));
+    }
+    let sheet_content = body.width(Fill);
+    let sheet = event_barrier(swipe_dismiss(
+        mobile_sheet_panel(
+            app,
+            sheet_content.into(),
+            iced::Padding {
+                top: 10.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+        ),
+        app,
+        Message::MobileCsvSkip,
+    ));
+    let layer = stack(vec![
+        overlay_backdrop(app, Message::MobileCsvSkip),
+        column![
+            space().height(Fill),
+            container(sheet)
+                .width(Fill)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: insets.right + H_PAD,
+                    bottom: insets.bottom + 10.0,
+                    left: insets.left + H_PAD,
+                }),
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into(),
     ])
     .width(Fill)
     .height(Fill);
@@ -4254,6 +4535,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     if app.mobile_dialog.is_some() {
         layers.push(mobile_dialog_layer(app));
+    }
+    if app
+        .mobile_csv_import
+        .as_ref()
+        .map(|state| state.sheet_open)
+        .unwrap_or(false)
+    {
+        layers.push(mobile_csv_import_layer(app));
     }
 
     if let Some(toast) = app.toasts.last() {
@@ -4417,7 +4706,7 @@ fn library_view(app: &App) -> Element<'_, Message> {
         .collect();
 
     let scan_label = if app.device_audio_scanning {
-        if glass { "Scanning..." } else { "[ SCANNING... ]" }
+        if glass { "Importing..." } else { "[ IMPORTING... ]" }
     } else if glass {
         "Import audio"
     } else {
@@ -4441,7 +4730,7 @@ fn library_view(app: &App) -> Element<'_, Message> {
             mode_variant(glass, false, true),
             Length::Shrink,
             !app.device_audio_scanning,
-            Some(Message::MobileScanDeviceAudio),
+            Some(Message::MobilePickAudio),
         ),
         action_button(
             app,
@@ -6545,6 +6834,26 @@ fn settings_view(app: &App) -> Element<'_, Message> {
                     },
                     ..Default::default()
                 }),
+                action_button(
+                    app,
+                    "settings-scan-device-audio",
+                    Some(icons::SEARCH),
+                    if app.device_audio_scanning {
+                        if glass { "Scanning device audio…" } else { "[ SCANNING DEVICE AUDIO… ]" }
+                    } else if glass {
+                        "Scan all device audio"
+                    } else {
+                        "[ SCAN ALL DEVICE AUDIO ]"
+                    },
+                    mode_variant(glass, false, false),
+                    Fill,
+                    !app.device_audio_scanning,
+                    if app.device_audio_scanning {
+                        None
+                    } else {
+                        Some(Message::MobileScanDeviceAudio)
+                    },
+                ),
                 action_button(
                     app,
                     "settings-recover",
