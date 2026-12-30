@@ -4,13 +4,18 @@
 //! animation engine so Liquid Glass and Audio Terminal look and move like the
 //! desktop app while keeping touch targets and safe areas mobile-friendly.
 
+use std::time::Instant;
+
+use iced::advanced::widget::{Operation, Tree, tree};
+use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell, Widget};
+use iced::touch::{Event as TouchEvent, Finger};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, row, scrollable, slider, space, stack, text, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Fill, FillPortion, Length,
-    Shadow, Theme, Vector, gradient,
+    Alignment, Background, Border, Color, ContentFit, Element, Event, Fill, FillPortion, Length,
+    Point, Rectangle, Shadow, Size, Theme, Vector, gradient,
 };
 
 use crate::backend::android_deps::{DepPhase, FFMPEG_NOTE, JS_RUNTIME_NOTE};
@@ -1340,6 +1345,266 @@ fn header_card<'a>(
 }
 
 // ---------------------------------------------------------------------------
+// Swipe-down gesture wrapper (used by Now Playing sheet)
+// ---------------------------------------------------------------------------
+
+struct SwipeDown<'a> {
+    content: Element<'a, Message>,
+    enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SwipeDownState {
+    finger: Option<Finger>,
+    start: Option<Point>,
+    last: Point,
+    last_at: Option<Instant>,
+    dragging: bool,
+    velocity: f32,
+}
+
+impl Default for SwipeDownState {
+    fn default() -> Self {
+        Self {
+            finger: None,
+            start: None,
+            last: Point::ORIGIN,
+            last_at: None,
+            dragging: false,
+            velocity: 0.0,
+        }
+    }
+}
+
+impl SwipeDownState {
+    fn reset(&mut self) {
+        self.finger = None;
+        self.start = None;
+        self.dragging = false;
+        self.velocity = 0.0;
+        self.last_at = None;
+    }
+}
+
+fn swipe_down<'a>(
+    content: Element<'a, Message>,
+    enabled: bool,
+) -> Element<'a, Message> {
+    Element::new(SwipeDown { content, enabled })
+}
+
+impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDown<'a> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<SwipeDownState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(SwipeDownState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if self.enabled {
+            match event {
+                Event::Touch(TouchEvent::FingerMoved { id, position }) => {
+                    let state = tree.state.downcast_mut::<SwipeDownState>();
+                    if state.finger == Some(*id) {
+                        if state.dragging {
+                            let now = Instant::now();
+                            let dt = state
+                                .last_at
+                                .map(|at| now.saturating_duration_since(at).as_secs_f32())
+                                .unwrap_or(0.016)
+                                .clamp(0.004, 0.10);
+                            let dy = position.y - state.last.y;
+                            state.velocity = state.velocity * 0.45 + (dy / dt) * 0.55;
+                            state.last = *position;
+                            state.last_at = Some(now);
+                            let offset = (position.y
+                                - state.start.unwrap_or(*position).y)
+                                .max(0.0);
+                            shell.publish(Message::MobileSheetDrag { offset });
+                            shell.capture_event();
+                            return;
+                        } else if let Some(start) = state.start {
+                            let dy = position.y - start.y;
+                            if dy > 8.0 {
+                                state.dragging = true;
+                                state.last = *position;
+                                state.last_at = Some(Instant::now());
+                                state.velocity = 0.0;
+                                let lost = Event::Touch(TouchEvent::FingerLost {
+                                    id: *id,
+                                    position: *position,
+                                });
+                                self.content.as_widget_mut().update(
+                                    &mut tree.children[0],
+                                    &lost,
+                                    layout,
+                                    cursor,
+                                    renderer,
+                                    clipboard,
+                                    shell,
+                                    viewport,
+                                );
+                                shell.publish(Message::MobileSheetDrag { offset: dy });
+                                shell.capture_event();
+                                return;
+                            }
+                        }
+                    }
+                }
+                Event::Touch(
+                    TouchEvent::FingerLifted { id, position }
+                    | TouchEvent::FingerLost { id, position },
+                ) => {
+                    let state = tree.state.downcast_mut::<SwipeDownState>();
+                    if state.finger == Some(*id) {
+                        let was_dragging = state.dragging;
+                        let velocity = state.velocity;
+                        state.reset();
+                        if was_dragging {
+                            let _ = position;
+                            shell.publish(Message::MobileSheetRelease { velocity });
+                            shell.capture_event();
+                            return;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+
+        if self.enabled {
+            if let Event::Touch(TouchEvent::FingerPressed { id, position }) = event {
+                if layout.bounds().contains(*position) {
+                    let state = tree.state.downcast_mut::<SwipeDownState>();
+                    state.reset();
+                    state.finger = Some(*id);
+                    state.start = Some(*position);
+                    state.last = *position;
+                    state.last_at = Some(Instant::now());
+                }
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Root view and layers
 // ---------------------------------------------------------------------------
 
@@ -1352,9 +1617,25 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut layers: Vec<Element<'_, Message>> = vec![base];
 
     let now_t = anim(app, "mobile:nowplaying");
+    let drag = app.anim_value("mobile:sheet-drag").max(0.0);
     if app.mobile_now_playing || now_t > 0.004 {
+        if drag > 0.5 {
+            let alpha = (drag / total_h * 0.55).clamp(0.0, 0.55);
+            layers.push(
+                container(space())
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            0.0, 0.0, 0.0, alpha,
+                        ))),
+                        ..Default::default()
+                    })
+                    .into(),
+            );
+        }
         let eased = crate::state::ease_out_cubic(now_t.clamp(0.0, 1.0));
-        let offset = (1.0 - eased) * 92.0;
+        let offset = (1.0 - eased) * 92.0 + drag;
         let sheet = now_playing_layer(app, eased, offset, total_h);
         layers.push(sheet);
     }
@@ -4225,6 +4506,30 @@ fn now_playing_layer(
     .width(Fill);
 
     let artwork: Element<'_, Message> = now_playing_art(app, track_id, art_size);
+    let grab_handle = container(space())
+        .width(Length::Fixed(40.0))
+        .height(Length::Fixed(4.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(if glass {
+                t.glass.text_muted.with_alpha(0.55)
+            } else {
+                t.border_bright.with_alpha(0.55)
+            }))),
+            border: Border {
+                radius: if glass { 999.0.into() } else { 0.0.into() },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    let top_zone: Element<'_, Message> = column![
+        container(grab_handle).width(Fill).center_x(Fill),
+        header,
+        container(artwork).width(Fill).center_x(Fill),
+    ]
+    .spacing(9)
+    .width(Fill)
+    .into();
+    let swipe_zone = swipe_down(top_zone, true);
 
     let titles = column![
         text(title_fit)
@@ -4283,7 +4588,7 @@ fn now_playing_layer(
     } else {
         icons::PLAY_FILLED
     };
-    let transport = row![
+    let transport_row = row![
         icon_button(
             app,
             "np-shuffle",
@@ -4344,26 +4649,10 @@ fn now_playing_layer(
         ),
     ]
     .spacing(8)
-    .align_y(Alignment::Center)
-    .width(Fill);
-
-    let volume = row![
-        icon(icons::VOLUME_2, 17.0, c(if glass { t.glass.text_muted } else { t.text_muted })),
-        container(
-            slider(0.0..=1.0, app.volume, Message::VolumeChanged)
-                .step(0.01_f32)
-                .style(mobile_slider_style(t, mode))
-                .width(Fill)
-        )
-        .width(Fill),
-        text(format!("{}%", (app.volume * 100.0).round() as u32))
-            .size(if glass { 11.0 } else { 10.0 })
-            .font(ui_regular(mode))
-            .color(c(if glass { t.glass.text_muted } else { t.text_muted })),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .width(Fill);
+    .align_y(Alignment::Center);
+    let transport = container(transport_row)
+        .center_x(Fill)
+        .width(Fill);
 
     let lyrics_open = app.lyrics.open;
     let queue_open = app.mobile_queue_open;
@@ -4414,12 +4703,10 @@ fn now_playing_layer(
     .width(Fill);
 
     let mut body = column![
-        header,
-        container(artwork).width(Fill).center_x(Fill),
+        swipe_zone,
         titles,
         seek_block,
         transport,
-        volume,
         actions,
     ]
     .spacing(13)
@@ -4474,7 +4761,7 @@ fn now_playing_layer(
         space().height(Length::Fixed(offset.max(0.0))),
         container(sheet)
             .width(Fill)
-            .height(Fill)
+            .height(Length::Fixed(screen_h))
             .clip(true)
             .style(move |_| container::Style {
                 background: Some(Background::Color(c(t.bg))),

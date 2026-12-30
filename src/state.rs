@@ -744,6 +744,12 @@ pub enum Message {
         viewport_h: f32,
         content_h: f32,
     },
+    MobileSheetDrag {
+        offset: f32,
+    },
+    MobileSheetRelease {
+        velocity: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3569,14 +3575,44 @@ impl App {
             }
             Message::MobileOpenNowPlaying => {
                 self.mobile_now_playing = true;
+                self.anim_values.insert("mobile:sheet-drag".into(), 0.0);
+                self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
                 self.set_anim_target("mobile:nowplaying", 1.0);
                 Task::none()
             }
             Message::MobileCloseNowPlaying => {
                 self.mobile_now_playing = false;
                 self.mobile_queue_open = false;
+                self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
                 self.set_anim_target("mobile:nowplaying", 0.0);
                 self.set_anim_target("mobile:queue", 0.0);
+                Task::none()
+            }
+            Message::MobileSheetDrag { offset } => {
+                if self.mobile_now_playing {
+                    let value = offset.max(0.0);
+                    self.anim_values.insert("mobile:sheet-drag".into(), value);
+                    self.anim_targets.insert("mobile:sheet-drag".into(), value);
+                }
+                Task::none()
+            }
+            Message::MobileSheetRelease { velocity } => {
+                if !self.mobile_now_playing {
+                    return Task::none();
+                }
+                let drag = self.anim_value("mobile:sheet-drag").max(0.0);
+                let height = self.window_size.height.max(640.0);
+                let collapse = (drag > height * 0.20 && velocity > -650.0) || velocity > 900.0;
+                if collapse {
+                    self.mobile_now_playing = false;
+                    self.mobile_queue_open = false;
+                    self.anim_targets.insert("mobile:sheet-drag".into(), height * 0.75);
+                    self.set_anim_target("mobile:nowplaying", 0.0);
+                    self.set_anim_target("mobile:queue", 0.0);
+                } else {
+                    self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
+                    self.set_anim_target("mobile:nowplaying", 1.0);
+                }
                 Task::none()
             }
             Message::MobileToggleQueue => {
