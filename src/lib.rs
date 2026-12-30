@@ -392,6 +392,7 @@ fn update(app: &mut App, message: Message) -> iced::Task<Message> {
             );
         }
         let task = app.update(message);
+        app.sync_derived_mobile_anims();
         let us = start.elapsed().as_secs_f32() * 1_000_000.0;
         if is_frame {
             PERF_LAST_UPDATE_US.store(us as u64, std::sync::atomic::Ordering::Relaxed);
@@ -400,7 +401,11 @@ fn update(app: &mut App, message: Message) -> iced::Task<Message> {
         }
         if is_frame || us >= 2000.0 { perf_record_update(&Message::Frame, us); }
         task
-    } else { app.update(message) }
+    } else {
+        let task = app.update(message);
+        app.sync_derived_mobile_anims();
+        task
+    }
 }
 
 fn view(app: &App) -> iced::Element<'_, Message> {

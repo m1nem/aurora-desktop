@@ -31,11 +31,15 @@ pub fn overlay<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Mess
     if let Some(queue) = crate::ui::download_queue::overlay(app) {
         layers.push(queue);
     }
-    if app.lyrics.open && !app.full_mode_open {
-        layers.push(lyrics::view(app));
+    if (app.lyrics.open && !app.full_mode_open)
+        || (app.settings.animations_enabled && app.anim_value("desktop:lyrics") > 0.004)
+    {
+        layers.push(slide_in(app, "desktop:lyrics", lyrics::view(app)));
     }
-    if app.full_mode_open {
-        layers.push(crate::ui::full_mode::view(app));
+    if app.full_mode_open
+        || (app.settings.animations_enabled && app.anim_value("desktop:full") > 0.004)
+    {
+        layers.push(slide_in(app, "desktop:full", crate::ui::full_mode::view(app)));
     }
     if app.installer.open {
         layers.push(slide_in(app, "desktop:installer", installer::view(app)));

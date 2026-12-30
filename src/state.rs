@@ -2779,6 +2779,7 @@ impl App {
         let changed = self.remote_client.media_track_key.as_deref() != Some(key.as_str());
         if let Some(track) = snapshot.track.as_ref() {
             if changed {
+                self.bump_cover_fade();
                 self.media.begin_track(
                     &track.title,
                     &track.artist,
@@ -2982,6 +2983,7 @@ impl App {
         self.play_dispatch_at = Some(dispatch_at);
         self.play_in_flight = true;
         self.current = Some(track.clone());
+        self.bump_cover_fade();
         self.engine_loaded_track_id = Some(track.id.clone());
         self.playback.ended = false;
         self.ended_handled = false;
@@ -3327,6 +3329,9 @@ impl App {
             Message::Route(route) => {
                 let changed = self.route != route;
                 if changed {
+                    if self.mobile_remote_open {
+                        self.set_anim_target("mobile:remote", 0.0);
+                    }
                     self.mobile_remote_open = false;
                     self.mobile_context_menu = None;
                     self.mobile_dialog = None;
@@ -4020,6 +4025,15 @@ impl App {
             }
             Message::SelectPlaylist(id) => {
                 self.clear_hover_targets();
+                let previous = self.selected_playlist.clone();
+                if let Some(previous_id) = previous.as_deref() {
+                    if id.as_deref() != Some(previous_id) {
+                        self.set_anim_target(format!("playlist-expand-{previous_id}"), 0.0);
+                    }
+                }
+                if let Some(next_id) = id.as_deref() {
+                    self.set_anim_target(format!("playlist-expand-{next_id}"), 1.0);
+                }
                 self.selected_playlist = id;
                 self.playlist_visible_count = 100;
                 self.playlist_renaming = None;
@@ -5371,7 +5385,7 @@ impl App {
                 Task::none()
             }
             Message::MobileSheetDrag { offset } => {
-                if self.mobile_now_playing {
+                if self.mobile_now_playing || self.mobile_remote_open {
                     let value = offset.max(0.0);
                     self.anim_values.insert("mobile:sheet-drag".into(), value);
                     self.anim_targets.insert("mobile:sheet-drag".into(), value);
@@ -5379,21 +5393,34 @@ impl App {
                 Task::none()
             }
             Message::MobileSheetRelease { velocity } => {
-                if !self.mobile_now_playing {
+                if !self.mobile_now_playing && !self.mobile_remote_open {
                     return Task::none();
                 }
                 let drag = self.anim_value("mobile:sheet-drag").max(0.0);
                 let height = self.window_size.height.max(640.0);
                 let collapse = (drag > height * 0.20 && velocity > -650.0) || velocity > 900.0;
-                if collapse {
-                    self.mobile_now_playing = false;
-                    self.mobile_queue_open = false;
-                    self.anim_targets.insert("mobile:sheet-drag".into(), height);
-                    self.set_anim_target("mobile:nowplaying", 0.0);
-                    self.set_anim_target("mobile:queue", 0.0);
-                } else {
-                    self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
-                    self.set_anim_target("mobile:nowplaying", 1.0);
+                if self.mobile_now_playing {
+                    if collapse {
+                        self.mobile_now_playing = false;
+                        self.mobile_queue_open = false;
+                        self.anim_targets.insert("mobile:sheet-drag".into(), height);
+                        self.set_anim_target("mobile:nowplaying", 0.0);
+                        self.set_anim_target("mobile:queue", 0.0);
+                    } else {
+                        self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
+                        self.set_anim_target("mobile:nowplaying", 1.0);
+                    }
+                } else if self.mobile_remote_open {
+                    if collapse {
+                        self.mobile_remote_open = false;
+                        self.mobile_queue_open = false;
+                        self.anim_targets.insert("mobile:sheet-drag".into(), height);
+                        self.set_anim_target("mobile:remote", 0.0);
+                        self.set_anim_target("mobile:queue", 0.0);
+                    } else {
+                        self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
+                        self.set_anim_target("mobile:remote", 1.0);
+                    }
                 }
                 Task::none()
             }
@@ -5656,6 +5683,16 @@ impl App {
             }
             Message::MobileOpenRemote => {
                 self.mobile_remote_open = true;
+                self.mobile_sheet_gesture
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reset();
+                self.anim_values.insert("mobile:sheet-drag".into(), 0.0);
+                self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
+                self.set_anim_target("mobile:remote", 1.0);
+                if self.remote_client.connected && self.remote_client.snapshot.is_some() {
+                    self.set_anim_target("mobile:remote-pane", 1.0);
+                }
                 self.mobile_lyrics_scroll_anim = None;
                 self.mobile_lyrics_line = None;
                 self.mobile_lyrics_manual_until = None;
@@ -5669,6 +5706,15 @@ impl App {
                 Task::none()
             }
             Message::MobileCloseRemote => {
+                if self.mobile_remote_open {
+                    self.mobile_sheet_gesture
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reset();
+                    self.anim_values.insert("mobile:sheet-drag".into(), 0.0);
+                    self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
+                    self.set_anim_target("mobile:remote", 0.0);
+                }
                 self.mobile_remote_open = false;
                 self.mobile_queue_open = false;
                 self.set_anim_target("mobile:queue", 0.0);
@@ -5926,6 +5972,18 @@ impl App {
                                 }
                             }
                         }
+                        if let Some(track) = snapshot.track.as_ref() {
+                            let prefix = format!("{}:", track.id);
+                            if self
+                                .remote_client
+                                .artwork_key
+                                .as_deref()
+                                .is_some_and(|key| !key.starts_with(&prefix))
+                            {
+                                self.remote_client.artwork = None;
+                                self.remote_client.artwork_key = None;
+                            }
+                        }
                         self.remote_client.queue = snapshot.queue.clone();
                         if !snapshot.hostname.trim().is_empty()
                             && self.remote_client.active_hostname.trim().is_empty()
@@ -5990,6 +6048,7 @@ impl App {
                             self.thumbnails.insert(track_id, handle.clone());
                             self.remote_client.artwork = Some(handle);
                             self.remote_client.artwork_key = Some(key);
+                            self.bump_cover_fade();
                         }
                     }
                 }
@@ -8418,6 +8477,44 @@ impl App {
         }
     }
 
+    pub fn bump_cover_fade(&mut self) {
+        if self.settings.animations_enabled {
+            self.anim_values.insert("cover-fade".into(), 0.0);
+            self.anim_targets.insert("cover-fade".into(), 1.0);
+        } else {
+            self.anim_values.insert("cover-fade".into(), 1.0);
+            self.anim_targets.insert("cover-fade".into(), 1.0);
+        }
+    }
+
+    /// Derived mobile sheet/row visibility animations updated after every
+    /// message so transitions start immediately without waiting for a Tick.
+    pub fn sync_derived_mobile_anims(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.set_anim_target("desktop:full", if self.full_mode_open { 1.0 } else { 0.0 });
+            let desktop_lyrics = self.lyrics.open && !self.full_mode_open;
+            self.set_anim_target("desktop:lyrics", if desktop_lyrics { 1.0 } else { 0.0 });
+        }
+        #[cfg(target_os = "android")]
+        {
+            let remote_target = self.is_remote_target() && self.remote_client.connected;
+            let show_pill = remote_target && !self.mobile_remote_open;
+            let show_mini = !self.mobile_remote_open
+                && (if remote_target {
+                    self.remote_client.snapshot.is_some()
+                } else {
+                    self.current.is_some()
+                });
+            self.set_anim_target("mobile:pill", if show_pill { 1.0 } else { 0.0 });
+            self.set_anim_target("mobile:mini", if show_mini { 1.0 } else { 0.0 });
+            let connected_pane = self.mobile_remote_open
+                && self.remote_client.connected
+                && self.remote_client.snapshot.is_some();
+            self.set_anim_target("mobile:remote-pane", if connected_pane { 1.0 } else { 0.0 });
+        }
+    }
+
     pub fn set_anim_target(&mut self, id: impl Into<String>, value: f32) {
         let id = id.into();
         set_anim_target_value(
@@ -8494,10 +8591,23 @@ impl App {
             self.mobile_anim_time = (self.mobile_anim_time + dt) % 10_000.0;
         }
         let keys: Vec<String> = self.anim_targets.keys().cloned().collect();
+        let glass = self.settings.ui_mode == UiMode::Glass;
         for key in keys {
             let target = self.anim_targets.get(&key).copied().unwrap_or(0.0);
             let current = self.anim_values.get(&key).copied().unwrap_or(0.0);
-            let next = converge_anim(current, target, dt);
+            let tau = if key.starts_with("mobile:nowplaying")
+                || key.starts_with("mobile:remote")
+                || key.starts_with("mobile:lyrics")
+                || key.starts_with("mobile:queue")
+                || key.starts_with("playlist-expand-")
+            {
+                if glass { 0.105 } else { 0.06 }
+            } else if key == "cover-fade" {
+                if glass { 0.09 } else { 0.055 }
+            } else {
+                0.045
+            };
+            let next = converge_anim_tau(current, target, dt, tau);
             self.anim_values.insert(key, next);
         }
         let pill_target = self.nav_pill_target();

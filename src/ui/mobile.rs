@@ -11,7 +11,8 @@ use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell,
 use iced::touch::{Event as TouchEvent, Finger};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, row, scrollable, slider, space, stack, text, text_input,
+    button, canvas, column, container, image, row, scrollable, slider, space, stack, text,
+    text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Event, Fill, FillPortion, Length,
@@ -73,6 +74,17 @@ fn pulse(app: &App, id: &str) -> f32 {
 
 fn anim(app: &App, key: &str) -> f32 {
     app.anim_value(key).clamp(0.0, 1.0)
+}
+
+fn cover_fade_opacity(app: &App) -> f32 {
+    if !app.settings.animations_enabled {
+        return 1.0;
+    }
+    if !app.anim_targets.contains_key("cover-fade") && !app.anim_values.contains_key("cover-fade") {
+        return 1.0;
+    }
+    let progress = crate::state::ease_out_cubic(app.anim_value("cover-fade").clamp(0.0, 1.0));
+    0.28 + 0.72 * progress
 }
 
 fn mode_variant(glass: bool, active: bool, primary: bool) -> ButtonKind {
@@ -1126,12 +1138,14 @@ fn art_tile<'a>(app: &'a App, track_id: Option<&str>, size: f32, radius: f32) ->
     let glass = glass_mode(app);
     let r = glass_pill(glass, radius);
     let handle = track_id.and_then(|id| app.thumbnails.get(id));
+    let art_opacity = cover_fade_opacity(app);
     let inner: Element<'a, Message> = if let Some(handle) = handle {
         image(handle.clone())
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .content_fit(ContentFit::Cover)
             .border_radius(r)
+            .opacity(art_opacity)
             .into()
     } else {
         let (bg1, bg2, fg) = if glass {
@@ -1398,6 +1412,7 @@ fn remote_art<'a>(app: &'a App, size: f32) -> Element<'a, Message> {
     let g = t.glass;
     let radius = if glass { 22.0 } else { 0.0 };
     let handle = app.remote_client.artwork.as_ref();
+    let art_opacity = cover_fade_opacity(app);
     let ratio = match handle {
         Some(iced::widget::image::Handle::Rgba { width, height, .. }) => {
             (*width as f32 / (*height).max(1) as f32).clamp(0.5, 2.4)
@@ -1415,6 +1430,7 @@ fn remote_art<'a>(app: &'a App, size: f32) -> Element<'a, Message> {
             .height(Length::Fixed(frame_h))
             .content_fit(ContentFit::Fill)
             .border_radius(radius)
+            .opacity(art_opacity)
             .into()
     } else {
         container(icon(
@@ -1877,9 +1893,14 @@ fn remote_connected_view(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .height(Fill);
 
-    let mut layout = column![top_bar].spacing(6).width(Fill).height(Fill);
+    let mut top_col = column![
+        container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+        top_bar
+    ]
+    .spacing(6)
+    .width(Fill);
     if let Some(error) = &client.error {
-        layout = layout.push(
+        top_col = top_col.push(
             text(error.clone())
                 .size(if glass { 10.5 } else { 10.0 })
                 .font(ui_regular(mode))
@@ -1888,7 +1909,7 @@ fn remote_connected_view(app: &App) -> Element<'_, Message> {
         );
     }
     if let Some(upload) = &app.remote_upload {
-        layout = layout.push(
+        top_col = top_col.push(
             text(format!(
                 "Sending '{}' to {}… {}%",
                 upload.title,
@@ -1901,7 +1922,7 @@ fn remote_connected_view(app: &App) -> Element<'_, Message> {
                 .wrapping(Wrapping::Word),
         );
     } else if let Some(status) = &app.remote_status {
-        layout = layout.push(
+        top_col = top_col.push(
             text(format!("⟳ {status}"))
                 .size(if glass { 11.0 } else { 10.0 })
                 .font(ui_regular(mode))
@@ -1909,29 +1930,125 @@ fn remote_connected_view(app: &App) -> Element<'_, Message> {
                 .wrapping(Wrapping::Word),
         );
     }
-    layout = layout.push(player_card);
-    if app.mobile_queue_open {
-        layout = layout.push(
-            container(remote_queue_panel(app, 1.0))
+    top_col = top_col.push(player_card);
+    let top_zone = swipe_down(
+        top_col.into(),
+        true,
+        app.mobile_sheet_gesture.clone(),
+    );
+    let queue_t = anim(app, "mobile:queue");
+    let queue_open = app.mobile_queue_open;
+    let (panel, panel_progress): (Element<'_, Message>, f32) = if queue_open {
+        (
+            container(remote_queue_panel(app, queue_t))
                 .height(Fill)
-                .width(Fill),
-        );
+                .width(Fill)
+                .into(),
+            if app.settings.animations_enabled { queue_t } else { 1.0 },
+        )
     } else {
-        layout = layout.push(lyrics_pane);
-    }
+        let progress = if app.settings.animations_enabled {
+            if queue_t > 0.02 { 1.0 - queue_t } else { 1.0 }
+        } else {
+            1.0
+        };
+        (lyrics_pane.into(), progress)
+    };
+    let panel = if queue_open {
+        reveal_height(panel, panel_progress)
+    } else {
+        let lyrics_gate = app.mobile_lyrics_scroll_y <= 1.0;
+        reveal_height(
+            swipe_down(panel, lyrics_gate, app.mobile_sheet_gesture.clone()),
+            panel_progress,
+        )
+    };
+    let layout = column![
+        top_zone,
+        container(panel).height(Fill).width(Fill)
+    ]
+    .spacing(6)
+    .width(Fill)
+    .height(Fill);
     container(layout)
         .width(Fill)
         .height(Fill)
         .padding(iced::Padding {
-            top: insets.top + 4.0,
-            right: insets.right + H_PAD,
-            bottom: insets.bottom + 4.0,
-            left: insets.left + H_PAD,
+            top: 4.0,
+            right: H_PAD,
+            bottom: 4.0,
+            left: H_PAD,
         })
         .into()
 }
 
-fn remote_view(app: &App) -> Element<'_, Message> {
+fn remote_overlay_layer(
+    app: &App,
+    ease: f32,
+    offset: f32,
+    _total_h: f32,
+) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let insets = app.safe_insets;
+    let screen_h = app.window_size.height.max(640.0);
+    let _ = ease;
+    let content = container(remote_view(app))
+        .width(Fill)
+        .height(Fill)
+        .padding(iced::Padding {
+            top: insets.top + 4.0,
+            right: insets.right,
+            bottom: insets.bottom + 4.0,
+            left: insets.left,
+        });
+    let sheet = stack(vec![
+        ambient_background(app, true),
+        content.into(),
+    ])
+    .width(Fill)
+    .height(Fill);
+    column![
+        space().height(Length::Fixed(offset.max(0.0))),
+        container(sheet)
+            .width(Fill)
+            .height(Length::Fixed(screen_h))
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(t.bg))),
+                border: Border {
+                    color: if glass {
+                        c(t.overlay_rim())
+                    } else {
+                        c(t.border_bright)
+                    },
+                    width: if offset > 0.5 { 1.0 } else { 0.0 },
+                    radius: if glass && offset > 0.5 {
+                        28.0.into()
+                    } else {
+                        0.0.into()
+                    },
+                },
+                shadow: if glass && offset > 0.5 {
+                    Shadow {
+                        color: c(t.glass.shadow),
+                        offset: Vector::new(0.0, -8.0),
+                        blur_radius: 30.0,
+                    }
+                } else {
+                    Shadow::default()
+                },
+                ..Default::default()
+            }),
+    ]
+    .width(Fill)
+    .height(Length::Fixed(screen_h.max(640.0)))
+    .clip(true)
+    .into()
+}
+
+fn remote_view_inner(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
@@ -1998,7 +2115,7 @@ fn remote_view(app: &App) -> Element<'_, Message> {
         style
     });
 
-    let mut content = column![header].spacing(10).width(Fill);
+    let mut content = column![].spacing(10).width(Fill);
 
     if let Some(notice) = &client.notice {
         let accent = if glass { g.accent } else { t.border_bright };
@@ -2705,9 +2822,59 @@ fn remote_view(app: &App) -> Element<'_, Message> {
             bottom: 10.0,
             left: H_PAD,
         });
-    mscroll_hidden(scroll_content, t, mode)
-        .height(Fill)
+    let header_zone = swipe_down(
+        column![
+            container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+            header
+        ]
+        .spacing(4)
         .width(Fill)
+        .into(),
+        true,
+        app.mobile_sheet_gesture.clone(),
+    );
+    column![
+        container(header_zone).padding(iced::Padding {
+            top: 4.0,
+            right: H_PAD,
+            bottom: 0.0,
+            left: H_PAD,
+        }),
+        mscroll_hidden(scroll_content, t, mode)
+            .height(Fill)
+            .width(Fill),
+    ]
+    .spacing(2)
+    .width(Fill)
+    .height(Fill)
+    .into()
+}
+
+fn remote_view(app: &App) -> Element<'_, Message> {
+    let connected_pane = app.remote_client.connected && app.remote_client.snapshot.is_some();
+    let pane_t = if app.settings.animations_enabled {
+        crate::state::ease_out_cubic(anim(app, "mobile:remote-pane").clamp(0.0, 1.0))
+    } else {
+        1.0
+    };
+    let pane_offset = if app.settings.animations_enabled {
+        if connected_pane {
+            (1.0 - pane_t) * 8.0
+        } else {
+            pane_t * 8.0
+        }
+    } else {
+        0.0
+    };
+    container(remote_view_inner(app))
+        .width(Fill)
+        .height(Fill)
+        .padding(iced::Padding {
+            top: pane_offset,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
         .into()
 }
 
@@ -3138,6 +3305,271 @@ impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDown<'a> {
             translation,
         )
     }
+}
+
+// ---------------------------------------------------------------------------
+// Smooth height reveal + rotating chevron helpers
+// ---------------------------------------------------------------------------
+
+struct RevealHeight<'a> {
+    content: Element<'a, Message>,
+    progress: f32,
+}
+
+#[derive(Debug, Clone)]
+struct RevealHeightState;
+
+fn reveal_height<'a>(
+    content: impl Into<Element<'a, Message>>,
+    progress: f32,
+) -> Element<'a, Message> {
+    Element::new(RevealHeight {
+        content: content.into(),
+        progress: progress.clamp(0.0, 1.0),
+    })
+}
+
+impl<'a> Widget<Message, Theme, iced::Renderer> for RevealHeight<'a> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<RevealHeightState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(RevealHeightState)
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let child = self
+            .content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, &limits.loose());
+        let size = child.size();
+        let clip_h = (size.height * self.progress).max(0.0);
+        layout::Node::with_children(Size::new(size.width, clip_h), vec![child])
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if self.progress >= 0.99 {
+            if let Some(child) = layout.children().next() {
+                self.content
+                    .as_widget_mut()
+                    .operate(&mut tree.children[0], child, renderer, operation);
+            }
+        }
+    }
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if self.progress >= 0.99 {
+            if let Some(child) = layout.children().next() {
+                self.content.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    child,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+            }
+        }
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if self.progress < 0.99 {
+            return mouse::Interaction::None;
+        }
+        if let Some(child) = layout.children().next() {
+            self.content.as_widget().mouse_interaction(
+                &tree.children[0],
+                child,
+                cursor,
+                viewport,
+                renderer,
+            )
+        } else {
+            mouse::Interaction::None
+        }
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if bounds.height <= 0.5 {
+            return;
+        }
+        if let Some(clip) = bounds.intersection(viewport) {
+            if let Some(child) = layout.children().next() {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    renderer,
+                    theme,
+                    style,
+                    child,
+                    cursor,
+                    &clip,
+                );
+            }
+        }
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        if self.progress < 0.99 {
+            return None;
+        }
+        if let Some(child) = layout.children().next() {
+            self.content.as_widget_mut().overlay(
+                &mut tree.children[0],
+                child,
+                renderer,
+                viewport,
+                translation,
+            )
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChevronProgram {
+    color: Color,
+    angle: f32,
+    size: f32,
+}
+
+impl canvas::Program<Message> for ChevronProgram {
+    type State = ();
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
+        let scale = (self.size / 18.0).max(0.2);
+        let cos = self.angle.cos();
+        let sin = self.angle.sin();
+        let rotate = |x: f32, y: f32| {
+            let x = x * scale;
+            let y = y * scale;
+            Point::new(center.x + x * cos - y * sin, center.y + x * sin + y * cos)
+        };
+        let path = canvas::Path::new(|p| {
+            p.move_to(rotate(-5.0, -2.5));
+            p.line_to(rotate(0.0, 2.5));
+            p.line_to(rotate(5.0, -2.5));
+        });
+        frame.stroke(
+            &path,
+            canvas::Stroke::default()
+                .with_color(self.color)
+                .with_width((1.55 * scale).max(1.2))
+                .with_line_cap(canvas::LineCap::Round)
+                .with_line_join(canvas::LineJoin::Round),
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+fn rotating_chevron_icon(size: f32, color: Color, angle: f32) -> Element<'static, Message> {
+    canvas(ChevronProgram { color, angle, size })
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+fn chevron_button<'a>(
+    app: &'a App,
+    id: &str,
+    diameter: f32,
+    variant: ButtonKind,
+    enabled: bool,
+    active: bool,
+    angle: f32,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let glass = glass_mode(app);
+    let p = pulse(app, id);
+    let fg = if !enabled {
+        c(if glass {
+            t.glass.text_muted.with_alpha(0.45)
+        } else {
+            t.text_dim
+        })
+    } else if active {
+        c(t.accent)
+    } else {
+        button_text_color(app, variant, true)
+    };
+    let size = 17.0 + if glass && enabled { 1.5 * p } else { 0.0 };
+    let content = container(rotating_chevron_icon(size, fg, angle))
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill);
+    m_button(
+        app,
+        id,
+        variant,
+        iced::Padding::ZERO,
+        Length::Fixed(diameter),
+        Length::Fixed(diameter),
+        if enabled { message } else { None },
+        content.into(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -5020,10 +5452,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let now_t = anim(app, "mobile:nowplaying");
     let drag = app.anim_value("mobile:sheet-drag").max(0.0);
     if app.mobile_now_playing || now_t > 0.004 {
-        // Keep the layer count stable while dragging (adding/removing the dim
-        // layer mid-gesture would re-index the widget tree and reset the drag
-        // state). Alpha is simply zero until the sheet actually moves.
-        let alpha = (drag / total_h * 0.55).clamp(0.0, 0.55);
+        // Keep the layer count stable while dragging; backdrop dims with the
+        // open animation and drag progress.
+        let eased = crate::state::ease_out_cubic(now_t.clamp(0.0, 1.0));
+        let alpha = (eased * 0.42 + drag / total_h * 0.40).clamp(0.0, 0.68);
         layers.push(event_barrier(
             container(space())
                 .width(Fill)
@@ -5035,10 +5467,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     ..Default::default()
                 }),
         ));
-        let eased = crate::state::ease_out_cubic(now_t.clamp(0.0, 1.0));
-        let offset = (1.0 - eased) * 92.0 + drag;
+        let offset = (1.0 - eased) * total_h + drag;
         let sheet = now_playing_layer(app, eased, offset, total_h);
         layers.push(event_barrier(sheet));
+    }
+
+    let remote_t = anim(app, "mobile:remote");
+    let remote_drag = app.anim_value("mobile:sheet-drag").max(0.0);
+    if app.mobile_remote_open || remote_t > 0.004 {
+        let eased = crate::state::ease_out_cubic(remote_t.clamp(0.0, 1.0));
+        let alpha = (eased * 0.42 + remote_drag / total_h * 0.40).clamp(0.0, 0.68);
+        layers.push(event_barrier(
+            container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        0.0, 0.0, 0.0, alpha,
+                    ))),
+                    ..Default::default()
+                }),
+        ));
+        let offset = (1.0 - eased) * total_h + remote_drag;
+        layers.push(event_barrier(remote_overlay_layer(app, eased, offset, total_h)));
     }
 
     if app.mobile_context_menu.is_some() {
@@ -5177,8 +5628,15 @@ fn mobile_scene(app: &App) -> Element<'_, Message> {
     let mut body = column![].width(Fill).height(Fill);
     body = body.push(container(page).width(Fill).height(Fill));
     let remote_target = app.is_remote_target() && app.remote_client.connected;
-    if remote_target && !app.mobile_remote_open {
-        body = body.push(remote_device_pill(app));
+    let pill_t = if app.settings.animations_enabled {
+        crate::state::ease_out_cubic(anim(app, "mobile:pill").clamp(0.0, 1.0))
+    } else if remote_target && !app.mobile_remote_open {
+        1.0
+    } else {
+        0.0
+    };
+    if (remote_target && !app.mobile_remote_open) || pill_t > 0.004 {
+        body = body.push(reveal_height(remote_device_pill(app), pill_t));
     }
     let show_mini = !app.mobile_remote_open
         && (if remote_target {
@@ -5186,8 +5644,15 @@ fn mobile_scene(app: &App) -> Element<'_, Message> {
         } else {
             app.current.is_some()
         });
-    if show_mini {
-        body = body.push(mini_player(app));
+    let mini_t = if app.settings.animations_enabled {
+        crate::state::ease_out_cubic(anim(app, "mobile:mini").clamp(0.0, 1.0))
+    } else if show_mini {
+        1.0
+    } else {
+        0.0
+    };
+    if show_mini || mini_t > 0.004 {
+        body = body.push(reveal_height(mini_player(app), mini_t));
     }
     body = body.push(bottom_nav(app));
 
@@ -5211,9 +5676,6 @@ fn mobile_scene(app: &App) -> Element<'_, Message> {
 }
 
 fn mobile_route(app: &App) -> Element<'_, Message> {
-    if app.mobile_remote_open {
-        return remote_view(app);
-    }
     match &app.route {
         Route::Search => search_view(app),
         Route::Playlists => playlists_view(app),
@@ -6334,6 +6796,18 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
     for playlist in &app.playlists {
         let selected = app.selected_playlist.as_deref() == Some(playlist.id.as_str());
         let count = playlist.track_ids.len();
+        let expand_key = format!("playlist-expand-{}", playlist.id);
+        let expand_t = if app.anim_targets.contains_key(&expand_key)
+            || app.anim_values.contains_key(&expand_key)
+        {
+            app.anim_value(&expand_key).clamp(0.0, 1.0)
+        } else if selected {
+            1.0
+        } else {
+            0.0
+        };
+        let expanded = selected || expand_t > 0.004;
+        let eased_expand = crate::state::ease_out_cubic(expand_t);
         let name = fit_text(&playlist.name, content_w - 190.0, 15.0, mono);
         let header_row = row![
             container(icon(icons::LIST_MUSIC, 21.0, c(if glass { g.accent } else { t.border_bright })))
@@ -6382,15 +6856,14 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                     None
                 },
             ),
-            icon_button(
+            chevron_button(
                 app,
                 &format!("playlist-toggle-{}", playlist.id),
-                if selected { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN },
-                18.0,
                 40.0,
                 mode_variant(glass, selected, false),
                 true,
                 selected,
+                eased_expand * std::f32::consts::PI,
                 Some(Message::SelectPlaylist(if selected {
                     None
                 } else {
@@ -6403,7 +6876,8 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
         .width(Fill);
 
         let mut card = column![header_row].spacing(8).width(Fill);
-        if selected {
+        if expanded {
+            let mut expanded_col = column![].spacing(8).width(Fill);
             let playlist_actions = row![
                 action_button(
                     app,
@@ -6472,10 +6946,10 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .width(Fill)
             .wrap();
-            card = card.push(playlist_actions);
+            expanded_col = expanded_col.push(playlist_actions);
 
             if playlist.track_ids.is_empty() {
-                card = card.push(
+                expanded_col = expanded_col.push(
                     text(if glass {
                         "This playlist is empty. Long-press a track in Library to add it."
                     } else {
@@ -6693,8 +7167,9 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                         queue_entry_id: None,
                     },
                 );
-                card = card.push(row_el);
+                expanded_col = expanded_col.push(row_el);
             }
+            card = card.push(reveal_height(expanded_col, eased_expand));
         }
         let card: Element<'_, Message> = card.into();
         list = list.push(panel_surface(
@@ -8617,10 +9092,14 @@ fn now_playing_layer(
         .map(|value| value as f64)
         .unwrap_or(app.playback.position)
         .clamp(0.0, duration.max(0.0));
+    let full_art = (screen_w - 76.0).clamp(190.0, 300.0) * (0.90 + 0.10 * ease);
+    let panel_transition =
+        crate::state::ease_out_cubic(lyrics_t.max(queue_t).clamp(0.0, 1.0));
+    let compact_cap = (screen_w - 150.0).clamp(120.0, 230.0);
     let art_size = if compact {
-        68.0
+        68.0 + (compact_cap - 68.0) * (1.0 - panel_transition)
     } else {
-        (screen_w - 76.0).clamp(190.0, 300.0) * (0.90 + 0.10 * ease)
+        full_art
     };
     let meta_w = if compact {
         (screen_w - 44.0 - 68.0 - 12.0).max(120.0)
@@ -8944,17 +9423,37 @@ fn now_playing_layer(
     body = body.push(transport);
     body = body.push(actions);
     if queue_open || queue_t > 0.02 {
+        let progress = if app.settings.animations_enabled {
+            crate::state::ease_out_cubic(queue_t.clamp(0.0, 1.0))
+        } else {
+            1.0
+        };
         body = body.push(
-            container(queue_panel(app, queue_t))
-                .height(Fill)
-                .width(Fill),
+            container(reveal_height(
+                container(queue_panel(app, queue_t))
+                    .height(Fill)
+                    .width(Fill),
+                progress,
+            ))
+            .height(Fill)
+            .width(Fill),
         );
     }
     if lyrics_open || lyrics_t > 0.02 {
+        let progress = if app.settings.animations_enabled {
+            crate::state::ease_out_cubic(lyrics_t.clamp(0.0, 1.0))
+        } else {
+            1.0
+        };
         body = body.push(
-            container(lyrics_panel(app, lyrics_t))
-                .height(Fill)
-                .width(Fill),
+            container(reveal_height(
+                container(lyrics_panel(app, lyrics_t))
+                    .height(Fill)
+                    .width(Fill),
+                progress,
+            ))
+            .height(Fill)
+            .width(Fill),
         );
     }
 
@@ -9022,6 +9521,7 @@ fn now_playing_art<'a>(app: &'a App, track_id: Option<&str>, size: f32) -> Eleme
     let g = t.glass;
     let r = if glass { 26.0 } else { 0.0 };
     let handle = track_id.and_then(|id| app.thumbnails.get(id));
+    let art_opacity = cover_fade_opacity(app);
     let ratio = match handle {
         Some(iced::widget::image::Handle::Rgba { width, height, .. }) => {
             (*width as f32 / (*height).max(1) as f32).clamp(0.5, 2.4)
@@ -9039,6 +9539,7 @@ fn now_playing_art<'a>(app: &'a App, track_id: Option<&str>, size: f32) -> Eleme
             .height(Length::Fixed(frame_h))
             .content_fit(ContentFit::Fill)
             .border_radius(r)
+            .opacity(art_opacity)
             .into()
     } else {
         container(icon(
