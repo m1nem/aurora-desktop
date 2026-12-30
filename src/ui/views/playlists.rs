@@ -555,6 +555,16 @@ fn selected_playlist_view<'a>(
             Some(Message::PlayPlaylist(playlist.id.clone())),
         );
         right_children.push(play_all.into());
+        let shuffle = anim_pill_button(
+            app,
+            "playlist-shuffle-all",
+            if glass { "Shuffle" } else { "[ Shuffle ]" },
+            AnimButtonKind::Pill,
+            app.shuffle,
+            true,
+            Some(Message::MobilePlaylistPlayShuffle(playlist.id.clone())),
+        );
+        right_children.push(shuffle.into());
     }
     let sync = anim_pill_button(
         app,

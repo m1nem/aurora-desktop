@@ -146,6 +146,98 @@ pub struct QueueEntry {
     pub playlist_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueAdvance {
+    Track(usize),
+    ReplayCurrent,
+    Stop,
+}
+
+/// Builds a queue strictly from one playlist's ordered, playable entries.
+/// Legacy playlists without complete `entry_ids` are normalized deterministically
+/// so Play/Shuffle/click never silently build an empty queue.
+pub(crate) fn build_playlist_queue_entries(
+    playlist: &Playlist,
+    tracks: &[Track],
+    shuffle: bool,
+) -> Vec<QueueEntry> {
+    let mut normalized = playlist.clone();
+    normalized.normalize_entries();
+    let mut queue: Vec<QueueEntry> = normalized
+        .track_ids
+        .iter()
+        .enumerate()
+        .filter_map(|(index, track_id)| {
+            let track = tracks.iter().find(|track| &track.id == track_id)?;
+            if !is_playable(track) {
+                return None;
+            }
+            Some(QueueEntry {
+                entry_id: normalized
+                    .entry_ids
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{}:{index}:{track_id}", normalized.id)),
+                track_id: track_id.clone(),
+                playlist_id: Some(normalized.id.clone()),
+            })
+        })
+        .collect();
+    if shuffle && queue.len() > 1 {
+        use rand::seq::SliceRandom;
+        queue.shuffle(&mut rand::thread_rng());
+    }
+    queue
+}
+
+/// Resolves a playlist row's entry id (including legacy fallbacks) to the
+/// index in the normalized playlist.
+pub(crate) fn playlist_entry_index(playlist: &Playlist, entry_id: &str) -> Option<usize> {
+    let mut normalized = playlist.clone();
+    normalized.normalize_entries();
+    normalized
+        .entry_ids
+        .iter()
+        .position(|entry| entry == entry_id)
+        .or_else(|| playlist.entry_ids.iter().position(|entry| entry == entry_id))
+        .or_else(|| normalized.track_ids.iter().position(|track| track == entry_id))
+}
+
+/// Pure next/previous/repeat transition used by `step_queue`; unit tested for
+/// playlist boundaries and Repeat All/One/Off semantics.
+pub(crate) fn queue_advance(
+    current_index: Option<usize>,
+    len: usize,
+    direction: isize,
+    repeat: RepeatMode,
+    natural_end: bool,
+) -> QueueAdvance {
+    if len == 0 {
+        return QueueAdvance::Stop;
+    }
+    if natural_end && repeat == RepeatMode::One {
+        return QueueAdvance::ReplayCurrent;
+    }
+    match direction {
+        1 => match current_index {
+            Some(index) if index + 1 < len => QueueAdvance::Track(index + 1),
+            Some(_) if repeat == RepeatMode::All => QueueAdvance::Track(0),
+            Some(_) => QueueAdvance::Stop,
+            None => QueueAdvance::Track(0),
+        },
+        -1 => match current_index {
+            Some(index) if index > 0 => QueueAdvance::Track(index - 1),
+            Some(_) if repeat == RepeatMode::All => QueueAdvance::Track(len - 1),
+            Some(_) => QueueAdvance::Track(0),
+            None => QueueAdvance::Track(len - 1),
+        },
+        _ => match current_index {
+            Some(index) if index < len => QueueAdvance::Track(index),
+            _ => QueueAdvance::Track(0),
+        },
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PlaybackSnapshot {
     pub is_playing: bool,
@@ -1923,27 +2015,58 @@ impl App {
     }
 
     fn build_playlist_queue(&self, playlist: &Playlist) -> Vec<QueueEntry> {
-        let by_id: HashMap<&str, &Track> = self
-            .tracks
+        build_playlist_queue_entries(playlist, &self.tracks, false)
+    }
+
+    fn play_playlist_internal(
+        &mut self,
+        playlist_id: &str,
+        shuffle: bool,
+        entry_id: Option<&str>,
+    ) -> Task<Message> {
+        let Some(playlist) = self
+            .playlists
             .iter()
-            .map(|track| (track.id.as_str(), track))
-            .collect();
-        playlist
-            .entry_ids
-            .iter()
-            .zip(playlist.track_ids.iter())
-            .filter(|(_, track_id)| {
-                by_id
-                    .get(track_id.as_str())
-                    .map(|track| is_playable(track))
-                    .unwrap_or(false)
-            })
-            .map(|(entry_id, track_id)| QueueEntry {
-                entry_id: entry_id.clone(),
-                track_id: track_id.clone(),
-                playlist_id: Some(playlist.id.clone()),
-            })
-            .collect()
+            .find(|playlist| playlist.id == playlist_id)
+            .cloned()
+        else {
+            return Task::none();
+        };
+        let queue = build_playlist_queue_entries(&playlist, &self.tracks, shuffle);
+        if queue.is_empty() {
+            let message = format!(
+                "Playlist '{}' is empty or has no playable tracks.",
+                playlist.name
+            );
+            self.playlist_notice = Some(message.clone());
+            self.push_toast(message);
+            return Task::none();
+        }
+        let mut normalized = playlist.clone();
+        normalized.normalize_entries();
+        let mut queue_index = 0usize;
+        if let Some(entry_id) = entry_id {
+            let resolved_entry_id = if let Some(index) = playlist_entry_index(&playlist, entry_id) {
+                normalized.entry_ids.get(index).cloned()
+            } else {
+                None
+            };
+            if let Some(resolved) = resolved_entry_id {
+                if let Some(index) = queue.iter().position(|entry| entry.entry_id == resolved) {
+                    queue_index = index;
+                }
+            } else if let Some(index) = queue.iter().position(|entry| entry.entry_id == entry_id) {
+                queue_index = index;
+            }
+        }
+        let entry = queue[queue_index].clone();
+        self.queue = queue;
+        self.queue_playlist_id = Some(playlist.id.clone());
+        self.shuffle = shuffle;
+        self.current_entry_id = Some(entry.entry_id.clone());
+        self.rebuild_play_order();
+        let task = self.start_queue_entry(entry);
+        Task::batch([self.spawn_library_save(), task])
     }
 
     fn rebuild_play_order(&mut self) {
@@ -2511,49 +2634,50 @@ impl App {
         Task::batch([play_task, cover_task, thumb_task, save_task, lyrics_task])
     }
 
+    fn stop_queue_at_end(&mut self, natural_end: bool) {
+        let _ = audio_stop_send(&self.audio);
+        self.play_in_flight = false;
+        self.engine_loaded_track_id = None;
+        self.playback.is_playing = false;
+        if natural_end {
+            self.playback.ended = true;
+        } else {
+            self.playback.ended = false;
+            self.playback.position = 0.0;
+        }
+        self.media.set_playback("stopped", 0.0);
+    }
+
     fn step_queue(&mut self, direction: isize, natural_end: bool) -> Task<Message> {
         if self.queue.is_empty() {
             return Task::none();
         }
-        if natural_end && self.repeat == RepeatMode::One {
-            return self.replay_current();
-        }
-        let order = if self.shuffle && !self.play_order.is_empty() {
+        let use_play_order = self.shuffle && !self.play_order.is_empty();
+        let order = if use_play_order {
             &self.play_order
         } else {
             &self.queue
         };
         let len = order.len();
-        if len == 0 {
-            return Task::none();
-        }
         let current_index = self
             .current_entry_id
             .as_ref()
             .and_then(|id| order.iter().position(|entry| &entry.entry_id == id));
-        let next_index = match (current_index, direction) {
-            (Some(index), 1) => {
-                if index + 1 < len {
-                    index + 1
-                } else if self.repeat == RepeatMode::All {
-                    0
-                } else {
-                    self.playback.is_playing = false;
-                    self.media.set_playback("stopped", 0.0);
-                    return Task::none();
-                }
+        match queue_advance(current_index, len, direction, self.repeat, natural_end) {
+            QueueAdvance::ReplayCurrent => self.replay_current(),
+            QueueAdvance::Stop => {
+                self.stop_queue_at_end(natural_end);
+                Task::none()
             }
-            (Some(index), -1) => index.saturating_sub(1),
-            (None, 1) => 0,
-            (None, _) => len - 1,
-            _ => 0,
-        };
-        let entry = if self.shuffle && !self.play_order.is_empty() {
-            self.play_order[next_index].clone()
-        } else {
-            self.queue[next_index].clone()
-        };
-        self.start_queue_entry(entry)
+            QueueAdvance::Track(next_index) => {
+                let entry = if use_play_order {
+                    self.play_order[next_index].clone()
+                } else {
+                    self.queue[next_index].clone()
+                };
+                self.start_queue_entry(entry)
+            }
+        }
     }
 
     fn next_track(&mut self) -> Task<Message> {
@@ -3177,48 +3301,20 @@ impl App {
                         .iter()
                         .find(|p| p.id == playlist_id)
                         .and_then(|playlist| {
-                            playlist
-                                .entry_ids
-                                .iter()
-                                .zip(playlist.track_ids.iter())
-                                .find(|(entry, _)| *entry == &entry_id)
-                                .map(|(_, track_id)| track_id.clone())
-                                .or_else(|| {
-                                    playlist
-                                        .track_ids
-                                        .get(
-                                            playlist
-                                                .entry_ids
-                                                .iter()
-                                                .position(|entry| entry == &entry_id)
-                                                .unwrap_or(usize::MAX),
-                                        )
-                                        .cloned()
-                                })
+                            playlist_entry_index(playlist, &entry_id).and_then(|index| {
+                                playlist.track_ids.get(index).cloned()
+                            })
                         });
-                    return track_id
-                        .map(|id| self.remote_play_track_by_id(&id))
-                        .unwrap_or_else(Task::none);
+                    return self.send_remote_command(
+                        "play_playlist_track_id",
+                        Some(serde_json::json!({
+                            "playlist_id": playlist_id,
+                            "entry_id": entry_id,
+                            "track_id": track_id,
+                        })),
+                    );
                 }
-                let Some(playlist) = self.playlists.iter().find(|p| p.id == playlist_id).cloned()
-                else {
-                    return Task::none();
-                };
-                let queue = self.build_playlist_queue(&playlist);
-                if queue.is_empty() {
-                    return Task::none();
-                }
-                let Some(entry) = queue
-                    .iter()
-                    .find(|entry| entry.entry_id == entry_id)
-                    .cloned()
-                else {
-                    return Task::none();
-                };
-                self.queue = queue;
-                self.queue_playlist_id = Some(playlist_id);
-                self.rebuild_play_order();
-                self.start_queue_entry(entry)
+                self.play_playlist_internal(&playlist_id, false, Some(&entry_id))
             }
             Message::PlayPlaylist(playlist_id) => {
                 if self.is_remote_target() {
@@ -3227,18 +3323,7 @@ impl App {
                         Some(Value::String(playlist_id)),
                     );
                 }
-                let Some(playlist) = self.playlists.iter().find(|p| p.id == playlist_id).cloned()
-                else {
-                    return Task::none();
-                };
-                let queue = self.build_playlist_queue(&playlist);
-                let Some(first) = queue.first().cloned() else {
-                    return Task::none();
-                };
-                self.queue = queue;
-                self.queue_playlist_id = Some(playlist_id);
-                self.rebuild_play_order();
-                self.start_queue_entry(first)
+                self.play_playlist_internal(&playlist_id, false, None)
             }
             Message::PlayPause => self.toggle_playback(),
             Message::Next => self.next_track(),
@@ -5839,11 +5924,14 @@ impl App {
                 }
             }
             Message::MobilePlaylistPlayShuffle(playlist_id) => {
-                self.shuffle = true;
+                if self.is_remote_target() {
+                    return self.send_remote_command(
+                        "shuffle_playlist_id",
+                        Some(Value::String(playlist_id)),
+                    );
+                }
                 self.sync_ui_anim_targets(false);
-                let save = self.spawn_library_save();
-                let play = self.update(Message::PlayPlaylist(playlist_id));
-                Task::batch([save, play])
+                self.play_playlist_internal(&playlist_id, true, None)
             }
             Message::MobilePlaylistAddToQueue(playlist_id) => {
                 let Some(playlist) = self
@@ -6473,7 +6561,22 @@ impl App {
             RemoteCommand::PlayTrackId(id) => self.play_track_by_id(&id),
             RemoteCommand::PlayNextId(id) => self.push_queue_entry(&id, true),
             RemoteCommand::EnqueueId(id) => self.push_queue_entry(&id, false),
-            RemoteCommand::PlayPlaylistId(id) => self.update(Message::PlayPlaylist(id)),
+            RemoteCommand::PlayPlaylistId(id) => self.play_playlist_internal(&id, false, None),
+            RemoteCommand::ShufflePlaylistId(id) => self.play_playlist_internal(&id, true, None),
+            RemoteCommand::PlayPlaylistTrackId {
+                playlist_id,
+                entry_id,
+                track_id,
+            } => {
+                let exists = self.playlists.iter().any(|playlist| playlist.id == playlist_id);
+                if exists {
+                    self.play_playlist_internal(&playlist_id, false, Some(&entry_id))
+                } else if let Some(track_id) = track_id {
+                    self.play_track_by_id(&track_id)
+                } else {
+                    Task::none()
+                }
+            }
             RemoteCommand::RemoveQueueIndex(index) => {
                 if index < self.queue.len() {
                     self.queue.remove(index);
@@ -9469,6 +9572,93 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod playlist_queue_tests {
+    use super::*;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.to_string(),
+            title: format!("Song {id}"),
+            author: "Artist".to_string(),
+            album: None,
+            duration: 120,
+            thumbnail: String::new(),
+            url: "/tmp/song.mp3".to_string(),
+            file_path: Some("/tmp/song.mp3".to_string()),
+            source: "local".to_string(),
+            cloud_url: None,
+            external_uri: None,
+            file_size: None,
+            uploaded_at: None,
+        }
+    }
+
+    fn playlist(track_ids: &[&str]) -> Playlist {
+        Playlist {
+            id: "pl".to_string(),
+            name: "Playlist".to_string(),
+            track_ids: track_ids.iter().map(|id| id.to_string()).collect(),
+            entry_ids: Vec::new(),
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn playlist_queue_play_click_shuffle_are_scoped_to_playlist_only() {
+        let tracks = vec![
+            track("lib-a"),
+            track("p1"),
+            track("lib-b"),
+            track("p2"),
+            track("p3"),
+        ];
+        let pl = playlist(&["p1", "p2", "p3"]);
+        let ordered = build_playlist_queue_entries(&pl, &tracks, false);
+        assert_eq!(
+            ordered.iter().map(|e| e.track_id.as_str()).collect::<Vec<_>>(),
+            vec!["p1", "p2", "p3"]
+        );
+        assert!(ordered.iter().all(|e| e.playlist_id.as_deref() == Some("pl")));
+        // Play starts at index 0.
+        assert_eq!(ordered[0].track_id, "p1");
+        // Clicking a mid-playlist entry resolves to the same queue index.
+        let mid_id = ordered[1].entry_id.clone();
+        assert_eq!(playlist_entry_index(&pl, &mid_id), Some(1));
+        assert_eq!(ordered[1].track_id, "p2");
+        // Legacy entry id fallback (empty entry_ids normalized) still resolves.
+        let legacy = playlist(&["p1", "p2", "p3"]);
+        let click = build_playlist_queue_entries(&legacy, &tracks, false);
+        let clicked = click[2].clone();
+        assert_eq!(playlist_entry_index(&legacy, &clicked.entry_id), Some(2));
+        // Shuffle contains only playlist tracks, same count, no library leaks.
+        let shuffled = build_playlist_queue_entries(&pl, &tracks, true);
+        assert_eq!(shuffled.len(), 3);
+        let mut ids: Vec<&str> = shuffled.iter().map(|e| e.track_id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["p1", "p2", "p3"]);
+    }
+
+    #[test]
+    fn queue_boundaries_repeat_all_one_and_off() {
+        let pl_queue = ["p1", "p2", "p3"];
+        let len = pl_queue.len();
+        // Next/Prev boundaries with Repeat All wrap within the playlist.
+        assert_eq!(queue_advance(Some(0), len, 1, RepeatMode::Off, false), QueueAdvance::Track(1));
+        assert_eq!(queue_advance(Some(2), len, 1, RepeatMode::All, false), QueueAdvance::Track(0));
+        assert_eq!(queue_advance(Some(0), len, -1, RepeatMode::All, false), QueueAdvance::Track(2));
+        assert_eq!(queue_advance(Some(1), len, -1, RepeatMode::Off, false), QueueAdvance::Track(0));
+        // Repeat Off stops at end instead of leaking into Library.
+        assert_eq!(queue_advance(Some(2), len, 1, RepeatMode::Off, false), QueueAdvance::Stop);
+        assert_eq!(queue_advance(Some(2), len, 1, RepeatMode::Off, true), QueueAdvance::Stop);
+        // Repeat One replays the current playlist track on natural end only.
+        assert_eq!(queue_advance(Some(1), len, 1, RepeatMode::One, true), QueueAdvance::ReplayCurrent);
+        assert_eq!(queue_advance(Some(1), len, 1, RepeatMode::One, false), QueueAdvance::Track(2));
+        // Empty queue never indexes.
+        assert_eq!(queue_advance(None, 0, 1, RepeatMode::All, true), QueueAdvance::Stop);
+    }
+}
 
 #[cfg(test)]
 mod mobile_playlist_tests {

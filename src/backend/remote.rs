@@ -164,6 +164,12 @@ pub enum RemoteCommand {
     PlayNextId(String),
     EnqueueId(String),
     PlayPlaylistId(String),
+    ShufflePlaylistId(String),
+    PlayPlaylistTrackId {
+        playlist_id: String,
+        entry_id: String,
+        track_id: Option<String>,
+    },
     RemoveQueueIndex(usize),
     ClearQueue,
     PlayYoutube {
@@ -1331,6 +1337,36 @@ fn parse_control(request: &RemoteControlRequest) -> Result<RemoteCommand, String
         "play_next_id" => Ok(RemoteCommand::PlayNextId(value_string()?)),
         "enqueue_id" => Ok(RemoteCommand::EnqueueId(value_string()?)),
         "play_playlist_id" => Ok(RemoteCommand::PlayPlaylistId(value_string()?)),
+        "shuffle_playlist_id" | "play_playlist_shuffle" => {
+            Ok(RemoteCommand::ShufflePlaylistId(value_string()?))
+        }
+        "play_playlist_track_id" => {
+            let value = request
+                .value
+                .as_ref()
+                .ok_or_else(|| "missing playlist track payload".to_string())?;
+            let playlist_id = value
+                .get("playlist_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let entry_id = value
+                .get("entry_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if playlist_id.trim().is_empty() {
+                return Err("play_playlist_track_id requires playlist_id".to_string());
+            }
+            Ok(RemoteCommand::PlayPlaylistTrackId {
+                playlist_id,
+                entry_id,
+                track_id: value
+                    .get("track_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
+        }
         "remove_queue_index" => Ok(RemoteCommand::RemoveQueueIndex(
             value_f64()?.max(0.0) as usize,
         )),
