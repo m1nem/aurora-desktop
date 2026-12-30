@@ -7270,6 +7270,36 @@ fn settings_view(app: &App) -> Element<'_, Message> {
                     lyrics_enabled,
                     Message::TogglePlugin(PluginKind::LyricsOverlay),
                 ),
+                toggle_row(
+                    "Save album cover cache",
+                    "cached locally until cleared",
+                    "toggle-save-cover-cache",
+                    app.settings.save_album_cover_cache,
+                    Message::SetSaveAlbumCoverCache(!app.settings.save_album_cover_cache),
+                ),
+                row![
+                    text(format!(
+                        "Album cover cache: {}",
+                        crate::backend::storage::cover_cache::format_cover_cache_stats(app.cover_cache_stats)
+                    ))
+                    .size(if glass { 11.0 } else { 10.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted }))
+                    .width(Fill),
+                    action_button(
+                        app,
+                        "settings-clear-cover-cache",
+                        Some(icons::TRASH),
+                        if glass { "Clear" } else { "[ CLEAR ]" },
+                        mode_variant(glass, false, false),
+                        Length::Shrink,
+                        true,
+                        Some(Message::ClearAlbumCoverCache),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Fill),
                 container(
                     column![
                         text(if glass { "App data" } else { "> APP DATA" })

@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
+pub mod cover_cache;
 pub mod paths;
+pub use cover_cache::*;
 
 /// Sanitizes a user-provided file name. Never returns a path separator.
 pub fn safe_file_name(name: &str, fallback: &str) -> String {

@@ -26,21 +26,41 @@ pub struct AppPaths {
     pub bin_dir: PathBuf,
     pub backups_dir: PathBuf,
     pub logs_dir: PathBuf,
+    pub cover_cache_dir: PathBuf,
 }
 
 impl AppPaths {
     pub fn new() -> AppResult<Self> {
-        let root = match std::env::var_os("AURORA_APP_DATA_DIR") {
-            Some(value) if !value.is_empty() => PathBuf::from(value),
-            _ => dirs::data_dir()
+        let env_root = std::env::var_os("AURORA_APP_DATA_DIR").filter(|value| !value.is_empty());
+        let root = match env_root {
+            Some(value) => PathBuf::from(value),
+            None => dirs::data_dir()
                 .ok_or_else(|| AppError::internal("Could not determine the user data directory."))?
                 .join("aurora-desktop"),
         };
-
-        Self::from_root(root)
+        #[cfg(target_os = "android")]
+        let cover_cache_dir = root
+            .parent()
+            .map(|files_dir| files_dir.join("cover_cache"))
+            .unwrap_or_else(|| root.join("cover_cache"));
+        #[cfg(not(target_os = "android"))]
+        let cover_cache_dir = if std::env::var_os("AURORA_APP_DATA_DIR").is_some() {
+            root.join("cover_cache")
+        } else {
+            dirs::cache_dir()
+                .unwrap_or_else(|| root.clone())
+                .join("auroramp")
+                .join("covers")
+        };
+        Self::from_roots(root, cover_cache_dir)
     }
 
     pub fn from_root(root: PathBuf) -> AppResult<Self> {
+        let cover_cache_dir = root.join("cover_cache");
+        Self::from_roots(root, cover_cache_dir)
+    }
+
+    fn from_roots(root: PathBuf, cover_cache_dir: PathBuf) -> AppResult<Self> {
         let paths = Self {
             db_file: root.join("aurora.db"),
             media_dir: root.join("media"),
@@ -50,6 +70,7 @@ impl AppPaths {
             bin_dir: root.join("bin"),
             backups_dir: root.join("backups"),
             logs_dir: root.join("logs"),
+            cover_cache_dir,
             data_dir: root,
         };
         paths.ensure()?;
@@ -66,6 +87,7 @@ impl AppPaths {
             &self.bin_dir,
             &self.backups_dir,
             &self.logs_dir,
+            &self.cover_cache_dir,
         ] {
             std::fs::create_dir_all(dir)?;
             restrict_permissions(dir)?;

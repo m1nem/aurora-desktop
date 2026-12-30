@@ -613,6 +613,25 @@ mod tests {
 
 /// Builds a pre-blurred glass backdrop from an image file. Called only when the
 /// active track changes, never per frame.
+pub fn blurred_cover_bytes(bytes: &[u8], tint: iced::Color) -> Option<iced::widget::image::Handle> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let small = image.thumbnail(64, 64).to_rgba8();
+    let (w, h) = small.dimensions();
+    let mut rgba = small.into_raw();
+    let [tr, tg, tb, _] = tint.into_rgba8();
+    let tint_amount = 0.42f32;
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = (px[0] as f32 * (1.0 - tint_amount) + tr as f32 * tint_amount) as u8;
+        px[1] = (px[1] as f32 * (1.0 - tint_amount) + tg as f32 * tint_amount) as u8;
+        px[2] = (px[2] as f32 * (1.0 - tint_amount) + tb as f32 * tint_amount) as u8;
+        px[3] = 255;
+    }
+    let blurred = image::imageops::blur(&image::RgbaImage::from_raw(w, h, rgba)?, 6.0);
+    let big = image::imageops::resize(&blurred, 320, 320, image::imageops::FilterType::Triangle);
+    let (bw, bh) = big.dimensions();
+    Some(iced::widget::image::Handle::from_rgba(bw, bh, big.into_raw()))
+}
+
 pub fn blurred_cover(path: &std::path::Path, tint: iced::Color) -> Option<iced::widget::image::Handle> {
     let image = image::open(path).ok()?;
     let small = image.thumbnail(64, 64).to_rgba8();

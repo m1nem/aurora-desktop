@@ -127,6 +127,8 @@ pub struct AppSettings {
     pub remote_pc_token: String,
     #[serde(default)]
     pub remote_pc_hostname: String,
+    #[serde(default = "default_true")]
+    pub save_album_cover_cache: bool,
 }
 
 fn default_discord_mode() -> String {
@@ -185,6 +187,7 @@ impl Default for AppSettings {
             remote_pc_address: String::new(),
             remote_pc_token: String::new(),
             remote_pc_hostname: String::new(),
+            save_album_cover_cache: true,
         }
     }
 }

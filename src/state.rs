@@ -780,6 +780,7 @@ pub struct App {
     pub cover_track_id: Option<String>,
     pub thumbnails: HashMap<String, ImageHandle>,
     pub thumbnails_requested: HashSet<String>,
+    pub cover_cache_stats: crate::backend::storage::cover_cache::CoverCacheStats,
     pub onboarding: Option<OnboardingState>,
     pub changelog: ChangelogState,
     pub equalizer_open: bool,
@@ -1165,6 +1166,9 @@ pub enum Message {
     MobileCsvDownloadResult { video_id: String, result: Result<Track, String> },
     MobileCsvDownloadFinished { cancelled: bool },
     ToggleLanRemote,
+    SetSaveAlbumCoverCache(bool),
+    ClearAlbumCoverCache,
+    CoverCacheCleared(Result<crate::backend::storage::cover_cache::CoverCacheStats, String>),
     MobileOpenRemote,
     MobileCloseRemote,
     RemoteDiscover,
@@ -1346,6 +1350,7 @@ impl App {
             cover_track_id: None,
             thumbnails: HashMap::new(),
             thumbnails_requested: HashSet::new(),
+            cover_cache_stats: crate::backend::storage::cover_cache::CoverCacheStats::default(),
             onboarding: None,
             changelog: ChangelogState::default(),
             equalizer_open: false,
@@ -2601,14 +2606,35 @@ impl App {
         } else {
             let track_id = track.id.clone();
             let source = path.clone();
-            let cache = self.paths.data_dir.join("cover-cache");
+            let cache_dir = self.paths.cover_cache_dir.clone();
+            let legacy_dir = self.paths.data_dir.join("cover-cache");
+            let save_enabled = self.settings.save_album_cover_cache;
             let tint = self.tokens.bg;
             Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
-                        let cover = extract_cover(&source, &cache, &track_id)?;
-                        let blurred = crate::theme::blurred_cover(&cover, tint.into_color())?;
-                        let actual = image::open(&cover)
+                        use crate::backend::storage::cover_cache;
+                        let mut bytes = cover_cache::load_cover_bytes(&cache_dir, &track_id);
+                        if bytes.is_none() {
+                            if let Some(legacy) = legacy_cover_path(&legacy_dir, &track_id) {
+                                bytes = std::fs::read(&legacy).ok();
+                            }
+                        }
+                        if bytes.is_none() {
+                            bytes = extract_embedded_cover_bytes(&source);
+                        }
+                        let bytes = bytes?;
+                        if save_enabled && cover_cache::cover_cache_path(&cache_dir, &track_id).is_none() {
+                            let _ = cover_cache::store_cover_bytes(
+                                &cache_dir,
+                                &track_id,
+                                &bytes,
+                                true,
+                                512,
+                            );
+                        }
+                        let blurred = crate::theme::blurred_cover_bytes(&bytes, tint.into_color())?;
+                        let actual = image::load_from_memory(&bytes)
                             .ok()
                             .map(|image| {
                                 let thumb = image.thumbnail(256, 256).to_rgba8();
@@ -3138,6 +3164,10 @@ impl App {
                 );
                 self.tracks = data.library.tracks;
                 self.playlists = data.library.playlists;
+                self.cover_cache_stats =
+                    crate::backend::storage::cover_cache::cover_cache_stats(
+                        &self.paths.cover_cache_dir,
+                    );
                 self.volume = data.library.volume;
                 self.shuffle = data.library.shuffle;
                 self.repeat = RepeatMode::from_str(&data.library.repeat_mode);
@@ -3174,6 +3204,7 @@ impl App {
 
                 let mut tasks = Vec::new();
                 if self.onboarding.is_some() { tasks.push(self.refresh_audio_devices_internal()); }
+                tasks.push(self.load_cached_covers_task());
                 tasks.push(self.fetch_thumbnails_task());
                 // Fetch changelog if auto-opened.
                 if self.changelog.open {
@@ -3261,19 +3292,42 @@ impl App {
                 Task::none()
             }
             Message::ThumbnailsLoaded(items) => {
+                let save_enabled = self.settings.save_album_cover_cache;
+                let cache_dir = self.paths.cover_cache_dir.clone();
+                let mut wrote_any = false;
                 for (id, handle) in items {
                     let is_current = self
                         .current
                         .as_ref()
                         .map(|track| track.id == id)
                         .unwrap_or(false);
+                    if save_enabled
+                        && crate::backend::storage::cover_cache::cover_cache_path(&cache_dir, &id)
+                            .is_none()
+                    {
+                        if crate::backend::storage::cover_cache::store_cover_handle(
+                            &cache_dir,
+                            &id,
+                            &handle,
+                            true,
+                            512,
+                        )
+                        .is_some()
+                        {
+                            wrote_any = true;
+                        }
+                    }
                     if is_current {
-                        if let Some(path) = save_cover_handle(&self.paths, &id, &handle) {
+                        if let Some(path) = cached_cover_path(&self.paths, &id) {
                             self.media
                                 .set_artwork(Some(path.to_string_lossy().as_ref()));
                         }
                     }
                     self.thumbnails.insert(id, handle);
+                }
+                if save_enabled && (wrote_any || !self.thumbnails.is_empty()) {
+                    self.cover_cache_stats =
+                        crate::backend::storage::cover_cache::cover_cache_stats(&cache_dir);
                 }
                 Task::none()
             }
@@ -3920,6 +3974,49 @@ impl App {
                 self.now_ms = now_ms();
                 self.spawn_library_save()
             }
+            Message::SetSaveAlbumCoverCache(enabled) => {
+                self.settings.save_album_cover_cache = enabled;
+                self.push_toast(if enabled {
+                    "Album cover cache enabled.".to_string()
+                } else {
+                    "Album cover cache disabled; new covers stay in memory only.".to_string()
+                });
+                let save = self.spawn_settings_save();
+                let backfill = if enabled {
+                    self.fetch_thumbnails_task()
+                } else {
+                    Task::none()
+                };
+                Task::batch([save, backfill])
+            }
+            Message::ClearAlbumCoverCache => {
+                let dir = self.paths.cover_cache_dir.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            crate::backend::storage::cover_cache::clear_cover_cache(&dir)
+                        })
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string()))
+                    },
+                    Message::CoverCacheCleared,
+                )
+            }
+            Message::CoverCacheCleared(result) => {
+                match result {
+                    Ok(stats) => {
+                        self.cover_cache_stats = stats;
+                        self.push_toast(format!(
+                            "Album cover cache cleared ({}).",
+                            crate::backend::storage::cover_cache::format_cover_cache_stats(stats)
+                        ));
+                    }
+                    Err(error) => {
+                        self.push_toast(format!("Could not clear cover cache: {error}"));
+                    }
+                }
+                Task::none()
+            }
             Message::OpenOnboarding => {
                 self.clear_hover_targets();
                 self.onboarding = Some(OnboardingState::default());
@@ -4003,6 +4100,12 @@ impl App {
                         if let Some(path) = cached_cover_path(&self.paths, &track.id) {
                             self.media
                                 .set_artwork(Some(path.to_string_lossy().as_ref()));
+                        }
+                        if self.settings.save_album_cover_cache {
+                            self.cover_cache_stats =
+                                crate::backend::storage::cover_cache::cover_cache_stats(
+                                    &self.paths.cover_cache_dir,
+                                );
                         }
                     }
                     if self.overlay_glass_active() {
@@ -5402,6 +5505,26 @@ impl App {
                             })
                         });
                         if current_key.as_deref() == Some(key.as_str()) {
+                            let track_id = key
+                                .rsplit_once(':')
+                                .map(|(id, _)| id.to_string())
+                                .unwrap_or_else(|| key.clone());
+                            if self.settings.save_album_cover_cache {
+                                let stored = crate::backend::storage::cover_cache::store_cover_bytes(
+                                    &self.paths.cover_cache_dir,
+                                    &track_id,
+                                    &bytes,
+                                    true,
+                                    512,
+                                );
+                                if stored.is_some() {
+                                    self.cover_cache_stats =
+                                        crate::backend::storage::cover_cache::cover_cache_stats(
+                                            &self.paths.cover_cache_dir,
+                                        );
+                                }
+                            }
+                            self.thumbnails.insert(track_id, handle.clone());
                             self.remote_client.artwork = Some(handle);
                             self.remote_client.artwork_key = Some(key);
                         }
@@ -7980,23 +8103,162 @@ impl App {
         )
     }
 
-    fn fetch_thumbnails_task(&mut self) -> Task<Message> {
-        let recent: Vec<(String, String)> = self
+    fn load_cached_covers_task(&mut self) -> Task<Message> {
+        use crate::backend::storage::cover_cache;
+        let cache_dir = self.paths.cover_cache_dir.clone();
+        let legacy_dir = self.paths.data_dir.join("cover-cache");
+        let save_enabled = self.settings.save_album_cover_cache;
+        let entries: Vec<(String, PathBuf, bool)> = self
             .tracks
             .iter()
-            .rev()
-            .filter(|t| !t.thumbnail.trim().is_empty() && t.thumbnail.starts_with("http"))
-            .take(12)
-            .chain(
-                self.tracks
-                    .iter()
-                    .filter(|t| !t.thumbnail.trim().is_empty() && t.thumbnail.starts_with("http"))
-                    .take(8),
-            )
-            .filter(|t| !self.thumbnails_requested.contains(&t.id))
-            .map(|t| (t.id.clone(), t.thumbnail.clone()))
+            .filter(|track| !self.thumbnails.contains_key(&track.id))
+            .filter_map(|track| {
+                if let Some(path) = cover_cache::cover_cache_path(&cache_dir, &track.id) {
+                    Some((track.id.clone(), path, false))
+                } else if let Some(path) = legacy_cover_path(&legacy_dir, &track.id) {
+                    Some((track.id.clone(), path, true))
+                } else {
+                    None
+                }
+            })
             .collect();
-        self.thumbnail_urls_task(recent)
+        if entries.is_empty() {
+            return Task::none();
+        }
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let mut results = Vec::new();
+                    for (id, path, legacy) in entries {
+                        let Ok(bytes) = std::fs::read(&path) else { continue };
+                        if legacy && save_enabled {
+                            let _ = cover_cache::store_cover_bytes(
+                                &cache_dir, &id, &bytes, true, 512,
+                            );
+                        }
+                        let Ok(image) = image::load_from_memory(&bytes) else { continue };
+                        let thumb = image.thumbnail(256, 256).to_rgba8();
+                        let (w, h) = thumb.dimensions();
+                        results.push((id, ImageHandle::from_rgba(w, h, thumb.into_raw())));
+                    }
+                    results
+                })
+                .await
+                .unwrap_or_default()
+            },
+            Message::ThumbnailsLoaded,
+        )
+    }
+
+    /// Lazily backfills missing covers for the whole library without playing
+    /// tracks: local embedded tags first, then YouTube thumbnail URLs with
+    /// bounded concurrency. Honours `save_album_cover_cache`.
+    fn fetch_thumbnails_task(&mut self) -> Task<Message> {
+        use crate::backend::storage::cover_cache;
+        let cache_dir = self.paths.cover_cache_dir.clone();
+        let legacy_dir = self.paths.data_dir.join("cover-cache");
+        let save_enabled = self.settings.save_album_cover_cache;
+        let mut local: Vec<(String, PathBuf, String)> = Vec::new();
+        let mut remote: Vec<(String, String)> = Vec::new();
+        for track in &self.tracks {
+            if self.thumbnails.contains_key(&track.id)
+                || self.thumbnails_requested.contains(&track.id)
+                || cover_cache::cover_cache_path(&cache_dir, &track.id).is_some()
+                || legacy_cover_path(&legacy_dir, &track.id).is_some()
+            {
+                continue;
+            }
+            let local_path = resolve_track_path(&self.paths, track);
+            let url = track.thumbnail.clone();
+            if let Some(path) = local_path {
+                local.push((track.id.clone(), path, url));
+            } else if url.starts_with("http") {
+                remote.push((track.id.clone(), url));
+            }
+        }
+        if local.is_empty() && remote.is_empty() {
+            return Task::none();
+        }
+        self.thumbnails_requested.extend(local.iter().map(|(id, _, _)| id.clone()));
+        self.thumbnails_requested.extend(remote.iter().map(|(id, _)| id.clone()));
+        Task::perform(
+            async move {
+                let mut results: Vec<(String, ImageHandle)> = Vec::new();
+                if !local.is_empty() {
+                    let cache_dir_local = cache_dir.clone();
+                    let local_result = tokio::task::spawn_blocking(move || {
+                        let mut found = Vec::new();
+                        let mut fallback_urls = Vec::new();
+                        for (id, path, url) in local {
+                            if let Some(raw) = extract_embedded_cover_bytes(&path) {
+                                if save_enabled {
+                                    let _ = cover_cache::store_cover_bytes(
+                                        &cache_dir_local, &id, &raw, true, 512,
+                                    );
+                                }
+                                if let Ok(image) = image::load_from_memory(&raw) {
+                                    let thumb = image.thumbnail(256, 256).to_rgba8();
+                                    let (w, h) = thumb.dimensions();
+                                    found.push((id, ImageHandle::from_rgba(w, h, thumb.into_raw())));
+                                    continue;
+                                }
+                            }
+                            if url.starts_with("http") && !url.is_empty() {
+                                fallback_urls.push((id, url));
+                            }
+                        }
+                        (found, fallback_urls)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    results.extend(local_result.0);
+                    remote.extend(local_result.1);
+                }
+                if !remote.is_empty() {
+                    if let Ok(client) = reqwest::Client::builder()
+                        .timeout(Duration::from_secs(10))
+                        .build()
+                    {
+                        use futures_util::StreamExt;
+                        let cache_dir_remote = cache_dir.clone();
+                        let stream = futures_util::stream::iter(remote.into_iter().map(|(id, url)| {
+                            let client = client.clone();
+                            let cache_dir = cache_dir_remote.clone();
+                            async move {
+                                let fetch_url = if cfg!(target_os = "android")
+                                    && (url.starts_with("https://i.ytimg.com/")
+                                        || url.starts_with("https://img.youtube.com/"))
+                                {
+                                    url.split('?').next().unwrap_or(url.as_str()).to_string()
+                                } else {
+                                    url
+                                };
+                                let resp = client.get(&fetch_url).send().await.ok()?;
+                                let bytes = resp.error_for_status().ok()?.bytes().await.ok()?;
+                                if bytes.is_empty() {
+                                    return None;
+                                }
+                                if save_enabled {
+                                    let _ = cover_cache::store_cover_bytes(
+                                        &cache_dir, &id, &bytes, true, 512,
+                                    );
+                                }
+                                let image = image::load_from_memory(&bytes).ok()?;
+                                let thumb = image.thumbnail(256, 256).to_rgba8();
+                                let (w, h) = thumb.dimensions();
+                                Some((id, ImageHandle::from_rgba(w, h, thumb.into_raw())))
+                            }
+                        }))
+                        .buffer_unordered(4);
+                        let fetched: Vec<(String, ImageHandle)> =
+                            stream.filter_map(|item| async move { item }).collect().await;
+                        results.extend(fetched);
+                    }
+                }
+                results
+            },
+            Message::ThumbnailsLoaded,
+        )
     }
 
     fn thumbnail_urls_task(&mut self, items: Vec<(String, String)>) -> Task<Message> {
@@ -8014,6 +8276,8 @@ impl App {
         for (id, _) in &recent {
             self.thumbnails_requested.insert(id.clone());
         }
+        let save_enabled = self.settings.save_album_cover_cache;
+        let cache_dir = self.paths.cover_cache_dir.clone();
         Task::perform(
             async move {
                 let client = reqwest::Client::builder()
@@ -8044,8 +8308,16 @@ impl App {
                         continue;
                     }
                     if let Ok(img) = image::load_from_memory(&bytes) {
-                        let max_thumb = if cfg!(target_os = "android") { 512 } else { 128 };
-                        let img = img.thumbnail(max_thumb, max_thumb).to_rgba8();
+                        if save_enabled {
+                            let _ = crate::backend::storage::cover_cache::store_cover_bytes(
+                                &cache_dir,
+                                &id,
+                                &bytes,
+                                true,
+                                512,
+                            );
+                        }
+                        let img = img.thumbnail(256, 256).to_rgba8();
                         let (w, h) = img.dimensions();
                         results.push((id, ImageHandle::from_rgba(w, h, img.into_raw())));
                     }
@@ -8203,9 +8475,8 @@ fn resolve_track_path(paths: &AppPaths, track: &Track) -> Option<PathBuf> {
     None
 }
 
-fn cached_cover_path(paths: &AppPaths, track_id: &str) -> Option<PathBuf> {
-    let cache_dir = paths.data_dir.join("cover-cache");
-    let entries = std::fs::read_dir(&cache_dir).ok()?;
+fn legacy_cover_path(cache_dir: &Path, track_id: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(cache_dir).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file()
@@ -8221,41 +8492,21 @@ fn cached_cover_path(paths: &AppPaths, track_id: &str) -> Option<PathBuf> {
     None
 }
 
-fn save_cover_handle(
-    paths: &AppPaths,
-    track_id: &str,
-    handle: &ImageHandle,
-) -> Option<PathBuf> {
-    let ImageHandle::Rgba { width, height, pixels, .. } = handle else {
-        return None;
-    };
-    let image = image::RgbaImage::from_raw(*width, *height, pixels.to_vec())?;
-    let cache_dir = paths.data_dir.join("cover-cache");
-    std::fs::create_dir_all(&cache_dir).ok()?;
-    let target = cache_dir.join(format!("{track_id}.png"));
-    image.save(&target).ok()?;
-    Some(target)
+fn cached_cover_path(paths: &AppPaths, track_id: &str) -> Option<PathBuf> {
+    crate::backend::storage::cover_cache::cover_cache_path(&paths.cover_cache_dir, track_id)
+        .or_else(|| legacy_cover_path(&paths.data_dir.join("cover-cache"), track_id))
 }
 
-fn extract_cover(source: &Path, cache_dir: &Path, track_id: &str) -> Option<PathBuf> {
+fn extract_embedded_cover_bytes(source: &Path) -> Option<Vec<u8>> {
     use lofty::file::TaggedFileExt;
     let tagged = lofty::probe::read_from_path(source).ok()?;
     let picture = tagged.tags().first()?.pictures().first()?;
     let data = picture.data();
     if data.is_empty() {
-        return None;
+        None
+    } else {
+        Some(data.to_vec())
     }
-    std::fs::create_dir_all(cache_dir).ok()?;
-    let extension = match picture.mime_type().map(|mime| mime.as_str()) {
-        Some("image/png") => "png",
-        Some("image/webp") => "webp",
-        _ => "jpg",
-    };
-    let target = cache_dir.join(format!("{track_id}.{extension}"));
-    if !target.is_file() {
-        crate::backend::storage::write_private(&target, data).ok()?;
-    }
-    Some(target)
 }
 
 fn generate_id() -> String {

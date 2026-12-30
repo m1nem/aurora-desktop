@@ -803,29 +803,82 @@ pub fn view(app: &App) -> Element<'_, Message> {
     );
 
     // Storage & maintenance
+    let cover_cache_stats = app.cover_cache_stats;
+    let cover_cache_enabled = app.settings.save_album_cover_cache;
+    let cover_cache_toggle = row![
+        column![
+            iced::widget::text("Save album cover cache")
+                .size(t.xs())
+                .font(weight(iced::font::Weight::Semibold))
+                .color(c(if glass { g.text_bright } else { t.text_bright })),
+            iced::widget::text(
+                "Covers stay cached locally (JPEG thumbnails) so Library and Playlists show artwork immediately after restart until you clear them."
+            )
+            .size(11.0)
+            .font(ui_regular(app.settings.ui_mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted })),
+        ]
+        .spacing(3)
+        .width(Fill),
+        anim_toggle_switch(
+            app,
+            "toggle-save-cover-cache",
+            cover_cache_enabled,
+            Message::SetSaveAlbumCoverCache(!cover_cache_enabled),
+        ),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let cover_cache_clear_row = row![
+        iced::widget::text(format!(
+            "Album cover cache: {}",
+            crate::backend::storage::cover_cache::format_cover_cache_stats(cover_cache_stats)
+        ))
+        .size(t.xs())
+        .font(ui_regular(app.settings.ui_mode))
+        .color(c(if glass { g.text_muted } else { t.text_muted })),
+        space().width(Fill),
+        small_button(
+            app,
+            "settings-clear-cover-cache",
+            if glass { "Clear album cover cache" } else { "[ Clear album cover cache ]" },
+            Message::ClearAlbumCoverCache,
+            false
+        ),
+    ]
+    .spacing(t.s(0.5))
+    .align_y(Alignment::Center)
+    .width(Fill);
     sections.push(
         section_shell(
             app,
             "Storage & Maintenance",
             None,
-            row![
-                small_button(
-                    app,
-                    "settings-wipe-library",
-                    if glass { "Wipe Library & Playlists" } else { "[ Wipe Library & Playlists ]" },
-                    Message::ClearLibrary,
-                    false
-                ),
-                small_button(
-                    app,
-                    "settings-reset-all",
-                    if glass { "Reset All Settings" } else { "[ Reset All Settings ]" },
-                    Message::ResetSettings,
-                    false
-                ),
+            column![
+                cover_cache_toggle,
+                cover_cache_clear_row,
+                row![
+                    small_button(
+                        app,
+                        "settings-wipe-library",
+                        if glass { "Wipe Library & Playlists" } else { "[ Wipe Library & Playlists ]" },
+                        Message::ClearLibrary,
+                        false
+                    ),
+                    small_button(
+                        app,
+                        "settings-reset-all",
+                        if glass { "Reset All Settings" } else { "[ Reset All Settings ]" },
+                        Message::ResetSettings,
+                        false
+                    ),
+                ]
+                .spacing(t.s(0.5))
+                .align_y(Alignment::Center),
             ]
-            .spacing(t.s(0.5))
-            .align_y(Alignment::Center)
+            .spacing(t.s(0.75))
+            .width(Fill)
             .into(),
         )
         .into(),
