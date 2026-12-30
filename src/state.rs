@@ -373,6 +373,98 @@ impl MobileSheetGesture {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct MobileLongPressGesture {
+    pub key: Option<String>,
+    pub finger: Option<iced::touch::Finger>,
+    pub start: iced::Point,
+    pub start_at: Option<Instant>,
+    pub last: iced::Point,
+    pub last_at: Option<Instant>,
+    pub dragging: bool,
+    pub armed: bool,
+    pub cancelled: bool,
+    pub velocity: f32,
+}
+
+impl Default for MobileLongPressGesture {
+    fn default() -> Self {
+        Self {
+            key: None,
+            finger: None,
+            start: iced::Point::ORIGIN,
+            start_at: None,
+            last: iced::Point::ORIGIN,
+            last_at: None,
+            dragging: false,
+            armed: false,
+            cancelled: false,
+            velocity: 0.0,
+        }
+    }
+}
+
+impl MobileLongPressGesture {
+    pub fn reset(&mut self) {
+        self.key = None;
+        self.finger = None;
+        self.start_at = None;
+        self.last_at = None;
+        self.dragging = false;
+        self.armed = false;
+        self.cancelled = false;
+        self.velocity = 0.0;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileContextMenuState {
+    pub track_id: String,
+    pub source: ContextSource,
+    pub playlist_id: Option<String>,
+    pub queue_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileContextAction {
+    Like,
+    Play,
+    PlayNext,
+    AddToQueue,
+    AddToPlaylist,
+    RemoveFromPlaylist,
+    RemoveFromQueue,
+    Details,
+    FileInfo,
+    ShareTitleArtist,
+    CopyTitleArtist,
+    RemoveFromLibrary,
+}
+
+#[derive(Debug, Clone)]
+pub enum MobileDialogKind {
+    CreatePlaylist,
+    RenamePlaylist { playlist_id: String },
+    DeletePlaylist { playlist_id: String, name: String },
+    TrackDetails { track_id: String, show_location: bool },
+    RemoveTrackConfirm { track_id: String, title: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct MobilePlaylistImportData {
+    pub name: String,
+    pub track_ids: Vec<String>,
+    pub total: usize,
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileDialogState {
+    pub kind: MobileDialogKind,
+    pub name: String,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SafeInsets {
     pub top: f32,
@@ -573,6 +665,13 @@ pub struct App {
     pub mobile_remote_open: bool,
     pub remote_client: RemoteClientState,
     pub mobile_sheet_gesture: std::sync::Arc<std::sync::Mutex<MobileSheetGesture>>,
+    pub mobile_long_press_gesture: Arc<std::sync::Mutex<MobileLongPressGesture>>,
+    pub mobile_long_press_active: Option<String>,
+    pub mobile_long_press_armed: bool,
+    pub mobile_long_press_token: u64,
+    pub mobile_dismiss_gesture: Arc<std::sync::Mutex<MobileSheetGesture>>,
+    pub mobile_context_menu: Option<MobileContextMenuState>,
+    pub mobile_dialog: Option<MobileDialogState>,
 }
 
 #[derive(Clone)]
@@ -816,6 +915,31 @@ pub enum Message {
     MobileSheetRelease {
         velocity: f32,
     },
+    MobileLongPressStart { key: String },
+    MobileLongPressReady { token: u64 },
+    MobileLongPressCancel,
+    MobileOpenTrackMenu {
+        track_id: String,
+        source: ContextSource,
+        playlist_id: Option<String>,
+        queue_entry_id: Option<String>,
+    },
+    CloseMobileContextMenu,
+    MobileContextAction(MobileContextAction),
+    MobileDialogOpenCreatePlaylist,
+    MobileDialogOpenRenamePlaylist(String),
+    MobileDialogOpenDeletePlaylist(String),
+    MobileDialogOpenRemoveTrack { track_id: String, title: String },
+    MobileDialogOpenDetails { track_id: String, show_location: bool },
+    MobileDialogClose,
+    MobileDialogNameChanged(String),
+    MobileDialogSubmit,
+    MobilePlaylistPlayShuffle(String),
+    MobilePlaylistAddToQueue(String),
+    MobilePlaylistImport,
+    MobilePlaylistImportFinished(Result<MobilePlaylistImportData, String>),
+    MobilePlaylistExport,
+    MobilePlaylistExportFinished(Result<String, String>),
     ToggleLanRemote,
     RegenerateLanPin,
     MobileOpenRemote,
@@ -1076,6 +1200,13 @@ impl App {
             mobile_sheet_gesture: std::sync::Arc::new(std::sync::Mutex::new(
                 MobileSheetGesture::default(),
             )),
+            mobile_long_press_gesture: Arc::new(std::sync::Mutex::new(MobileLongPressGesture::default())),
+            mobile_long_press_active: None,
+            mobile_long_press_armed: false,
+            mobile_long_press_token: 0,
+            mobile_dismiss_gesture: Arc::new(std::sync::Mutex::new(MobileSheetGesture::default())),
+            mobile_context_menu: None,
+            mobile_dialog: None,
         };
 
         let mut boot_tasks = vec![
@@ -1885,6 +2016,9 @@ impl App {
                 let changed = self.route != route;
                 if changed {
                     self.mobile_remote_open = false;
+                    self.mobile_context_menu = None;
+                    self.mobile_dialog = None;
+                    self.playlist_picker_track = None;
                     self.clear_hover_targets();
                     if self.settings.animations_enabled {
                         self.route_anim_started = Some(Instant::now());
@@ -3656,7 +3790,7 @@ impl App {
             Message::ToggleLikeTrack(id) => { let task = self.toggle_liked(&id); self.sync_ui_anim_targets(false); task }
             Message::ContextPlayNext => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.push_queue_entry(&id,true)).unwrap_or_else(Task::none) }
             Message::ContextAddToQueue => { let id=self.context_menu.take().map(|m|m.track_id); id.map(|id| self.push_queue_entry(&id,false)).unwrap_or_else(Task::none) }
-            Message::ContextAddToPlaylist => { if let Some(m)=self.context_menu.take(){self.clear_hover_targets();self.playlist_picker_track=Some(m.track_id);} Task::none() }
+            Message::ContextAddToPlaylist => { if let Some(m)=self.context_menu.take(){self.clear_hover_targets();self.playlist_picker_track=Some(m.track_id);} self.unfocus_text_inputs() }
             Message::ClosePlaylistPicker => { self.clear_hover_targets(); self.playlist_picker_track=None; Task::none() }
             Message::ContextRemoveFromPlaylist => { if let Some(m)=self.context_menu.take(){ self.clear_hover_targets(); if let Some(pid)=m.playlist_id { if let Some(p)=self.playlists.iter_mut().find(|p|p.id==pid){ p.normalize_entries(); if let Some(i)=p.track_ids.iter().position(|t|t==&m.track_id){p.track_ids.remove(i); if i<p.entry_ids.len(){p.entry_ids.remove(i);}} } self.now_ms=now_ms(); return self.spawn_library_save(); } } Task::none() }
             Message::ContextTrackDetails => { if let Some(m)=self.context_menu.take(){self.inspect_track_id=None; self.route=Route::Track(m.track_id);} Task::none() }
@@ -3700,6 +3834,9 @@ impl App {
             }
             Message::MobileOpenNowPlaying => {
                 self.mobile_now_playing = true;
+                self.mobile_context_menu = None;
+                self.mobile_dialog = None;
+                self.playlist_picker_track = None;
                 self.mobile_sheet_gesture
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -3707,7 +3844,7 @@ impl App {
                 self.anim_values.insert("mobile:sheet-drag".into(), 0.0);
                 self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
                 self.set_anim_target("mobile:nowplaying", 1.0);
-                Task::none()
+                self.unfocus_text_inputs()
             }
             Message::MobileCloseNowPlaying => {
                 self.mobile_now_playing = false;
@@ -4370,6 +4507,585 @@ impl App {
                     Message::RemoteCommandFinished,
                 )
             }
+            Message::MobileLongPressStart { key } => {
+                self.mobile_long_press_active = Some(key);
+                self.mobile_long_press_armed = false;
+                self.mobile_long_press_token = self.mobile_long_press_token.wrapping_add(1);
+                let token = self.mobile_long_press_token;
+                Task::perform(
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(470)).await;
+                    },
+                    move |_| Message::MobileLongPressReady { token },
+                )
+            }
+            Message::MobileLongPressReady { token } => {
+                if token == self.mobile_long_press_token && self.mobile_long_press_active.is_some() {
+                    let armed = {
+                        let mut gesture = self
+                            .mobile_long_press_gesture
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let same = !gesture.cancelled
+                            && gesture.finger.is_some()
+                            && gesture.key.as_deref() == self.mobile_long_press_active.as_deref();
+                        if same {
+                            gesture.armed = true;
+                        }
+                        same
+                    };
+                    if armed {
+                        self.mobile_long_press_armed = true;
+                    }
+                }
+                Task::none()
+            }
+            Message::MobileLongPressCancel => {
+                self.mobile_long_press_active = None;
+                self.mobile_long_press_armed = false;
+                self.mobile_long_press_token = self.mobile_long_press_token.wrapping_add(1);
+                let mut gesture = self
+                    .mobile_long_press_gesture
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                gesture.reset();
+                Task::none()
+            }
+            Message::MobileOpenTrackMenu {
+                track_id,
+                source,
+                playlist_id,
+                queue_entry_id,
+            } => {
+                self.mobile_long_press_active = None;
+                self.mobile_long_press_armed = false;
+                self.mobile_long_press_token = self.mobile_long_press_token.wrapping_add(1);
+                self.mobile_dialog = None;
+                self.playlist_picker_track = None;
+                self.mobile_context_menu = Some(MobileContextMenuState {
+                    track_id,
+                    source,
+                    playlist_id,
+                    queue_entry_id,
+                });
+                self.unfocus_text_inputs()
+            }
+            Message::CloseMobileContextMenu => {
+                self.mobile_context_menu = None;
+                Task::none()
+            }
+            Message::MobileContextAction(action) => {
+                let Some(menu) = self.mobile_context_menu.take() else {
+                    return Task::none();
+                };
+                self.mobile_long_press_active = None;
+                self.mobile_long_press_armed = false;
+                let (title, artist) = self.mobile_track_title_artist(&menu.track_id);
+                let label = if artist.trim().is_empty() {
+                    title.clone()
+                } else {
+                    format!("{title} – {artist}")
+                };
+                match action {
+                    MobileContextAction::Like => {
+                        self.context_menu = Some(ContextMenuState {
+                            track_id: menu.track_id,
+                            source: menu.source,
+                            playlist_id: menu.playlist_id,
+                            x: 0.0,
+                            y: 0.0,
+                        });
+                        self.update(Message::ContextLike)
+                    }
+                    MobileContextAction::Play => {
+                        self.context_menu = Some(ContextMenuState {
+                            track_id: menu.track_id,
+                            source: menu.source,
+                            playlist_id: menu.playlist_id,
+                            x: 0.0,
+                            y: 0.0,
+                        });
+                        self.update(Message::ContextPlay)
+                    }
+                    MobileContextAction::PlayNext => {
+                        self.context_menu = Some(ContextMenuState {
+                            track_id: menu.track_id,
+                            source: menu.source,
+                            playlist_id: menu.playlist_id,
+                            x: 0.0,
+                            y: 0.0,
+                        });
+                        self.update(Message::ContextPlayNext)
+                    }
+                    MobileContextAction::AddToQueue => {
+                        self.context_menu = Some(ContextMenuState {
+                            track_id: menu.track_id,
+                            source: menu.source,
+                            playlist_id: menu.playlist_id,
+                            x: 0.0,
+                            y: 0.0,
+                        });
+                        self.update(Message::ContextAddToQueue)
+                    }
+                    MobileContextAction::AddToPlaylist => {
+                        self.context_menu = Some(ContextMenuState {
+                            track_id: menu.track_id,
+                            source: menu.source,
+                            playlist_id: menu.playlist_id,
+                            x: 0.0,
+                            y: 0.0,
+                        });
+                        self.update(Message::ContextAddToPlaylist)
+                    }
+                    MobileContextAction::RemoveFromPlaylist => {
+                        self.context_menu = Some(ContextMenuState {
+                            track_id: menu.track_id,
+                            source: menu.source,
+                            playlist_id: menu.playlist_id,
+                            x: 0.0,
+                            y: 0.0,
+                        });
+                        self.update(Message::ContextRemoveFromPlaylist)
+                    }
+                    MobileContextAction::RemoveFromQueue => {
+                        if let Some(entry_id) = menu.queue_entry_id {
+                            self.update(Message::QueueRemove(entry_id))
+                        } else {
+                            Task::none()
+                        }
+                    }
+                    MobileContextAction::Details => {
+                        self.mobile_dialog = Some(MobileDialogState {
+                            kind: MobileDialogKind::TrackDetails {
+                                track_id: menu.track_id,
+                                show_location: false,
+                            },
+                            name: String::new(),
+                            error: None,
+                        });
+                        Task::none()
+                    }
+                    MobileContextAction::FileInfo => {
+                        self.mobile_dialog = Some(MobileDialogState {
+                            kind: MobileDialogKind::TrackDetails {
+                                track_id: menu.track_id,
+                                show_location: true,
+                            },
+                            name: String::new(),
+                            error: None,
+                        });
+                        Task::none()
+                    }
+                    MobileContextAction::ShareTitleArtist => {
+                        #[cfg(target_os = "android")]
+                        {
+                            let _ = crate::android_bridge::share_text(&label);
+                            Task::none()
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        {
+                            iced::clipboard::write::<Message>(label)
+                        }
+                    }
+                    MobileContextAction::CopyTitleArtist => {
+                        self.push_toast("Copied title and artist.".to_string());
+                        #[cfg(target_os = "android")]
+                        {
+                            let _ = crate::android_bridge::copy_text(&label);
+                            Task::none()
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        {
+                            iced::clipboard::write::<Message>(label)
+                        }
+                    }
+                    MobileContextAction::RemoveFromLibrary => {
+                        self.mobile_dialog = Some(MobileDialogState {
+                            kind: MobileDialogKind::RemoveTrackConfirm {
+                                track_id: menu.track_id,
+                                title,
+                            },
+                            name: String::new(),
+                            error: None,
+                        });
+                        Task::none()
+                    }
+                }
+            }
+            Message::MobileDialogOpenCreatePlaylist => {
+                self.mobile_context_menu = None;
+                self.mobile_dialog = Some(MobileDialogState {
+                    kind: MobileDialogKind::CreatePlaylist,
+                    name: String::new(),
+                    error: None,
+                });
+                self.unfocus_text_inputs()
+            }
+            Message::MobileDialogOpenRenamePlaylist(playlist_id) => {
+                let name = self
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == playlist_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                self.mobile_dialog = Some(MobileDialogState {
+                    kind: MobileDialogKind::RenamePlaylist { playlist_id },
+                    name,
+                    error: None,
+                });
+                Task::none()
+            }
+            Message::MobileDialogOpenDeletePlaylist(playlist_id) => {
+                let Some(name) = self
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == playlist_id)
+                    .map(|p| p.name.clone())
+                else {
+                    return Task::none();
+                };
+                self.mobile_dialog = Some(MobileDialogState {
+                    kind: MobileDialogKind::DeletePlaylist { playlist_id, name },
+                    name: String::new(),
+                    error: None,
+                });
+                Task::none()
+            }
+            Message::MobileDialogOpenRemoveTrack { track_id, title } => {
+                self.mobile_dialog = Some(MobileDialogState {
+                    kind: MobileDialogKind::RemoveTrackConfirm { track_id, title },
+                    name: String::new(),
+                    error: None,
+                });
+                Task::none()
+            }
+            Message::MobileDialogOpenDetails {
+                track_id,
+                show_location,
+            } => {
+                self.mobile_dialog = Some(MobileDialogState {
+                    kind: MobileDialogKind::TrackDetails {
+                        track_id,
+                        show_location,
+                    },
+                    name: String::new(),
+                    error: None,
+                });
+                Task::none()
+            }
+            Message::MobileDialogClose => {
+                self.mobile_dialog = None;
+                Task::none()
+            }
+            Message::MobileDialogNameChanged(value) => {
+                if let Some(dialog) = self.mobile_dialog.as_mut() {
+                    dialog.name = value;
+                    dialog.error = None;
+                }
+                Task::none()
+            }
+            Message::MobileDialogSubmit => {
+                let Some(dialog) = self.mobile_dialog.take() else {
+                    return Task::none();
+                };
+                match dialog.kind {
+                    MobileDialogKind::CreatePlaylist => {
+                        let name = dialog.name.trim().to_string();
+                        if name.is_empty() {
+                            self.mobile_dialog = Some(MobileDialogState {
+                                kind: MobileDialogKind::CreatePlaylist,
+                                name: dialog.name,
+                                error: Some("Enter a playlist name.".to_string()),
+                            });
+                            return Task::none();
+                        }
+                        if self.playlists.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+                            self.mobile_dialog = Some(MobileDialogState {
+                                kind: MobileDialogKind::CreatePlaylist,
+                                name: dialog.name,
+                                error: Some("A playlist with that name already exists.".to_string()),
+                            });
+                            return Task::none();
+                        }
+                        let id = self.create_playlist_internal(&name);
+                        self.selected_playlist = Some(id);
+                        self.playlist_visible_count = 100;
+                        self.playlist_notice = Some(format!("Created playlist '{name}'."));
+                        self.now_ms = now_ms();
+                        self.spawn_library_save()
+                    }
+                    MobileDialogKind::RenamePlaylist { playlist_id } => {
+                        let name = dialog.name.trim().to_string();
+                        if name.is_empty() {
+                            self.mobile_dialog = Some(MobileDialogState {
+                                kind: MobileDialogKind::RenamePlaylist { playlist_id },
+                                name: dialog.name,
+                                error: Some("Enter a playlist name.".to_string()),
+                            });
+                            return Task::none();
+                        }
+                        if self.playlists.iter().any(|p| {
+                            p.id != playlist_id && p.name.eq_ignore_ascii_case(&name)
+                        }) {
+                            self.mobile_dialog = Some(MobileDialogState {
+                                kind: MobileDialogKind::RenamePlaylist { playlist_id },
+                                name: dialog.name,
+                                error: Some("A playlist with that name already exists.".to_string()),
+                            });
+                            return Task::none();
+                        }
+                        if let Some(playlist) = self.playlists.iter_mut().find(|p| p.id == playlist_id) {
+                            playlist.name = name.clone();
+                        }
+                        self.playlist_notice = Some(format!("Renamed playlist to '{name}'."));
+                        self.now_ms = now_ms();
+                        self.spawn_library_save()
+                    }
+                    MobileDialogKind::DeletePlaylist { playlist_id, name } => {
+                        self.playlists.retain(|p| p.id != playlist_id);
+                        if self.selected_playlist.as_deref() == Some(playlist_id.as_str()) {
+                            self.selected_playlist = None;
+                        }
+                        if self.queue_playlist_id.as_deref() == Some(playlist_id.as_str()) {
+                            self.queue_playlist_id = None;
+                        }
+                        self.playlist_notice = Some(format!("Deleted playlist '{name}'."));
+                        self.now_ms = now_ms();
+                        self.spawn_library_save()
+                    }
+                    MobileDialogKind::RemoveTrackConfirm { track_id, title } => {
+                        let task = self.update(Message::RemoveTrack(track_id));
+                        self.push_toast(format!("Removed '{title}' from library."));
+                        task
+                    }
+                    MobileDialogKind::TrackDetails { .. } => Task::none(),
+                }
+            }
+            Message::MobilePlaylistPlayShuffle(playlist_id) => {
+                self.shuffle = true;
+                self.sync_ui_anim_targets(false);
+                let save = self.spawn_library_save();
+                let play = self.update(Message::PlayPlaylist(playlist_id));
+                Task::batch([save, play])
+            }
+            Message::MobilePlaylistAddToQueue(playlist_id) => {
+                let Some(playlist) = self
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == playlist_id)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let mut added = 0usize;
+                for track_id in &playlist.track_ids {
+                    let Some(track) = self.tracks.iter().find(|t| &t.id == track_id) else {
+                        continue;
+                    };
+                    if !is_playable(track) {
+                        continue;
+                    }
+                    let mut eid = format!("manual:{}", track.id);
+                    let mut n = 1usize;
+                    while self.queue.iter().any(|e| e.entry_id == eid) {
+                        eid = format!("manual:{}:{n}", track.id);
+                        n += 1;
+                    }
+                    self.queue.push(QueueEntry {
+                        entry_id: eid,
+                        track_id: track.id.clone(),
+                        playlist_id: Some(playlist.id.clone()),
+                    });
+                    added += 1;
+                }
+                if added == 0 {
+                    self.push_toast("No playable tracks in this playlist to queue.".to_string());
+                    return Task::none();
+                }
+                self.queue_playlist_id = None;
+                self.rebuild_play_order();
+                self.push_toast(format!(
+                    "Queued {} from '{}'.",
+                    count_text_plain(added, "track", "tracks"),
+                    playlist.name
+                ));
+                Task::none()
+            }
+            Message::MobilePlaylistImport => {
+                if self.csv_import_busy {
+                    return Task::none();
+                }
+                self.csv_import_busy = true;
+                self.playlist_notice = Some("Choose an Exportify CSV file to import…".to_string());
+                let tracks = self.tracks.clone();
+                #[cfg(target_os = "android")]
+                {
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || -> Result<MobilePlaylistImportData, String> {
+                                let envelope = crate::android_bridge::pick_document_content()?;
+                                let json: Value = serde_json::from_str(&envelope)
+                                    .map_err(|error| format!("Invalid file picker response: {error}"))?;
+                                if let Some(error) = json.get("error").and_then(Value::as_str) {
+                                    return Err(if error == "cancelled" {
+                                        "Import cancelled.".to_string()
+                                    } else {
+                                        format!("Could not open file: {error}")
+                                    });
+                                }
+                                let file_name = json
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Imported Playlist.csv");
+                                let content = json
+                                    .get("content")
+                                    .and_then(Value::as_str)
+                                    .ok_or_else(|| "Selected file was empty or unreadable.".to_string())?;
+                                let parsed = parse_exportify_csv(content)?;
+                                let name = playlist_name_from_file(file_name);
+                                let total = parsed.rows.len();
+                                let (track_ids, skipped) = match_exportify_rows(&parsed.rows, &tracks);
+                                Ok(MobilePlaylistImportData {
+                                    name,
+                                    track_ids,
+                                    total,
+                                    skipped,
+                                })
+                            })
+                            .await
+                            .unwrap_or_else(|error| Err(format!("Import task failed: {error}")))
+                        },
+                        Message::MobilePlaylistImportFinished,
+                    )
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    Task::perform(
+                        async {
+                            Err::<MobilePlaylistImportData, String>(
+                                "Playlist file import is only available in the Android app.".to_string(),
+                            )
+                        },
+                        Message::MobilePlaylistImportFinished,
+                    )
+                }
+            }
+            Message::MobilePlaylistImportFinished(result) => {
+                self.csv_import_busy = false;
+                match result {
+                    Ok(data) => {
+                        let playlist_id = self.create_playlist_internal(&data.name);
+                        for track_id in &data.track_ids {
+                            self.add_track_to_playlist_internal(&playlist_id, track_id);
+                        }
+                        let matched = data.track_ids.len();
+                        let skipped = data.total.saturating_sub(matched);
+                        let mut note = format!(
+                            "{} — {}/{} matched to local library, {} skipped.",
+                            data.name, matched, data.total, skipped
+                        );
+                        if !data.skipped.is_empty() {
+                            note.push_str(" Unmatched: ");
+                            note.push_str(&data.skipped.iter().take(3).cloned().collect::<Vec<_>>().join("; "));
+                            if data.skipped.len() > 3 {
+                                note.push_str(", …");
+                            }
+                        }
+                        self.selected_playlist = Some(playlist_id);
+                        self.playlist_visible_count = 100;
+                        self.playlist_notice = Some(note);
+                        self.now_ms = now_ms();
+                        self.spawn_library_save()
+                    }
+                    Err(error) => {
+                        self.playlist_notice = Some(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::MobilePlaylistExport => {
+                if self.playlists.is_empty() {
+                    self.playlist_notice = Some("There are no playlists to export.".to_string());
+                    return Task::none();
+                }
+                let selected = self
+                    .selected_playlist
+                    .as_ref()
+                    .and_then(|id| self.playlists.iter().find(|p| &p.id == id))
+                    .cloned();
+                let (export_list, default_name) = if let Some(playlist) = selected {
+                    let sanitized: String = playlist
+                        .name
+                        .trim()
+                        .chars()
+                        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == ' ' { ch } else { '_' })
+                        .collect();
+                    let trimmed = sanitized.trim().replace(' ', "-");
+                    let file = if trimmed.is_empty() {
+                        "aurora-playlist.csv".to_string()
+                    } else {
+                        format!("{trimmed}.csv")
+                    };
+                    (vec![playlist], file)
+                } else {
+                    (self.playlists.clone(), "aurora-playlists.csv".to_string())
+                };
+                let content = playlists_csv_export(&export_list, &self.tracks);
+                #[cfg(target_os = "android")]
+                {
+                    let default_name_for_task = default_name.clone();
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || -> Result<String, String> {
+                                let envelope = crate::android_bridge::create_document_content(
+                                    &default_name_for_task,
+                                    "text/csv",
+                                    &content,
+                                )?;
+                                let json: Value = serde_json::from_str(&envelope)
+                                    .map_err(|error| format!("Invalid save picker response: {error}"))?;
+                                if let Some(error) = json.get("error").and_then(Value::as_str) {
+                                    return Err(if error == "cancelled" || error == "Save cancelled" {
+                                        "Export cancelled.".to_string()
+                                    } else {
+                                        format!("Could not save file: {error}")
+                                    });
+                                }
+                                Ok(json
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("aurora-playlists.csv")
+                                    .to_string())
+                            })
+                            .await
+                            .unwrap_or_else(|error| Err(format!("Export task failed: {error}")))
+                        },
+                        Message::MobilePlaylistExportFinished,
+                    )
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    Task::perform(
+                        async {
+                            Err::<String, String>(
+                                "Playlist file export is only available in the Android app.".to_string(),
+                            )
+                        },
+                        Message::MobilePlaylistExportFinished,
+                    )
+                }
+            }
+            Message::MobilePlaylistExportFinished(result) => {
+                match result {
+                    Ok(name) => {
+                        self.playlist_notice = Some(format!("Exported playlists to {name}."));
+                    }
+                    Err(error) => {
+                        self.playlist_notice = Some(error);
+                    }
+                }
+                Task::none()
+            }
             Message::Noop => Task::none(),
         }
     }
@@ -4407,6 +5123,36 @@ impl App {
             }
             RemoteCommand::Volume(volume) => self.set_volume(volume.clamp(0.0, 1.0)),
         }
+    }
+
+    fn unfocus_text_inputs(&self) -> Task<Message> {
+        #[cfg(target_os = "android")]
+        {
+            iced::advanced::widget::operate(
+                iced::advanced::widget::operation::focusable::unfocus::<Message>(),
+            )
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Task::none()
+        }
+    }
+
+    pub fn mobile_track_title_artist(&self, track_id: &str) -> (String, String) {
+        if let Some(track) = self.tracks.iter().find(|t| t.id == track_id) {
+            return (track.title.clone(), track.author.clone());
+        }
+        if let Some(result) = self
+            .search_results
+            .as_ref()
+            .and_then(|results| results.iter().find(|r| r.id == track_id))
+        {
+            return (result.title.clone(), result.author.clone());
+        }
+        if let Some(track) = self.current.as_ref().filter(|t| t.id == track_id) {
+            return (track.title.clone(), track.author.clone());
+        }
+        ("Unknown track".to_string(), String::new())
     }
 
     pub fn remote_position_secs(&self) -> f64 {
@@ -6207,6 +6953,63 @@ fn find_reusable_track<'a>(
     })
 }
 
+fn count_text_plain(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+fn match_exportify_rows(
+    rows: &[CsvPlaylistRow],
+    tracks: &[Track],
+) -> (Vec<String>, Vec<String>) {
+    let mut matched = Vec::new();
+    let mut skipped = Vec::new();
+    for row in rows {
+        if let Some(track) = find_reusable_track(tracks, &row.title, &row.artist, row.duration) {
+            matched.push(track.id.clone());
+        } else {
+            skipped.push(if row.artist.trim().is_empty() {
+                row.title.clone()
+            } else {
+                format!("{} — {}", row.title, row.artist)
+            });
+        }
+    }
+    (matched, skipped)
+}
+
+fn playlists_csv_export(playlists: &[Playlist], tracks: &[Track]) -> String {
+    let mut writer = csv::Writer::from_writer(Vec::new());
+    writer
+        .write_record([
+            "Playlist Name",
+            "Track ID",
+            "Track Name",
+            "Artist Name(s)",
+            "Album Name",
+            "Duration (ms)",
+        ])
+        .ok();
+    for playlist in playlists {
+        for track_id in &playlist.track_ids {
+            let track = tracks.iter().find(|t| &t.id == track_id);
+            let duration_ms = track
+                .map(|t| (t.duration * 1000).to_string())
+                .unwrap_or_default();
+            writer
+                .write_record([
+                    playlist.name.as_str(),
+                    track_id.as_str(),
+                    track.map(|t| t.title.as_str()).unwrap_or(""),
+                    track.map(|t| t.author.as_str()).unwrap_or(""),
+                    track.and_then(|t| t.album.as_deref()).unwrap_or(""),
+                    duration_ms.as_str(),
+                ])
+                .ok();
+        }
+    }
+    String::from_utf8(writer.into_inner().unwrap_or_default()).unwrap_or_default()
+}
+
 fn parse_exportify_csv(content: &str) -> Result<ParsedCsv, String> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(true)
@@ -6803,5 +7606,77 @@ mod tests {
         assert_eq!(playlist.entry_ids, vec!["e1".to_string(), "e2".to_string()]);
         assert_eq!(RepeatMode::from_str("all").next(), RepeatMode::One);
         assert_eq!(RepeatMode::from_str("one").next(), RepeatMode::Off);
+    }
+}
+
+
+#[cfg(test)]
+mod mobile_playlist_tests {
+    use super::*;
+
+    fn sample_track(id: &str, title: &str, artist: &str, duration: u64) -> Track {
+        Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            author: artist.to_string(),
+            album: Some("Album".to_string()),
+            duration,
+            thumbnail: String::new(),
+            url: "/tmp/song.mp3".to_string(),
+            file_path: Some("/tmp/song.mp3".to_string()),
+            source: "local".to_string(),
+            cloud_url: None,
+            external_uri: None,
+            file_size: None,
+            uploaded_at: None,
+        }
+    }
+
+    #[test]
+    fn exportify_matching_preserves_order_and_reports_skipped_rows() {
+        let tracks = vec![
+            sample_track("t1", "Song One", "Artist A", 120),
+            sample_track("t2", "Song Two", "Artist B", 200),
+        ];
+        let csv = "Track Name,Artist Name(s),Album Name,Duration (ms),Track URI,ISRC\nSong One,Artist A,Album,120000,,\nMissing Song,Nobody,Album,90000,,\nSong Two,Artist B,Album,200000,,\n";
+        let parsed = parse_exportify_csv(csv).expect("parse exportify");
+        let (matched, skipped) = match_exportify_rows(&parsed.rows, &tracks);
+        assert_eq!(matched, vec!["t1".to_string(), "t2".to_string()]);
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].contains("Missing Song"));
+    }
+
+    #[test]
+    fn playlists_csv_export_matches_desktop_headers_and_rows() {
+        let tracks = vec![sample_track("t1", "Song One", "Artist A", 125)];
+        let playlist = Playlist {
+            id: "p1".to_string(),
+            name: "Road Trip".to_string(),
+            track_ids: vec!["t1".to_string(), "missing".to_string()],
+            entry_ids: vec!["e1".to_string(), "e2".to_string()],
+            created_at: 0,
+        };
+        let csv = playlists_csv_export(&[playlist], &tracks);
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let headers = reader.headers().expect("headers").clone();
+        assert_eq!(
+            headers.iter().collect::<Vec<_>>(),
+            vec![
+                "Playlist Name",
+                "Track ID",
+                "Track Name",
+                "Artist Name(s)",
+                "Album Name",
+                "Duration (ms)"
+            ]
+        );
+        let rows: Vec<csv::StringRecord> = reader.records().filter_map(Result::ok).collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(&rows[0][0], "Road Trip");
+        assert_eq!(&rows[0][1], "t1");
+        assert_eq!(&rows[0][2], "Song One");
+        assert_eq!(&rows[0][5], "125000");
+        assert_eq!(&rows[1][1], "missing");
+        assert_eq!(&rows[1][2], "");
     }
 }

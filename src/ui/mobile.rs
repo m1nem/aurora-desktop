@@ -20,7 +20,10 @@ use iced::{
 
 use crate::backend::android_deps::{DepPhase, FFMPEG_NOTE, JS_RUNTIME_NOTE};
 use crate::icons;
-use crate::state::{App, DownloadStatus, Message, PluginKind, Route, SearchMode, format_time};
+use crate::state::{
+    App, ContextSource, DownloadStatus, Message, PluginKind, Route, SearchMode, format_duration,
+    format_time,
+};
 use crate::theme::{APP_VERSION, Rgba, ThemeId, Tokens, UiMode};
 use crate::ui::common::{
     ButtonKind, btn_style, c, icon, panel_style, row_card_style, slider_style, ui_regular,
@@ -297,6 +300,24 @@ fn row_style_for(app: &App, id: &str, active: bool) -> container::Style {
     } else {
         s.border.radius = 0.0.into();
         s.shadow = Shadow::default();
+    }
+    if app.mobile_long_press_active.as_deref() == Some(id) {
+        let strength = if app.mobile_long_press_armed { 0.55 } else { 0.24 };
+        let tint = if glass { t.glass.accent_soft } else { t.hover };
+        if let Some(Background::Color(bg)) = s.background {
+            s.background = Some(Background::Color(blend_color(bg, c(tint), strength)));
+        }
+        if glass {
+            s.border.color = c(t.glass.accent);
+            s.border.width = if app.mobile_long_press_armed { 1.6 } else { 1.0 };
+            s.shadow = Shadow {
+                color: c(t.glass.accent_glow.with_alpha(if app.mobile_long_press_armed { 0.85 } else { 0.35 })),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: if app.mobile_long_press_armed { 20.0 } else { 10.0 },
+            };
+        } else {
+            s.border.color = c(t.border_bright);
+        }
     }
     let p = pulse(app, id);
     if p > 0.001 {
@@ -2621,6 +2642,1575 @@ impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDown<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// Long-press and swipe-dismiss wrappers
+// ---------------------------------------------------------------------------
+
+struct LongPressable<'a> {
+    content: Element<'a, Message>,
+    key: String,
+    on_long_press: Message,
+    gesture: std::sync::Arc<std::sync::Mutex<crate::state::MobileLongPressGesture>>,
+}
+
+fn long_press_wrap<'a>(
+    content: impl Into<Element<'a, Message>>,
+    app: &App,
+    key: impl Into<String>,
+    on_long_press: Message,
+) -> Element<'a, Message> {
+    Element::new(LongPressable {
+        content: content.into(),
+        key: key.into(),
+        on_long_press,
+        gesture: app.mobile_long_press_gesture.clone(),
+    })
+}
+
+impl<'a> Widget<Message, Theme, iced::Renderer> for LongPressable<'a> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<()>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        match event {
+            Event::Touch(TouchEvent::FingerPressed { id, position }) => {
+                let local_position = cursor.position().unwrap_or(*position);
+                self.content.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+                if bounds.contains(local_position) {
+                    {
+                        let mut gesture = self
+                            .gesture
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        gesture.reset();
+                        gesture.key = Some(self.key.clone());
+                        gesture.finger = Some(*id);
+                        gesture.start = local_position;
+                        gesture.last = local_position;
+                        gesture.start_at = Some(Instant::now());
+                        gesture.last_at = Some(Instant::now());
+                    }
+                    shell.publish(Message::MobileLongPressStart {
+                        key: self.key.clone(),
+                    });
+                }
+                return;
+            }
+            Event::Touch(TouchEvent::FingerMoved { id, position }) => {
+                let local_position = cursor.position().unwrap_or(*position);
+                let mut cancel = false;
+                {
+                    let mut gesture = self
+                        .gesture
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if gesture.key.as_deref() == Some(self.key.as_str())
+                        && gesture.finger == Some(*id)
+                        && !gesture.cancelled
+                    {
+                        let dx = (local_position.x - gesture.start.x).abs();
+                        let dy = (local_position.y - gesture.start.y).abs();
+                        if dx.max(dy) > 10.0 {
+                            gesture.cancelled = true;
+                            gesture.armed = false;
+                            gesture.key = None;
+                            gesture.finger = None;
+                            cancel = true;
+                        }
+                    }
+                }
+                if cancel {
+                    shell.publish(Message::MobileLongPressCancel);
+                    let lost = Event::Touch(TouchEvent::FingerLost {
+                        id: *id,
+                        position: *position,
+                    });
+                    self.content.as_widget_mut().update(
+                        &mut tree.children[0],
+                        &lost,
+                        layout,
+                        cursor,
+                        renderer,
+                        clipboard,
+                        shell,
+                        viewport,
+                    );
+                }
+                self.content.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+                return;
+            }
+            Event::Touch(
+                TouchEvent::FingerLifted { id, position }
+                | TouchEvent::FingerLost { id, position },
+            ) => {
+                let is_lift = matches!(event, Event::Touch(TouchEvent::FingerLifted { .. }));
+                let mut had_active = false;
+                let mut activate = false;
+                {
+                    let mut gesture = self
+                        .gesture
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if gesture.key.as_deref() == Some(self.key.as_str())
+                        && gesture.finger == Some(*id)
+                    {
+                        had_active = true;
+                        let elapsed = gesture
+                            .start_at
+                            .map(|at| at.elapsed().as_secs_f32())
+                            .unwrap_or(0.0);
+                        activate = is_lift
+                            && !gesture.cancelled
+                            && !gesture.dragging
+                            && (gesture.armed || elapsed >= 0.47);
+                        gesture.reset();
+                    }
+                }
+                if had_active {
+                    shell.publish(Message::MobileLongPressCancel);
+                }
+                if activate {
+                    let lost = Event::Touch(TouchEvent::FingerLost {
+                        id: *id,
+                        position: *position,
+                    });
+                    self.content.as_widget_mut().update(
+                        &mut tree.children[0],
+                        &lost,
+                        layout,
+                        cursor,
+                        renderer,
+                        clipboard,
+                        shell,
+                        viewport,
+                    );
+                    shell.publish(self.on_long_press.clone());
+                    shell.capture_event();
+                    return;
+                }
+                self.content.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+                return;
+            }
+            _ => {}
+        }
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+struct SwipeDismiss<'a> {
+    content: Element<'a, Message>,
+    on_dismiss: Message,
+    gesture: std::sync::Arc<std::sync::Mutex<crate::state::MobileSheetGesture>>,
+}
+
+fn swipe_dismiss<'a>(
+    content: impl Into<Element<'a, Message>>,
+    app: &App,
+    on_dismiss: Message,
+) -> Element<'a, Message> {
+    Element::new(SwipeDismiss {
+        content: content.into(),
+        on_dismiss,
+        gesture: app.mobile_dismiss_gesture.clone(),
+    })
+}
+
+impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDismiss<'a> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<()>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        match event {
+            Event::Touch(TouchEvent::FingerPressed { id, position }) => {
+                self.content.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+                if bounds.contains(*position) {
+                    let mut gesture = self
+                        .gesture
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    gesture.reset();
+                    gesture.finger = Some(*id);
+                    gesture.start = Some(*position);
+                    gesture.last = *position;
+                    gesture.last_at = Some(Instant::now());
+                }
+                return;
+            }
+            Event::Touch(TouchEvent::FingerMoved { id, position }) => {
+                let mut start_drag = false;
+                let mut dragging = false;
+                let mut cancel = false;
+                let mut lost_needed = false;
+                {
+                    let mut gesture = self
+                        .gesture
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if gesture.finger == Some(*id) {
+                        if gesture.dragging {
+                            let now = Instant::now();
+                            let dt = gesture
+                                .last_at
+                                .map(|at| now.saturating_duration_since(at).as_secs_f32())
+                                .unwrap_or(0.016)
+                                .clamp(0.004, 0.10);
+                            let dy = position.y - gesture.last.y;
+                            gesture.velocity = gesture.velocity * 0.45 + (dy / dt) * 0.55;
+                            gesture.last = *position;
+                            gesture.last_at = Some(now);
+                            dragging = true;
+                            start_drag = true;
+                        } else {
+                            let start = gesture.start.unwrap_or(*position);
+                            let dx = (position.x - start.x).abs();
+                            let dy = position.y - start.y;
+                            if dy > 10.0 && dy > dx * 0.8 {
+                                gesture.dragging = true;
+                                gesture.last = *position;
+                                gesture.last_at = Some(Instant::now());
+                                gesture.velocity = 0.0;
+                                start_drag = true;
+                                lost_needed = true;
+                            } else if dy < -10.0 || dx > 10.0 {
+                                gesture.reset();
+                                cancel = true;
+                            }
+                        }
+                    }
+                }
+                if start_drag {
+                    if lost_needed {
+                        let lost = Event::Touch(TouchEvent::FingerLost {
+                            id: *id,
+                            position: *position,
+                        });
+                        self.content.as_widget_mut().update(
+                            &mut tree.children[0],
+                            &lost,
+                            layout,
+                            cursor,
+                            renderer,
+                            clipboard,
+                            shell,
+                            viewport,
+                        );
+                    }
+                    let _ = dragging;
+                    shell.capture_event();
+                    return;
+                }
+                let _ = cancel;
+                self.content.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+                return;
+            }
+            Event::Touch(
+                TouchEvent::FingerLifted { id, .. } | TouchEvent::FingerLost { id, .. },
+            ) => {
+                let mut was_dragging = false;
+                let mut dismiss = false;
+                {
+                    let mut gesture = self
+                        .gesture
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if gesture.finger == Some(*id) {
+                        was_dragging = gesture.dragging;
+                        if was_dragging {
+                            let start = gesture.start.unwrap_or(gesture.last);
+                            let offset = gesture.last.y - start.y;
+                            dismiss = matches!(event, Event::Touch(TouchEvent::FingerLifted { .. }))
+                                && (offset > 72.0 || gesture.velocity > 650.0);
+                        }
+                        gesture.reset();
+                    }
+                }
+                if was_dragging {
+                    if dismiss {
+                        shell.publish(self.on_dismiss.clone());
+                    }
+                    shell.capture_event();
+                    return;
+                }
+                self.content.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+                return;
+            }
+            _ => {}
+        }
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mobile overlay layers (action sheet, playlist picker, dialogs)
+// ---------------------------------------------------------------------------
+
+fn overlay_backdrop<'a>(message: Message, alpha: f32) -> Element<'a, Message> {
+    button(space())
+        .width(Fill)
+        .height(Fill)
+        .on_press(message)
+        .padding(0)
+        .style(move |_, _| button::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, alpha))),
+            text_color: Color::TRANSPARENT,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        })
+        .into()
+}
+
+fn mobile_sheet_panel<'a>(
+    app: &'a App,
+    content: Element<'a, Message>,
+    padding: iced::Padding,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    container(content)
+        .width(Fill)
+        .padding(padding)
+        .style(move |_| {
+            if glass {
+                container::Style {
+                    text_color: Some(c(t.glass.text)),
+                    background: Some(Background::Color(c(t.glass.surface_solid))),
+                    border: Border {
+                        color: c(t.overlay_rim()),
+                        width: 1.0,
+                        radius: 26.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c(t.glass.shadow),
+                        offset: Vector::new(0.0, -8.0),
+                        blur_radius: 30.0,
+                    },
+                    snap: true,
+                }
+            } else {
+                let mut style = panel_style(t, mode, false);
+                style.border.color = c(t.border_bright);
+                style.shadow = Shadow::default();
+                style
+            }
+        })
+        .into()
+}
+
+fn sheet_drag_handle<'a>(app: &'a App) -> Element<'a, Message> {
+    let t = app.tokens;
+    let glass = app.settings.ui_mode == UiMode::Glass;
+    container(space())
+        .width(Length::Fixed(40.0))
+        .height(Length::Fixed(4.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(if glass {
+                t.glass.text_muted.with_alpha(0.5)
+            } else {
+                t.border_bright.with_alpha(0.5)
+            }))),
+            border: Border {
+                radius: if glass { 999.0.into() } else { 0.0.into() },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn sheet_action_button<'a>(
+    app: &'a App,
+    id: &str,
+    icon_bytes: &'static [u8],
+    label: impl Into<String>,
+    action: crate::state::MobileContextAction,
+    danger: bool,
+    enabled: bool,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let label = label.into();
+    let fg = if !enabled {
+        if glass { g.text_muted.with_alpha(0.45) } else { t.text_dim }
+    } else if danger {
+        t.danger
+    } else if glass {
+        g.text_bright
+    } else {
+        t.text_bright
+    };
+    let content = container(
+        row![
+            icon(icon_bytes, 17.0, c(fg)),
+            text(label)
+                .size(if glass { 13.5 } else { 12.5 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(fg))
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(11)
+        .align_y(Alignment::Center)
+        .width(Fill),
+    )
+    .width(Fill)
+    .padding(iced::Padding {
+        top: if glass { 10.0 } else { 8.0 },
+        right: 10.0,
+        bottom: if glass { 10.0 } else { 8.0 },
+        left: 10.0,
+    });
+    let _ = id;
+    button(content)
+        .width(Fill)
+        .padding(0)
+        .on_press_maybe(if enabled { Some(Message::MobileContextAction(action)) } else { None })
+        .style(move |_, status| {
+            let pressed = matches!(status, button::Status::Pressed | button::Status::Hovered);
+            button::Style {
+                background: Some(Background::Color(if pressed && enabled {
+                    c(if glass { g.row_hover } else { t.hover })
+                } else {
+                    Color::TRANSPARENT
+                })),
+                text_color: c(fg),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: if glass { 12.0.into() } else { 0.0.into() },
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        })
+        .into()
+}
+
+fn track_source_name(track: &crate::backend::models::track::Track) -> String {
+    match track.source.as_str() {
+        "local" => "Local audio".to_string(),
+        "imported" => "Imported audio".to_string(),
+        "youtube" => "YouTube Music".to_string(),
+        "cloud" => "Cloud".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn mobile_menu_info(app: &App, menu: &crate::state::MobileContextMenuState) -> (String, String, String, u64, bool, Option<String>) {
+    if let Some(track) = app.tracks.iter().find(|t| t.id == menu.track_id) {
+        let album = track
+            .album
+            .clone()
+            .filter(|album| !album.trim().is_empty())
+            .unwrap_or_else(|| track_source_name(track));
+        return (
+            track.title.clone(),
+            track.author.clone(),
+            album,
+            track.duration,
+            true,
+            track.file_path.clone(),
+        );
+    }
+    if let Some(result) = app
+        .search_results
+        .as_ref()
+        .and_then(|results| results.iter().find(|r| r.id == menu.track_id))
+    {
+        return (
+            result.title.clone(),
+            result.author.clone(),
+            result.album.clone().unwrap_or_else(|| "Search result".to_string()),
+            result.duration,
+            false,
+            None,
+        );
+    }
+    if let Some(track) = app.current.as_ref().filter(|t| t.id == menu.track_id) {
+        return (
+            track.title.clone(),
+            track.author.clone(),
+            track
+                .album
+                .clone()
+                .unwrap_or_else(|| track_source_name(track)),
+            track.duration,
+            true,
+            track.file_path.clone(),
+        );
+    }
+    ("Unknown track".to_string(), String::new(), String::new(), 0, false, None)
+}
+
+fn mobile_track_menu_layer(app: &App) -> Element<'_, Message> {
+    let Some(menu) = app.mobile_context_menu.as_ref() else {
+        return event_barrier(space());
+    };
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let (title, artist, album, duration, in_library, file_path) = mobile_menu_info(app, menu);
+    let liked = in_library && app.is_track_liked(&menu.track_id);
+    let has_file = file_path.is_some();
+    let in_playlist = menu.source == ContextSource::Playlist && menu.playlist_id.is_some();
+    let in_queue = menu.source == ContextSource::Queue && menu.queue_entry_id.is_some();
+    let source_label = match menu.source {
+        ContextSource::Home => "Home",
+        ContextSource::Library => "Library",
+        ContextSource::Playlist => "Playlist",
+        ContextSource::Search => "Search",
+        ContextSource::Queue => "Queue",
+    };
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let content_w = screen_w - H_PAD * 2.0 - 24.0;
+    let title_fit = fit_text(&title, content_w - 58.0, if glass { 15.0 } else { 13.5 }, !glass);
+    let artist_fit = fit_text(
+        &if artist.trim().is_empty() { album.clone() } else { format!("{artist} · {album}") },
+        content_w - 58.0,
+        if glass { 11.5 } else { 10.5 },
+        !glass,
+    );
+    let header = row![
+        art_tile(app, Some(&menu.track_id), 46.0, 12.0),
+        column![
+            text(title_fit)
+                .size(if glass { 15.0 } else { 13.5 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(if glass { g.text_bright } else { t.text_bright }))
+                .wrapping(Wrapping::None),
+            text(artist_fit)
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .wrapping(Wrapping::None),
+            text(format!("{} · {}", source_label, format_duration(duration)))
+            .size(if glass { 10.0 } else { 9.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted.with_alpha(0.8) } else { t.text_dim }))
+            .wrapping(Wrapping::None),
+        ]
+        .spacing(2)
+        .width(Fill),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let mut actions: Vec<Element<'_, Message>> = Vec::new();
+    if in_library {
+        actions.push(sheet_action_button(
+            app,
+            "m-like",
+            icons::HEART,
+            if liked { "Unlike (remove from Liked)" } else { "Like (add to Liked)" },
+            crate::state::MobileContextAction::Like,
+            false,
+            true,
+        ));
+    }
+    actions.push(sheet_action_button(
+        app,
+        "m-play",
+        icons::PLAY_FILLED,
+        if in_library || menu.source == ContextSource::Search { "Play" } else { "Play" },
+        crate::state::MobileContextAction::Play,
+        false,
+        in_library || menu.source == ContextSource::Search,
+    ));
+    if in_library {
+        actions.push(sheet_action_button(
+            app,
+            "m-play-next",
+            icons::SKIP_FORWARD,
+            "Play Next",
+            crate::state::MobileContextAction::PlayNext,
+            false,
+            true,
+        ));
+        actions.push(sheet_action_button(
+            app,
+            "m-add-queue",
+            icons::PLUS,
+            "Add to Queue",
+            crate::state::MobileContextAction::AddToQueue,
+            false,
+            true,
+        ));
+        actions.push(sheet_action_button(
+            app,
+            "m-add-playlist",
+            icons::LIST_MUSIC,
+            "Add to Playlist…",
+            crate::state::MobileContextAction::AddToPlaylist,
+            false,
+            true,
+        ));
+    }
+    if in_playlist {
+        actions.push(sheet_action_button(
+            app,
+            "m-remove-playlist",
+            icons::TRASH,
+            "Remove from this Playlist",
+            crate::state::MobileContextAction::RemoveFromPlaylist,
+            true,
+            true,
+        ));
+    }
+    if in_queue {
+        actions.push(sheet_action_button(
+            app,
+            "m-remove-queue",
+            icons::X,
+            "Remove from Queue",
+            crate::state::MobileContextAction::RemoveFromQueue,
+            true,
+            true,
+        ));
+    }
+    actions.push(sheet_action_button(
+        app,
+        "m-details",
+        icons::AUDIO_LINES,
+        "Track Details / Audio Quality",
+        crate::state::MobileContextAction::Details,
+        false,
+        true,
+    ));
+    if has_file {
+        actions.push(sheet_action_button(
+            app,
+            "m-file-info",
+            icons::FOLDER_OPEN,
+            "File Info / Location",
+            crate::state::MobileContextAction::FileInfo,
+            false,
+            true,
+        ));
+    }
+    if !title.trim().is_empty() {
+        actions.push(sheet_action_button(
+            app,
+            "m-share",
+            icons::EXTERNAL_LINK,
+            "Share Title & Artist",
+            crate::state::MobileContextAction::ShareTitleArtist,
+            false,
+            true,
+        ));
+        actions.push(sheet_action_button(
+            app,
+            "m-copy",
+            icons::COPY,
+            "Copy Title – Artist",
+            crate::state::MobileContextAction::CopyTitleArtist,
+            false,
+            true,
+        ));
+    }
+    if in_library {
+        actions.push(sheet_action_button(
+            app,
+            "m-remove-library",
+            icons::TRASH,
+            "Remove from Library…",
+            crate::state::MobileContextAction::RemoveFromLibrary,
+            true,
+            true,
+        ));
+    }
+    let _ = duration;
+    let max_list_h = (app.window_size.height * 0.52).clamp(210.0, 430.0);
+    let list_h = (actions.len() as f32 * 46.0).clamp(46.0, max_list_h);
+    let action_list = mscroll(
+        column(actions).spacing(1).width(Fill),
+        t,
+        mode,
+    )
+    .height(Length::Fixed(list_h))
+    .width(Fill);
+    let sheet_content = column![
+        container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+        header,
+        container(space()).height(Length::Fixed(4.0)),
+        action_list,
+    ]
+    .spacing(8)
+    .width(Fill);
+    let sheet = event_barrier(swipe_dismiss(
+        mobile_sheet_panel(
+            app,
+            sheet_content.into(),
+            iced::Padding {
+                top: 10.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+        ),
+        app,
+        Message::CloseMobileContextMenu,
+    ));
+    let layer = stack(vec![
+        overlay_backdrop(Message::CloseMobileContextMenu, if glass { 0.58 } else { 0.62 }),
+        column![
+            space().height(Fill),
+            container(sheet)
+                .width(Fill)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: insets.right + H_PAD,
+                    bottom: insets.bottom + 10.0,
+                    left: insets.left + H_PAD,
+                }),
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into(),
+    ])
+    .width(Fill)
+    .height(Fill);
+    event_barrier(layer)
+}
+
+fn mobile_playlist_picker_layer(app: &App) -> Element<'_, Message> {
+    let Some(track_id) = app.playlist_picker_track.as_ref() else {
+        return event_barrier(space());
+    };
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let (title, artist) = app.mobile_track_title_artist(track_id);
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let content_w = (screen_w - H_PAD * 2.0 - 24.0).max(220.0);
+    let header = column![
+        text(if glass { "Add to Playlist" } else { "> ADD TO PLAYLIST" })
+            .size(if glass { 16.0 } else { 13.5 })
+            .font(ui_weight(mode, iced::font::Weight::Bold))
+            .color(c(if glass { g.text_bright } else { t.text_bright })),
+        text(fit_text(
+            &if artist.trim().is_empty() { title.clone() } else { format!("{title} · {artist}") },
+            content_w - 20.0,
+            if glass { 12.0 } else { 11.0 },
+            !glass,
+        ))
+        .size(if glass { 12.0 } else { 11.0 })
+        .font(ui_regular(mode))
+        .color(c(if glass { g.text_muted } else { t.text_muted }))
+        .wrapping(Wrapping::None),
+    ]
+    .spacing(3)
+    .width(Fill);
+    let mut rows: Vec<Element<'_, Message>> = Vec::new();
+    if app.playlists.is_empty() {
+        rows.push(
+            text(if glass {
+                "No playlists yet. Create one below."
+            } else {
+                "> no playlists yet — create one below"
+            })
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .into(),
+        );
+    }
+    for playlist in &app.playlists {
+        let label = fit_text(
+            &format!("{}  ·  {}", playlist.name, count_text(playlist.track_ids.len(), "track", "tracks")),
+            content_w - 26.0,
+            if glass { 13.0 } else { 12.0 },
+            !glass,
+        );
+        let btn = button(
+            container(
+                row![
+                    icon(icons::LIST_MUSIC, 16.0, c(if glass { g.accent } else { t.border_bright })),
+                    text(label)
+                        .size(if glass { 13.0 } else { 12.0 })
+                        .font(ui_weight(mode, iced::font::Weight::Semibold))
+                        .color(c(if glass { g.text_bright } else { t.text_bright }))
+                        .wrapping(Wrapping::None)
+                        .width(Fill),
+                    icon(icons::PLUS, 15.0, c(if glass { g.accent } else { t.border_bright })),
+                ]
+                .spacing(9)
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .width(Fill)
+            .padding(iced::Padding {
+                top: 9.0,
+                right: 10.0,
+                bottom: 9.0,
+                left: 10.0,
+            }),
+        )
+        .width(Fill)
+        .padding(0)
+        .on_press(Message::AddTrackToPlaylist {
+            playlist_id: playlist.id.clone(),
+            track_id: track_id.clone(),
+        })
+        .style(move |_, status| {
+            let pressed = matches!(status, button::Status::Pressed | button::Status::Hovered);
+            button::Style {
+                background: Some(Background::Color(if pressed {
+                    c(if glass { g.row_hover } else { t.hover })
+                } else {
+                    Color::TRANSPARENT
+                })),
+                text_color: c(t.text),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: if glass { 12.0.into() } else { 0.0.into() },
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        });
+        rows.push(btn.into());
+    }
+    let row_count = rows.len().max(1);
+    let list = mscroll(column(rows).spacing(2).width(Fill), t, mode)
+        .height(Length::Fixed(
+            (row_count as f32 * 44.0).clamp(44.0, (app.window_size.height * 0.34).clamp(120.0, 280.0)),
+        ))
+        .width(Fill);
+    let can_create = !app.add_menu_new_name.trim().is_empty();
+    let create_input = text_input(
+        if glass { "New playlist name…" } else { "> new playlist name" },
+        &app.add_menu_new_name,
+    )
+    .id("mobile-picker-new-playlist")
+    .on_input(Message::AddMenuNewNameChanged)
+    .on_submit(Message::CreatePlaylistAndAdd(track_id.clone()))
+    .padding(iced::Padding {
+        top: 9.0,
+        right: 10.0,
+        bottom: 9.0,
+        left: 10.0,
+    })
+    .size(if glass { 13.0 } else { 12.0 })
+    .font(ui_regular(mode))
+    .style(field_input_style(t, mode))
+    .width(Fill);
+    let create_btn = action_button(
+        app,
+        "picker-create-add",
+        Some(icons::PLUS),
+        if glass { "Create & Add" } else { "[ CREATE & ADD ]" },
+        mode_variant(glass, false, true),
+        Fill,
+        can_create,
+        if can_create {
+            Some(Message::CreatePlaylistAndAdd(track_id.clone()))
+        } else {
+            None
+        },
+    );
+    let create_row = row![
+        container(create_input).width(FillPortion(3)),
+        container(create_btn).width(FillPortion(2)),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let sheet_content = column![
+        container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+        header,
+        list,
+        create_row,
+    ]
+    .spacing(9)
+    .width(Fill);
+    let sheet = event_barrier(swipe_dismiss(
+        mobile_sheet_panel(
+            app,
+            sheet_content.into(),
+            iced::Padding {
+                top: 10.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+        ),
+        app,
+        Message::ClosePlaylistPicker,
+    ));
+    let layer = stack(vec![
+        overlay_backdrop(Message::ClosePlaylistPicker, if glass { 0.58 } else { 0.62 }),
+        column![
+            space().height(Fill),
+            container(sheet)
+                .width(Fill)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: insets.right + H_PAD,
+                    bottom: insets.bottom + 10.0,
+                    left: insets.left + H_PAD,
+                }),
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into(),
+    ])
+    .width(Fill)
+    .height(Fill);
+    event_barrier(layer)
+}
+
+fn mobile_dialog_layer(app: &App) -> Element<'_, Message> {
+    let Some(dialog) = app.mobile_dialog.as_ref() else {
+        return event_barrier(space());
+    };
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let card_w = (screen_w - 40.0).clamp(260.0, 420.0);
+    let card: Element<'_, Message> = match &dialog.kind {
+        crate::state::MobileDialogKind::CreatePlaylist
+        | crate::state::MobileDialogKind::RenamePlaylist { .. } => {
+            let editing = matches!(dialog.kind, crate::state::MobileDialogKind::RenamePlaylist { .. });
+            let heading = if editing {
+                if glass { "Rename Playlist" } else { "> RENAME PLAYLIST" }
+            } else if glass {
+                "Create Playlist"
+            } else {
+                "> CREATE PLAYLIST"
+            };
+            let input = text_input(
+                if glass { "Playlist name…" } else { "> playlist name" },
+                &dialog.name,
+            )
+            .id("mobile-dialog-name")
+            .on_input(Message::MobileDialogNameChanged)
+            .on_submit(Message::MobileDialogSubmit)
+            .padding(iced::Padding {
+                top: 11.0,
+                right: 10.0,
+                bottom: 11.0,
+                left: 10.0,
+            })
+            .size(if glass { 14.0 } else { 13.0 })
+            .font(ui_regular(mode))
+            .style(field_input_style(t, mode))
+            .width(Fill);
+            let mut body = column![
+                container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+                text(heading)
+                    .size(if glass { 17.0 } else { 14.5 })
+                    .font(ui_weight(mode, iced::font::Weight::Bold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright })),
+                input,
+            ]
+            .spacing(11)
+            .width(Fill);
+            if let Some(error) = &dialog.error {
+                body = body.push(
+                    text(error.clone())
+                        .size(if glass { 11.5 } else { 10.5 })
+                        .font(ui_regular(mode))
+                        .color(c(t.danger))
+                        .wrapping(Wrapping::Word),
+                );
+            }
+            let save_label = if editing {
+                if glass { "Save Name" } else { "[ SAVE NAME ]" }
+            } else if glass {
+                "Create"
+            } else {
+                "[ CREATE ]"
+            };
+            let buttons = row![
+                container(action_button(
+                    app,
+                    "dialog-cancel",
+                    None,
+                    if glass { "Cancel" } else { "[ CANCEL ]" },
+                    mode_variant(glass, false, false),
+                    Fill,
+                    true,
+                    Some(Message::MobileDialogClose),
+                ))
+                .width(FillPortion(1)),
+                container(action_button(
+                    app,
+                    "dialog-submit",
+                    Some(icons::CHECK),
+                    save_label,
+                    mode_variant(glass, false, true),
+                    Fill,
+                    !dialog.name.trim().is_empty(),
+                    if dialog.name.trim().is_empty() {
+                        None
+                    } else {
+                        Some(Message::MobileDialogSubmit)
+                    },
+                ))
+                .width(FillPortion(1)),
+            ]
+            .spacing(8)
+            .width(Fill);
+            body = body.push(buttons);
+            mobile_sheet_panel(
+                app,
+                body.into(),
+                iced::Padding {
+                    top: 12.0,
+                    right: 14.0,
+                    bottom: 14.0,
+                    left: 14.0,
+                },
+            )
+        }
+        crate::state::MobileDialogKind::DeletePlaylist { name, .. } => {
+            let body = column![
+                container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+                text(if glass { "Delete Playlist?" } else { "> DELETE PLAYLIST?" })
+                    .size(if glass { 17.0 } else { 14.5 })
+                    .font(ui_weight(mode, iced::font::Weight::Bold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright })),
+                text(format!("Delete '{name}'? This cannot be undone."))
+                    .size(if glass { 12.5 } else { 11.5 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted }))
+                    .wrapping(Wrapping::Word),
+                row![
+                    container(action_button(
+                        app,
+                        "dialog-cancel",
+                        None,
+                        if glass { "Cancel" } else { "[ CANCEL ]" },
+                        mode_variant(glass, false, false),
+                        Fill,
+                        true,
+                        Some(Message::MobileDialogClose),
+                    ))
+                    .width(FillPortion(1)),
+                    container(action_button(
+                        app,
+                        "dialog-delete",
+                        Some(icons::TRASH),
+                        if glass { "Delete Playlist" } else { "[ DELETE ]" },
+                        ButtonKind::Danger,
+                        Fill,
+                        true,
+                        Some(Message::MobileDialogSubmit),
+                    ))
+                    .width(FillPortion(1)),
+                ]
+                .spacing(8)
+                .width(Fill),
+            ]
+            .spacing(11)
+            .width(Fill);
+            mobile_sheet_panel(
+                app,
+                body.into(),
+                iced::Padding {
+                    top: 12.0,
+                    right: 14.0,
+                    bottom: 14.0,
+                    left: 14.0,
+                },
+            )
+        }
+        crate::state::MobileDialogKind::RemoveTrackConfirm { title, .. } => {
+            let body = column![
+                container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+                text(if glass { "Remove from Library?" } else { "> REMOVE FROM LIBRARY?" })
+                    .size(if glass { 17.0 } else { 14.5 })
+                    .font(ui_weight(mode, iced::font::Weight::Bold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright })),
+                text(format!(
+                    "Remove '{title}' from your library and all playlists? The local file is not deleted."
+                ))
+                .size(if glass { 12.5 } else { 11.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .wrapping(Wrapping::Word),
+                row![
+                    container(action_button(
+                        app,
+                        "dialog-cancel",
+                        None,
+                        if glass { "Cancel" } else { "[ CANCEL ]" },
+                        mode_variant(glass, false, false),
+                        Fill,
+                        true,
+                        Some(Message::MobileDialogClose),
+                    ))
+                    .width(FillPortion(1)),
+                    container(action_button(
+                        app,
+                        "dialog-remove",
+                        Some(icons::TRASH),
+                        if glass { "Remove Track" } else { "[ REMOVE ]" },
+                        ButtonKind::Danger,
+                        Fill,
+                        true,
+                        Some(Message::MobileDialogSubmit),
+                    ))
+                    .width(FillPortion(1)),
+                ]
+                .spacing(8)
+                .width(Fill),
+            ]
+            .spacing(11)
+            .width(Fill);
+            mobile_sheet_panel(
+                app,
+                body.into(),
+                iced::Padding {
+                    top: 12.0,
+                    right: 14.0,
+                    bottom: 14.0,
+                    left: 14.0,
+                },
+            )
+        }
+        crate::state::MobileDialogKind::TrackDetails { track_id, show_location } => {
+            let track = app.tracks.iter().find(|t| t.id == *track_id);
+            let search = app.search_results.as_ref().and_then(|results| {
+                results.iter().find(|r| r.id == *track_id)
+            });
+            let title = track
+                .map(|t| t.title.clone())
+                .or_else(|| search.map(|r| r.title.clone()))
+                .or_else(|| app.current.as_ref().filter(|t| t.id == *track_id).map(|t| t.title.clone()))
+                .unwrap_or_else(|| "Unknown track".to_string());
+            let artist = track
+                .map(|t| t.author.clone())
+                .or_else(|| search.map(|r| r.author.clone()))
+                .or_else(|| app.current.as_ref().filter(|t| t.id == *track_id).map(|t| t.author.clone()))
+                .unwrap_or_default();
+            let album = track
+                .and_then(|t| t.album.clone())
+                .or_else(|| search.and_then(|r| r.album.clone()))
+                .unwrap_or_else(|| "—".to_string());
+            let duration = track
+                .map(|t| t.duration)
+                .or_else(|| search.map(|r| r.duration))
+                .or_else(|| app.current.as_ref().filter(|t| t.id == *track_id).map(|t| t.duration))
+                .unwrap_or(0);
+            let source = track
+                .map(track_source_name)
+                .unwrap_or_else(|| if search.is_some() { "Search result".to_string() } else { "Unknown".to_string() });
+            let file_path = track
+                .and_then(|t| t.file_path.clone())
+                .or_else(|| app.current.as_ref().filter(|t| t.id == *track_id).and_then(|t| t.file_path.clone()));
+            let file_size = file_path
+                .as_ref()
+                .and_then(|path| std::fs::metadata(path).ok())
+                .map(|meta| {
+                    let bytes = meta.len() as f64;
+                    if bytes >= 1024.0 * 1024.0 {
+                        format!("{:.2} MB", bytes / (1024.0 * 1024.0))
+                    } else {
+                        format!("{:.1} KB", bytes / 1024.0)
+                    }
+                })
+                .unwrap_or_else(|| "—".to_string());
+            let detail_row = |label: &'static str, value: String| -> Element<'_, Message> {
+                row![
+                    text(label)
+                        .size(if glass { 11.5 } else { 10.5 })
+                        .font(ui_regular(mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted }))
+                        .width(Length::Fixed(84.0)),
+                    text(value)
+                        .size(if glass { 12.5 } else { 11.5 })
+                        .font(ui_weight(mode, iced::font::Weight::Semibold))
+                        .color(c(if glass { g.text_bright } else { t.text_bright }))
+                        .wrapping(Wrapping::Word)
+                        .width(Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Start)
+                .width(Fill)
+                .into()
+            };
+            let mut details = column![
+                container(sheet_drag_handle(app)).width(Fill).center_x(Fill),
+                row![
+                    art_tile(app, Some(track_id), 54.0, 14.0),
+                    column![
+                        text(fit_text(&title, card_w - 120.0, if glass { 16.0 } else { 14.0 }, !glass))
+                            .size(if glass { 16.0 } else { 14.0 })
+                            .font(ui_weight(mode, iced::font::Weight::Bold))
+                            .color(c(if glass { g.text_bright } else { t.text_bright }))
+                            .wrapping(Wrapping::None),
+                        text(fit_text(&artist, card_w - 120.0, if glass { 12.0 } else { 11.0 }, !glass))
+                            .size(if glass { 12.0 } else { 11.0 })
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_muted }))
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(3)
+                    .width(Fill),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Fill),
+                detail_row("Title", title),
+                detail_row("Artist", if artist.trim().is_empty() { "—".to_string() } else { artist }),
+                detail_row("Album", album),
+                detail_row("Duration", format_duration(duration)),
+                detail_row("Source", source),
+                detail_row("File size", file_size),
+                detail_row(
+                    if *show_location { "File location" } else { "File path" },
+                    file_path.clone().unwrap_or_else(|| "—".to_string()),
+                ),
+            ]
+            .spacing(7)
+            .width(Fill);
+            details = details.push(action_button(
+                app,
+                "details-close",
+                None,
+                if glass { "Close" } else { "[ CLOSE ]" },
+                mode_variant(glass, false, true),
+                Fill,
+                true,
+                Some(Message::MobileDialogClose),
+            ));
+            mobile_sheet_panel(
+                app,
+                details.into(),
+                iced::Padding {
+                    top: 12.0,
+                    right: 14.0,
+                    bottom: 14.0,
+                    left: 14.0,
+                },
+            )
+        }
+    };
+    let card = event_barrier(card);
+    let layer = stack(vec![
+        overlay_backdrop(Message::MobileDialogClose, if glass { 0.58 } else { 0.62 }),
+        container(card)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .padding(iced::Padding {
+                top: insets.top + 16.0,
+                right: insets.right + 18.0,
+                bottom: insets.bottom + 16.0,
+                left: insets.left + 18.0,
+            })
+            .into(),
+    ])
+    .width(Fill)
+    .height(Fill);
+    event_barrier(layer)
+}
+
+// ---------------------------------------------------------------------------
 // Root view and layers
 // ---------------------------------------------------------------------------
 
@@ -2654,6 +4244,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let offset = (1.0 - eased) * 92.0 + drag;
         let sheet = now_playing_layer(app, eased, offset, total_h);
         layers.push(event_barrier(sheet));
+    }
+
+    if app.mobile_context_menu.is_some() {
+        layers.push(mobile_track_menu_layer(app));
+    }
+    if app.playlist_picker_track.is_some() {
+        layers.push(mobile_playlist_picker_layer(app));
+    }
+    if app.mobile_dialog.is_some() {
+        layers.push(mobile_dialog_layer(app));
     }
 
     if let Some(toast) = app.toasts.last() {
@@ -3024,6 +4624,17 @@ fn library_view(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .style(move |_| row_style)
             .into();
+        let row_card = long_press_wrap(
+            row_card,
+            app,
+            row_id.clone(),
+            Message::MobileOpenTrackMenu {
+                track_id: track.id.clone(),
+                source: ContextSource::Library,
+                playlist_id: None,
+                queue_entry_id: None,
+            },
+        );
         list = list.push(row_card);
     }
 
@@ -3625,6 +5236,17 @@ fn search_view(app: &App) -> Element<'_, Message> {
                 .width(Fill)
                 .style(move |_: &Theme| style)
                 .into();
+            let row_el = long_press_wrap(
+                row_el,
+                app,
+                row_id,
+                Message::MobileOpenTrackMenu {
+                    track_id: item.id.clone(),
+                    source: ContextSource::Search,
+                    playlist_id: None,
+                    queue_entry_id: None,
+                },
+            );
             content = content.push(row_el);
         }
         if results.is_empty() {
@@ -3803,12 +5425,115 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
     let screen_w = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
     let content_w = screen_w - H_PAD * 2.0;
     let subtitle = if glass {
-        format!("{} · curated collections", count_text(app.playlists.len(), "playlist", "playlists"))
+        format!(
+            "{} · local collections",
+            count_text(app.playlists.len(), "playlist", "playlists")
+        )
     } else {
         format!("{} stored", count_text(app.playlists.len(), "playlist", "playlists"))
     };
     let title = if glass { "Playlists" } else { "Playlist Vault" };
-    let header = header_card(app, title, subtitle, None);
+    let actions = row![
+        action_button(
+            app,
+            "playlists-create-open",
+            Some(icons::PLUS),
+            if glass { "New" } else { "[ NEW ]" },
+            mode_variant(glass, false, true),
+            Length::Shrink,
+            true,
+            Some(Message::MobileDialogOpenCreatePlaylist),
+        ),
+        action_button(
+            app,
+            "playlists-import",
+            Some(icons::UPLOAD),
+            if app.csv_import_busy {
+                if glass { "Importing…" } else { "[ IMPORTING… ]" }
+            } else if glass {
+                "Import CSV"
+            } else {
+                "[ IMPORT CSV ]"
+            },
+            mode_variant(glass, false, false),
+            Length::Shrink,
+            !app.csv_import_busy,
+            if app.csv_import_busy {
+                None
+            } else {
+                Some(Message::MobilePlaylistImport)
+            },
+        ),
+        action_button(
+            app,
+            "playlists-export",
+            Some(icons::DOWNLOAD),
+            if glass { "Export CSV" } else { "[ EXPORT CSV ]" },
+            mode_variant(glass, false, false),
+            Length::Shrink,
+            !app.playlists.is_empty(),
+            if app.playlists.is_empty() {
+                None
+            } else {
+                Some(Message::MobilePlaylistExport)
+            },
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Fill)
+    .wrap();
+    let header = header_card(app, title, subtitle, Some(actions.into()));
+    let mut content = column![header].spacing(10).width(Fill);
+
+    if let Some(notice) = &app.playlist_notice {
+        let notice_el: Element<'_, Message> = container(
+            row![
+                icon(
+                    icons::SPARKLES,
+                    15.0,
+                    c(if glass { g.accent } else { t.border_bright })
+                ),
+                text(notice.clone())
+                    .size(if glass { 11.5 } else { 10.5 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_bright } else { t.text_bright }))
+                    .wrapping(Wrapping::Word)
+                    .width(Fill),
+                icon_button(
+                    app,
+                    "playlists-dismiss-notice",
+                    icons::X,
+                    13.0,
+                    30.0,
+                    mode_variant(glass, false, false),
+                    true,
+                    false,
+                    Some(Message::DismissPlaylistNotice),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        )
+        .padding(if glass { [8, 10] } else { [6, 8] })
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(if glass {
+                g.accent_soft.with_alpha(0.55)
+            } else {
+                t.input
+            }))),
+            border: Border {
+                color: c(if glass { g.accent.with_alpha(0.35) } else { t.border_bright }),
+                width: 1.0,
+                radius: if glass { 14.0.into() } else { 0.0.into() },
+            },
+            ..Default::default()
+        })
+        .into();
+        content = content.push(notice_el);
+    }
 
     let mut list = column![].spacing(9).width(Fill);
     if app.playlists.is_empty() {
@@ -3817,9 +5542,9 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
             icons::LIST_MUSIC,
             if glass { "No playlists yet" } else { "[ NO PLAYLISTS ]" },
             if glass {
-                "Import an Exportify CSV or create playlists on the desktop app."
+                "Create a playlist or import an Exportify CSV to get started."
             } else {
-                "> import exportify csv or create playlists on desktop"
+                "> create a playlist or import exportify csv"
             },
         ));
     }
@@ -3827,8 +5552,8 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
     for playlist in &app.playlists {
         let selected = app.selected_playlist.as_deref() == Some(playlist.id.as_str());
         let count = playlist.track_ids.len();
-        let name = fit_text(&playlist.name, content_w - 150.0, 15.0, mono);
-        let cards_row = row![
+        let name = fit_text(&playlist.name, content_w - 190.0, 15.0, mono);
+        let header_row = row![
             container(icon(icons::LIST_MUSIC, 21.0, c(if glass { g.accent } else { t.border_bright })))
                 .width(42.0)
                 .height(42.0)
@@ -3865,7 +5590,7 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                 &format!("playlist-play-{}", playlist.id),
                 icons::PLAY_FILLED,
                 18.0,
-                42.0,
+                40.0,
                 mode_variant(glass, false, true),
                 count > 0,
                 false,
@@ -3880,7 +5605,7 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                 &format!("playlist-toggle-{}", playlist.id),
                 if selected { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN },
                 18.0,
-                42.0,
+                40.0,
                 mode_variant(glass, selected, false),
                 true,
                 selected,
@@ -3895,49 +5620,130 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .width(Fill);
 
-        let mut card = column![cards_row].spacing(8).width(Fill);
+        let mut card = column![header_row].spacing(8).width(Fill);
         if selected {
+            let playlist_actions = row![
+                action_button(
+                    app,
+                    &format!("playlist-action-play-{}", playlist.id),
+                    Some(icons::PLAY_FILLED),
+                    if glass { "Play" } else { "[ PLAY ]" },
+                    mode_variant(glass, false, true),
+                    Length::Shrink,
+                    count > 0,
+                    if count > 0 {
+                        Some(Message::PlayPlaylist(playlist.id.clone()))
+                    } else {
+                        None
+                    },
+                ),
+                action_button(
+                    app,
+                    &format!("playlist-action-shuffle-{}", playlist.id),
+                    Some(icons::SHUFFLE),
+                    if glass { "Shuffle" } else { "[ SHUFFLE ]" },
+                    mode_variant(glass, false, false),
+                    Length::Shrink,
+                    count > 0,
+                    if count > 0 {
+                        Some(Message::MobilePlaylistPlayShuffle(playlist.id.clone()))
+                    } else {
+                        None
+                    },
+                ),
+                action_button(
+                    app,
+                    &format!("playlist-action-queue-{}", playlist.id),
+                    Some(icons::LIST_MUSIC),
+                    if glass { "Queue" } else { "[ QUEUE ]" },
+                    mode_variant(glass, false, false),
+                    Length::Shrink,
+                    count > 0,
+                    if count > 0 {
+                        Some(Message::MobilePlaylistAddToQueue(playlist.id.clone()))
+                    } else {
+                        None
+                    },
+                ),
+                action_button(
+                    app,
+                    &format!("playlist-action-rename-{}", playlist.id),
+                    None,
+                    if glass { "Rename" } else { "[ RENAME ]" },
+                    mode_variant(glass, false, false),
+                    Length::Shrink,
+                    true,
+                    Some(Message::MobileDialogOpenRenamePlaylist(playlist.id.clone())),
+                ),
+                action_button(
+                    app,
+                    &format!("playlist-action-delete-{}", playlist.id),
+                    Some(icons::TRASH),
+                    if glass { "Delete" } else { "[ DELETE ]" },
+                    ButtonKind::Danger,
+                    Length::Shrink,
+                    true,
+                    Some(Message::MobileDialogOpenDeletePlaylist(playlist.id.clone())),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .wrap();
+            card = card.push(playlist_actions);
+
             if playlist.track_ids.is_empty() {
                 card = card.push(
-                    text(if glass { "This playlist is empty." } else { "> empty playlist" })
-                        .size(12.0)
-                        .font(ui_regular(mode))
-                        .color(c(if glass { g.text_muted } else { t.text_muted })),
+                    text(if glass {
+                        "This playlist is empty. Long-press a track in Library to add it."
+                    } else {
+                        "> empty playlist — long-press a track in library"
+                    })
+                    .size(if glass { 12.0 } else { 11.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted }))
+                    .wrapping(Wrapping::Word),
                 );
             }
-            let track_text_w = (content_w - ROW_PAD_H * 2.0 - 40.0 - 12.0 - 12.0).max(90.0);
+            let track_text_w = (content_w - 24.0 - 38.0 - 9.0 - 104.0 - 8.0).max(80.0);
             for (index, track_id) in playlist.track_ids.iter().take(120).enumerate() {
                 let Some(track) = app.tracks.iter().find(|track| &track.id == track_id) else {
                     continue;
                 };
-                let entry_id = playlist.entry_ids.get(index).cloned().unwrap_or_default();
+                let entry_id = playlist
+                    .entry_ids
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| track_id.clone());
                 let is_current = app
                     .current
                     .as_ref()
                     .map(|current| current.id == track.id)
                     .unwrap_or(false);
                 let title = fit_text(&display_title(track), track_text_w, 13.5, mono);
-                let author = fit_text(
-                    &track.author,
-                    track_text_w,
-                    11.0,
-                    mono,
-                );
+                let author = fit_text(&track.author, track_text_w, 11.0, mono);
                 let message = if entry_id.is_empty() {
                     Message::PlayTrack(track.id.clone())
                 } else {
                     Message::PlayPlaylistEntry {
                         playlist_id: playlist.id.clone(),
-                        entry_id,
+                        entry_id: entry_id.clone(),
                     }
                 };
-                let row_inner = row![
+                let row_id = format!("playlist-entry-{}-{}", playlist.id, entry_id);
+                let main_inner = row![
                     art_tile(app, Some(&track.id), 38.0, 10.0),
                     column![
                         text(title)
                             .size(if glass { 13.5 } else { 12.5 })
                             .font(ui_weight(mode, iced::font::Weight::Semibold))
-                            .color(c(if glass { g.text_bright } else { t.text_bright }))
+                            .color(c(if is_current && glass {
+                                g.accent
+                            } else if glass {
+                                g.text_bright
+                            } else {
+                                t.text_bright
+                            }))
                             .wrapping(Wrapping::None),
                         text(author)
                             .size(if glass { 11.0 } else { 10.5 })
@@ -3947,68 +5753,186 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                     ]
                     .spacing(1)
                     .width(Fill),
-                    if is_current {
-                        equalizer_bars(app, 14.0, 2.5, 2.0)
-                    } else {
-                        text(format_time(track.duration as f64))
-                            .size(11.0)
-                            .font(ui_regular(mode))
-                            .color(c(if glass { g.text_muted } else { t.text_muted }))
-                            .into()
-                    },
+                    container(
+                        if is_current {
+                            equalizer_bars(app, 14.0, 2.5, 2.0)
+                        } else {
+                            text(format_duration(track.duration))
+                                .size(10.5)
+                                .font(ui_regular(mode))
+                                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                                .into()
+                        }
+                    )
+                    .width(Length::Fixed(34.0))
+                    .align_x(Alignment::End),
                 ]
                 .spacing(9)
                 .align_y(Alignment::Center)
                 .width(Fill);
-                let row_id = format!("playlist-entry-{}-{}", playlist.id, track.id);
-                let row_el = button(row_inner)
-                    .padding(iced::Padding {
-                        top: 5.0,
-                        right: 4.0,
-                        bottom: 5.0,
-                        left: 4.0,
-                    })
+                let main_btn = button(container(main_inner).padding(iced::Padding {
+                    top: 5.0,
+                    right: 2.0,
+                    bottom: 5.0,
+                    left: 4.0,
+                }))
+                .padding(0)
+                .width(Fill)
+                .on_press(tap(row_id.clone(), message))
+                .style(move |_, status| {
+                    let pressed = matches!(status, button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(if pressed {
+                            c(if glass { g.row_hover } else { t.hover })
+                        } else {
+                            Color::TRANSPARENT
+                        })),
+                        text_color: c(t.text),
+                        border: Border::default(),
+                        shadow: Shadow::default(),
+                        snap: true,
+                    }
+                });
+                let up = icon_button(
+                    app,
+                    &format!("playlist-move-up-{}-{}", playlist.id, entry_id),
+                    icons::CHEVRON_UP,
+                    13.0,
+                    32.0,
+                    mode_variant(glass, false, false),
+                    index > 0,
+                    false,
+                    if index == 0 {
+                        None
+                    } else {
+                        Some(Message::MovePlaylistEntry {
+                            playlist_id: playlist.id.clone(),
+                            from: index,
+                            to: index - 1,
+                        })
+                    },
+                );
+                let down = icon_button(
+                    app,
+                    &format!("playlist-move-down-{}-{}", playlist.id, entry_id),
+                    icons::CHEVRON_DOWN,
+                    13.0,
+                    32.0,
+                    mode_variant(glass, false, false),
+                    index + 1 < playlist.track_ids.len(),
+                    false,
+                    if index + 1 >= playlist.track_ids.len() {
+                        None
+                    } else {
+                        Some(Message::MovePlaylistEntry {
+                            playlist_id: playlist.id.clone(),
+                            from: index,
+                            to: index + 1,
+                        })
+                    },
+                );
+                let remove = icon_button(
+                    app,
+                    &format!("playlist-remove-{}-{}", playlist.id, entry_id),
+                    icons::TRASH,
+                    13.0,
+                    32.0,
+                    ButtonKind::Danger,
+                    true,
+                    false,
+                    Some(Message::RemovePlaylistEntry {
+                        playlist_id: playlist.id.clone(),
+                        entry_id: entry_id.clone(),
+                    }),
+                );
+                let row_inner = row![
+                    container(main_btn).width(Fill),
+                    up,
+                    down,
+                    remove,
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .width(Fill);
+                let lp_active = app.mobile_long_press_active.as_deref() == Some(row_id.as_str());
+                let lp_armed = lp_active && app.mobile_long_press_armed;
+                let row_el = container(row_inner)
                     .width(Fill)
-                    .on_press(tap(row_id.clone(), message))
-                    .style(move |_, status| {
-                        let pressed = matches!(status, button::Status::Pressed);
-                        button::Style {
-                            background: Some(Background::Color(if pressed {
-                                c(if glass { g.row_hover } else { t.hover })
+                    .padding(iced::Padding {
+                        top: 1.0,
+                        right: 2.0,
+                        bottom: 1.0,
+                        left: 2.0,
+                    })
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c(if lp_active {
+                            if glass {
+                                if lp_armed {
+                                    g.accent_soft.mix(g.row_hover, 0.35)
+                                } else {
+                                    g.accent_soft
+                                }
                             } else {
-                                Color::TRANSPARENT
-                            })),
-                            text_color: c(t.text),
-                            border: Border {
-                                color: Color::TRANSPARENT,
-                                width: 0.0,
-                                radius: if glass { 10.0.into() } else { 0.0.into() },
-                            },
-                            shadow: Shadow::default(),
-                            snap: true,
-                        }
+                                t.hover
+                            }
+                        } else if is_current {
+                            if glass { g.accent_soft } else { t.hover }
+                        } else {
+                            Rgba::rgba(0, 0, 0, 0.0)
+                        }))),
+                        border: Border {
+                            color: c(if lp_active {
+                                if glass { g.accent } else { t.border_bright }
+                            } else if is_current {
+                                if glass { g.accent.with_alpha(0.45) } else { t.border_bright }
+                            } else {
+                                Rgba::rgba(0, 0, 0, 0.0)
+                            }),
+                            width: if lp_active || is_current { 1.0 } else { 0.0 },
+                            radius: if glass { 10.0.into() } else { 0.0.into() },
+                        },
+                        shadow: if lp_active && glass {
+                            Shadow {
+                                color: c(g.accent_glow.with_alpha(if lp_armed { 0.8 } else { 0.35 })),
+                                offset: Vector::new(0.0, 1.0),
+                                blur_radius: if lp_armed { 16.0 } else { 8.0 },
+                            }
+                        } else {
+                            Shadow::default()
+                        },
+                        snap: true,
+                        ..Default::default()
                     });
+                let row_el = long_press_wrap(
+                    row_el,
+                    app,
+                    row_id,
+                    Message::MobileOpenTrackMenu {
+                        track_id: track.id.clone(),
+                        source: ContextSource::Playlist,
+                        playlist_id: Some(playlist.id.clone()),
+                        queue_entry_id: None,
+                    },
+                );
                 card = card.push(row_el);
             }
         }
         let card: Element<'_, Message> = card.into();
-        list = list.push(
-            panel_surface(
-                app,
-                card,
-                iced::Padding {
-                    top: 10.0,
-                    right: 12.0,
-                    bottom: 10.0,
-                    left: 12.0,
-                },
-                if glass { 20.0 } else { 0.0 },
-                false,
-            ),
-        );
+        list = list.push(panel_surface(
+            app,
+            card,
+            iced::Padding {
+                top: 10.0,
+                right: 12.0,
+                bottom: 10.0,
+                left: 12.0,
+            },
+            if glass { 20.0 } else { 0.0 },
+            false,
+        ));
     }
 
-    let scroll_content = column![header, list, space().height(8)]
+    let scroll_content = column![content, list, space().height(8)]
         .spacing(10)
         .width(Fill)
         .padding(iced::Padding {
@@ -6106,6 +8030,8 @@ fn queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .width(Fill);
         let row_id = format!("queue-row-{}", entry.entry_id);
+        let lp_active = app.mobile_long_press_active.as_deref() == Some(row_id.as_str());
+        let lp_armed = lp_active && app.mobile_long_press_armed;
         let btn = button(container(row_inner).padding(iced::Padding {
             top: 4.0,
             right: 4.0,
@@ -6114,27 +8040,56 @@ fn queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
         }))
         .padding(0)
         .width(Fill)
-        .on_press(tap(row_id, Message::PlayQueueEntry(entry.entry_id.clone())))
+        .on_press(tap(row_id.clone(), Message::PlayQueueEntry(entry.entry_id.clone())))
         .style(move |_, status| {
             let pressed = matches!(status, button::Status::Pressed);
             button::Style {
-                background: Some(Background::Color(if is_current {
+                background: Some(Background::Color(if lp_active {
+                    c(if glass {
+                        if lp_armed { g.accent_soft.mix(g.row_hover, 0.35) } else { g.accent_soft }
+                    } else {
+                        t.hover
+                    })
+                } else if is_current {
                     c(if glass { g.accent_soft } else { t.hover })
                 } else if pressed {
                     c(if glass { g.row_hover } else { t.hover })
                 } else {
-                    Color::TRANSPARENT
+                    c(Rgba::rgba(0, 0, 0, 0.0))
                 })),
                 text_color: c(t.text),
                 border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
+                    color: c(if lp_active {
+                        if glass { g.accent } else { t.border_bright }
+                    } else {
+                        Rgba::rgba(0, 0, 0, 0.0)
+                    }),
+                    width: if lp_active { 1.0 } else { 0.0 },
                     radius: if glass { 10.0.into() } else { 0.0.into() },
                 },
-                shadow: Shadow::default(),
+                shadow: if lp_active && glass {
+                    Shadow {
+                        color: c(g.accent_glow.with_alpha(if lp_armed { 0.8 } else { 0.35 })),
+                        offset: Vector::new(0.0, 1.0),
+                        blur_radius: if lp_armed { 16.0 } else { 8.0 },
+                    }
+                } else {
+                    Shadow::default()
+                },
                 snap: true,
             }
         });
+        let btn = long_press_wrap(
+            btn,
+            app,
+            row_id,
+            Message::MobileOpenTrackMenu {
+                track_id: track.id.clone(),
+                source: ContextSource::Queue,
+                playlist_id: entry.playlist_id.clone(),
+                queue_entry_id: Some(entry.entry_id.clone()),
+            },
+        );
         list = list.push(btn);
     }
     let header = row![
