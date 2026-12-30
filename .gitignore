@@ -44,3 +44,12 @@ QA_*.png
 # Editor and OS junk
 .DS_Store
 Thumbs.db
+
+# Android Gradle/NDK build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/ffmpeg-helper/build/
+android/local.properties
+android/app/src/main/jniLibs/
+android/ffmpeg-helper/src/main/jniLibs/

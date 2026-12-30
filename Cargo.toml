@@ -8,13 +8,14 @@ description = "AuroraMP native pure-Rust desktop music player"
 [lib]
 name = "aurora_native"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "aurora-native"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14", default-features = false, features = ["wgpu", "advanced", "crisp", "web-colors", "thread-pool", "linux-theme-detection", "svg", "image", "tokio", "canvas", "x11", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "advanced", "crisp", "web-colors", "thread-pool", "svg", "image", "tokio", "canvas", "x11", "wayland"] }
 image = "0.25"
 rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "flac", "isomp4", "vorbis", "wav", "pcm", "adpcm"] }
@@ -36,10 +37,32 @@ sha2 = "0.10"
 regex = "1.13.2"
 rand = "0.8"
 hex = "0.4.3"
-souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 pinyin = "0.11"
 yomikata = "0.2.2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+iced = { version = "0.14", features = ["linux-theme-detection"] }
+souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "android-native-activity"] }
+iced_winit = { version = "0.14.1", default-features = false }
+jni = "0.21"
+ndk-context = "0.1"
+libsqlite3-sys = { version = "0.30.1", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+futures-util = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "3.15"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[patch.crates-io]
+iced_winit = { path = "android/vendor/iced_winit" }
 
 [profile.release]
 opt-level = "s"
@@ -47,9 +70,3 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus = "3.15"
-
-[target.'cfg(windows)'.build-dependencies]
-winresource = "0.1"
