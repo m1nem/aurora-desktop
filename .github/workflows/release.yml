@@ -19,6 +19,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   prepare-release:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
@@ -42,6 +46,110 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: AuroraMP ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
+
+  android:
+    needs: prepare-release
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK platform, build-tools and NDK
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build Rust native libraries for arm64-v8a and armeabi-v7a
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a; do
+            cargo ndk -t "${abi}" -P 26 --link-libcxx-shared \
+              -o android/app/src/main/jniLibs build --release --lib --locked
+          done
+          test -f android/app/src/main/jniLibs/arm64-v8a/libaurora_native.so
+          test -f android/app/src/main/jniLibs/armeabi-v7a/libaurora_native.so
+      - name: Configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::Incomplete Android signing secrets. Configure all of ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD."
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/aurora-release.keystore"
+            {
+              echo "AURORA_ANDROID_KEYSTORE=$RUNNER_TEMP/aurora-release.keystore"
+              echo "AURORA_ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+              echo "AURORA_ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+              echo "AURORA_ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Android release APKs will be signed with the configured release keystore."
+          else
+            echo "::warning::Android release signing secrets are not configured (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Falling back to a debug-signed release APK; uninstall debug-signed APKs before installing a future release-signed build because signing keys do not match for in-place upgrades."
+          fi
+      - name: Build per-ABI release APKs
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="$GITHUB_REF_NAME"; fi
+          VER="${TAG#v}"
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a; do
+            (cd android && ./gradlew --no-daemon clean :app:assembleRelease "-PauroraAbi=${abi}")
+            cp "android/app/build/outputs/apk/release/app-release.apk" "dist/AuroraMP-${VER}-android-${abi}.apk"
+          done
+          ls -lh dist/AuroraMP-${VER}-android-*.apk
+      - name: Verify Android APK policy and ABI contents
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="$GITHUB_REF_NAME"; fi
+          VER="${TAG#v}"
+          python3 - "$VER" <<'PY'
+          import pathlib, re, sys, zipfile
+          ver = sys.argv[1]
+          bad_re = re.compile(r"yt[_-]?dlp|ffmpeg", re.IGNORECASE)
+          for abi, other in [("arm64-v8a", "armeabi-v7a"), ("armeabi-v7a", "arm64-v8a")]:
+              apk = pathlib.Path(f"dist/AuroraMP-{ver}-android-{abi}.apk")
+              assert apk.is_file(), f"missing {apk}"
+              with zipfile.ZipFile(apk) as zf:
+                  names = zf.namelist()
+                  bad = [n for n in names if bad_re.search(n)]
+                  assert not bad, f"{apk} contains disallowed entries: {bad[:5]}"
+                  assert f"lib/{abi}/libaurora_native.so" in names, f"{apk} missing lib/{abi}/libaurora_native.so"
+                  assert not any(n.startswith(f"lib/{other}/") for n in names), f"{apk} unexpectedly contains {other} libraries"
+                  py = [n for n in names if n.startswith(f"lib/{abi}/") and "python" in n.lower()]
+                  assert py, f"{apk} missing embedded Python runtime for {abi}"
+              print(f"{apk.name}: 0 yt-dlp/ffmpeg entries, lib/{abi}/libaurora_native.so present")
+          PY
+      - name: Upload Android APKs to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: dist/AuroraMP-*-android-*.apk
 
   linux-x86_64:
     needs: prepare-release
