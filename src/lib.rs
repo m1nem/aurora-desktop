@@ -2,6 +2,7 @@
 pub mod android;
 #[cfg(target_os = "android")]
 pub mod android_bridge;
+pub mod android_fonts;
 pub mod backend;
 pub mod changelog;
 pub mod icons;
@@ -193,6 +194,8 @@ pub fn run() -> iced::Result {
     }
     let _ = builder.try_init();
     if debug_perf { spawn_gpu_probe(); }
+    #[cfg(target_os = "android")]
+    android_fonts::install_system_fallbacks();
 
     #[cfg(target_os = "linux")]
     let platform_specific = iced::window::settings::PlatformSpecific {
