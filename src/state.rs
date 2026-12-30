@@ -30,8 +30,8 @@ use crate::backend::networking::lyrics_parse::{ParsedLyrics, parse_lyrics};
 use crate::backend::networking::romanization::{Detection, RomanizedLyrics, detect, romanize_lines};
 use crate::backend::networking::ytmusic;
 use crate::backend::remote::{
-    self, DiscoveredPc, RemoteCommand, RemoteLyricLine, RemoteServerHandle, RemoteSnapshot,
-    RemoteTrack,
+    self, DiscoveredPc, RemoteCommand, RemoteLyricLine, RemotePlaylistEntryRef, RemoteServerHandle,
+    RemoteSnapshot, RemoteTrack,
 };
 #[cfg(target_os = "windows")]
 use crate::backend::process::HideConsole;
@@ -235,6 +235,175 @@ pub(crate) fn queue_advance(
             Some(index) if index < len => QueueAdvance::Track(index),
             _ => QueueAdvance::Track(0),
         },
+    }
+}
+
+/// Clears all local-only playback visual/logical state when the unified
+/// session switches to a remote PC. Keeps the library/playlists intact.
+pub(crate) fn clear_local_playback_state(
+    current: &mut Option<Track>,
+    current_entry_id: &mut Option<String>,
+    queue: &mut Vec<QueueEntry>,
+    play_order: &mut Vec<QueueEntry>,
+    queue_playlist_id: &mut Option<String>,
+    playback: &mut PlaybackSnapshot,
+) {
+    *current = None;
+    *current_entry_id = None;
+    queue.clear();
+    play_order.clear();
+    *queue_playlist_id = None;
+    *playback = PlaybackSnapshot::default();
+}
+
+fn track_fields_match(
+    pc_id: &str,
+    pc_title: &str,
+    pc_artist: &str,
+    pc_duration_ms: u64,
+    local_id: &str,
+    local_title: &str,
+    local_artist: &str,
+    local_duration_secs: f64,
+) -> bool {
+    if !pc_id.trim().is_empty() && pc_id == local_id {
+        return true;
+    }
+    let pc_title_norm = normalize_match_text(pc_title);
+    let local_title_norm = normalize_match_text(local_title);
+    let title_match = !pc_title_norm.is_empty() && pc_title_norm == local_title_norm;
+    let pc_artist_norm = normalize_match_text(pc_artist);
+    let local_artist_norm = normalize_match_text(local_artist);
+    let artist_match = !pc_artist_norm.is_empty()
+        && !local_artist_norm.is_empty()
+        && (pc_artist_norm == local_artist_norm
+            || pc_artist_norm.contains(&local_artist_norm)
+            || local_artist_norm.contains(&pc_artist_norm));
+    let pc_secs = pc_duration_ms as f64 / 1000.0;
+    let duration_match = pc_secs > 0.0
+        && local_duration_secs > 0.0
+        && (pc_secs - local_duration_secs).abs() <= 3.0;
+    title_match && artist_match && duration_match
+}
+
+pub(crate) fn remote_track_matches_local(pc: &RemoteTrack, local: &Track) -> bool {
+    track_fields_match(
+        &pc.id,
+        &pc.title,
+        &pc.artist,
+        pc.duration_ms,
+        &local.id,
+        &local.title,
+        &local.author,
+        local.duration as f64,
+    )
+}
+
+pub(crate) fn remote_track_matches_search_result(pc: &RemoteTrack, item: &SearchResult) -> bool {
+    track_fields_match(
+        &pc.id,
+        &pc.title,
+        &pc.artist,
+        pc.duration_ms,
+        &item.id,
+        &item.title,
+        &item.author,
+        item.duration as f64,
+    )
+}
+
+pub(crate) fn remote_track_matches_queue_entry(
+    pc: &RemoteTrack,
+    entry: &crate::backend::remote::RemoteQueueEntry,
+) -> bool {
+    track_fields_match(
+        &pc.id,
+        &pc.title,
+        &pc.artist,
+        pc.duration_ms,
+        &entry.track_id,
+        &entry.title,
+        &entry.artist,
+        entry.duration_ms as f64 / 1000.0,
+    )
+}
+
+pub(crate) fn playlist_entry_matches_track(entry: &RemotePlaylistEntryRef, track: &Track) -> bool {
+    track_fields_match(
+        &entry.track_id,
+        &entry.title,
+        &entry.artist,
+        entry.duration_ms,
+        &track.id,
+        &track.title,
+        &track.author,
+        track.duration as f64,
+    )
+}
+
+/// Maps a phone playlist's ordered entries to tracks available on the PC
+/// library. PC playlist IDs are device-local, so playback is scoped from the
+/// resolved track list rather than the phone playlist row id.
+pub(crate) fn resolve_remote_playlist_queue(
+    entries: &[RemotePlaylistEntryRef],
+    pc_tracks: &[Track],
+    shuffle: bool,
+) -> Vec<QueueEntry> {
+    let mut queue = Vec::new();
+    let mut used_ids = std::collections::HashSet::new();
+    for entry in entries {
+        let Some(track) = pc_tracks
+            .iter()
+            .find(|track| playlist_entry_matches_track(entry, track))
+        else {
+            continue;
+        };
+        if !is_playable(track) {
+            continue;
+        }
+        let mut entry_id = if entry.entry_id.trim().is_empty() {
+            format!("remote-pl:{}", track.id)
+        } else {
+            entry.entry_id.clone()
+        };
+        if !used_ids.insert(entry_id.clone()) {
+            let mut n = 1usize;
+            loop {
+                let candidate = format!("{entry_id}:{n}");
+                if used_ids.insert(candidate.clone()) {
+                    entry_id = candidate;
+                    break;
+                }
+                n += 1;
+            }
+        }
+        queue.push(QueueEntry {
+            entry_id,
+            track_id: track.id.clone(),
+            playlist_id: None,
+        });
+    }
+    if shuffle && queue.len() > 1 {
+        use rand::seq::SliceRandom;
+        queue.shuffle(&mut rand::thread_rng());
+    }
+    queue
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaylistPlayAction {
+    EmptyNotice,
+    Local,
+    RemotePc,
+}
+
+pub(crate) fn playlist_play_action(remote_target: bool, playlist_tracks: usize) -> PlaylistPlayAction {
+    if playlist_tracks == 0 {
+        PlaylistPlayAction::EmptyNotice
+    } else if remote_target {
+        PlaylistPlayAction::RemotePc
+    } else {
+        PlaylistPlayAction::Local
     }
 }
 
@@ -2023,6 +2192,221 @@ impl App {
         build_playlist_queue_entries(playlist, &self.tracks, false)
     }
 
+    fn start_scoped_playlist_queue(
+        &mut self,
+        queue: Vec<QueueEntry>,
+        playlist_id: Option<String>,
+        shuffle: bool,
+        start_index: usize,
+        remote_status: Option<String>,
+    ) -> Task<Message> {
+        if queue.is_empty() {
+            return Task::none();
+        }
+        let start_index = start_index.min(queue.len() - 1);
+        let entry = queue[start_index].clone();
+        self.queue = queue;
+        self.queue_playlist_id = playlist_id;
+        self.shuffle = shuffle;
+        self.current_entry_id = Some(entry.entry_id.clone());
+        self.rebuild_play_order();
+        if let Some(status) = remote_status {
+            self.remote_status = Some(status);
+        }
+        let start = self.start_queue_entry(entry);
+        Task::batch([self.spawn_library_save(), start])
+    }
+
+    fn remote_playlist_payload(
+        &self,
+        playlist: &Playlist,
+        shuffle: bool,
+        entry_id: Option<&str>,
+    ) -> Option<Value> {
+        let mut normalized = playlist.clone();
+        normalized.normalize_entries();
+        if normalized.track_ids.is_empty() {
+            return None;
+        }
+        let entries: Vec<Value> = normalized
+            .track_ids
+            .iter()
+            .enumerate()
+            .map(|(index, track_id)| {
+                let track = self
+                    .tracks
+                    .iter()
+                    .chain(self.transient_tracks.iter())
+                    .find(|track| &track.id == track_id);
+                serde_json::json!({
+                    "track_id": track_id,
+                    "entry_id": normalized.entry_ids.get(index).cloned().unwrap_or_default(),
+                    "title": track.map(|track| track.title.clone()).unwrap_or_default(),
+                    "artist": track.map(|track| track.author.clone()).unwrap_or_default(),
+                    "album": track.and_then(|track| track.album.clone()),
+                    "duration_ms": track.map(|track| track.duration.saturating_mul(1000)).unwrap_or(0),
+                })
+            })
+            .collect();
+        let start_index = entry_id.and_then(|id| playlist_entry_index(playlist, id)).unwrap_or(0);
+        let start_entry_id = entry_id
+            .and_then(|id| {
+                let index = playlist_entry_index(playlist, id)?;
+                normalized.entry_ids.get(index).cloned()
+            })
+            .or_else(|| entry_id.map(str::to_string));
+        Some(serde_json::json!({
+            "playlist_id": playlist.id,
+            "playlist_name": playlist.name,
+            "shuffle": shuffle,
+            "entries": entries,
+            "start_entry_id": start_entry_id,
+            "start_index": start_index,
+        }))
+    }
+
+    fn remote_play_playlist(
+        &mut self,
+        playlist_id: &str,
+        shuffle: bool,
+        entry_id: Option<&str>,
+    ) -> Task<Message> {
+        let Some(playlist) = self
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .cloned()
+        else {
+            let msg = "Playlist is no longer available.".to_string();
+            self.playlist_notice = Some(msg.clone());
+            self.push_toast(msg);
+            return Task::none();
+        };
+        let Some(payload) = self.remote_playlist_payload(&playlist, shuffle, entry_id) else {
+            let msg = format!("Playlist '{}' is empty.", playlist.name);
+            self.playlist_notice = Some(msg.clone());
+            self.push_toast(msg);
+            return Task::none();
+        };
+        let host = self.remote_display_name();
+        let label = playlist.name.clone();
+        let mode_label = if shuffle { "Shuffling" } else { "Playing" };
+        let msg = format!("{mode_label} '{}' on {}…", label, host);
+        self.remote_client.notice = Some(msg.clone());
+        self.remote_status = Some(msg.clone());
+        self.push_toast(msg);
+        self.send_remote_command("play_playlist_payload", Some(payload))
+    }
+
+    fn play_remote_playlist_payload(
+        &mut self,
+        playlist_id: String,
+        playlist_name: String,
+        shuffle: bool,
+        entries: Vec<RemotePlaylistEntryRef>,
+        start_entry_id: Option<String>,
+        start_index: usize,
+    ) -> Task<Message> {
+        let start_track_id = entries.get(start_index).map(|entry| entry.track_id.clone());
+        let matched_playlist = self
+            .playlists
+            .iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .or_else(|| {
+                let name = playlist_name.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                self.playlists
+                    .iter()
+                    .find(|playlist| playlist.name.trim().eq_ignore_ascii_case(name))
+            })
+            .cloned();
+        if let Some(playlist) = matched_playlist {
+            let mut normalized = playlist.clone();
+            normalized.normalize_entries();
+            let queue = build_playlist_queue_entries(&playlist, &self.tracks, shuffle);
+            if !queue.is_empty() {
+                let mut index = 0usize;
+                if !shuffle {
+                    if let Some(track_id) = start_track_id.as_deref() {
+                        if let Some(position) =
+                            queue.iter().position(|entry| entry.track_id == track_id)
+                        {
+                            index = position;
+                        }
+                    }
+                    if index == 0 {
+                        if let Some(entry_id) = start_entry_id.as_deref() {
+                            if let Some(position) =
+                                queue.iter().position(|entry| entry.entry_id == entry_id)
+                            {
+                                index = position;
+                            }
+                        }
+                    }
+                    if index == 0 && start_index > 0 {
+                        if let Some(track_id) = normalized.track_ids.get(start_index) {
+                            if let Some(position) =
+                                queue.iter().position(|entry| &entry.track_id == track_id)
+                            {
+                                index = position;
+                            }
+                        }
+                    }
+                }
+                let status = format!("Playing playlist '{}' on PC", playlist.name);
+                return self.start_scoped_playlist_queue(
+                    queue,
+                    Some(playlist.id),
+                    shuffle,
+                    index,
+                    Some(status),
+                );
+            }
+        }
+        let queue = resolve_remote_playlist_queue(&entries, &self.tracks, shuffle);
+        if queue.is_empty() {
+            let label = if playlist_name.trim().is_empty() {
+                playlist_id.as_str()
+            } else {
+                playlist_name.trim()
+            };
+            let msg = format!(
+                "Playlist '{}' has no playable tracks available on the PC library.",
+                label
+            );
+            self.remote_status = Some(msg.clone());
+            self.playlist_notice = Some(msg.clone());
+            self.push_toast(msg);
+            return Task::none();
+        }
+        let started = queue.len();
+        let skipped = entries.len().saturating_sub(started);
+        let mut index = 0usize;
+        if !shuffle {
+            if let Some(track_id) = start_track_id.as_deref() {
+                if let Some(position) = queue.iter().position(|entry| entry.track_id == track_id) {
+                    index = position;
+                }
+            }
+        }
+        let label = if playlist_name.trim().is_empty() {
+            playlist_id.as_str()
+        } else {
+            playlist_name.trim()
+        };
+        let status = if skipped > 0 {
+            format!(
+                "Playing playlist '{}' on PC ({} tracks, {} unavailable skipped)",
+                label, started, skipped
+            )
+        } else {
+            format!("Playing playlist '{}' on PC ({} tracks)", label, started)
+        };
+        self.start_scoped_playlist_queue(queue, None, shuffle, index, Some(status))
+    }
+
     fn play_playlist_internal(
         &mut self,
         playlist_id: &str,
@@ -3350,34 +3734,37 @@ impl App {
                 entry_id,
             } => {
                 if self.is_remote_target() {
-                    let track_id = self
-                        .playlists
-                        .iter()
-                        .find(|p| p.id == playlist_id)
-                        .and_then(|playlist| {
-                            playlist_entry_index(playlist, &entry_id).and_then(|index| {
-                                playlist.track_ids.get(index).cloned()
-                            })
-                        });
-                    return self.send_remote_command(
-                        "play_playlist_track_id",
-                        Some(serde_json::json!({
-                            "playlist_id": playlist_id,
-                            "entry_id": entry_id,
-                            "track_id": track_id,
-                        })),
-                    );
+                    return self.remote_play_playlist(&playlist_id, false, Some(&entry_id));
                 }
                 self.play_playlist_internal(&playlist_id, false, Some(&entry_id))
             }
             Message::PlayPlaylist(playlist_id) => {
-                if self.is_remote_target() {
-                    return self.send_remote_command(
-                        "play_playlist_id",
-                        Some(Value::String(playlist_id)),
-                    );
+                let track_count = self
+                    .playlists
+                    .iter()
+                    .find(|playlist| playlist.id == playlist_id)
+                    .map(|playlist| playlist.track_ids.len())
+                    .unwrap_or(0);
+                match playlist_play_action(self.is_remote_target(), track_count) {
+                    PlaylistPlayAction::EmptyNotice => {
+                        let name = self
+                            .playlists
+                            .iter()
+                            .find(|playlist| playlist.id == playlist_id)
+                            .map(|playlist| playlist.name.clone())
+                            .unwrap_or_else(|| playlist_id.clone());
+                        let msg = format!("Playlist '{}' is empty.", name);
+                        self.playlist_notice = Some(msg.clone());
+                        self.push_toast(msg);
+                        Task::none()
+                    }
+                    PlaylistPlayAction::RemotePc => {
+                        self.remote_play_playlist(&playlist_id, false, None)
+                    }
+                    PlaylistPlayAction::Local => {
+                        self.play_playlist_internal(&playlist_id, false, None)
+                    }
                 }
-                self.play_playlist_internal(&playlist_id, false, None)
             }
             Message::PlayPause => self.toggle_playback(),
             Message::Next => self.next_track(),
@@ -6064,10 +6451,7 @@ impl App {
             }
             Message::MobilePlaylistPlayShuffle(playlist_id) => {
                 if self.is_remote_target() {
-                    return self.send_remote_command(
-                        "shuffle_playlist_id",
-                        Some(Value::String(playlist_id)),
-                    );
+                    return self.remote_play_playlist(&playlist_id, true, None);
                 }
                 self.sync_ui_anim_targets(false);
                 self.play_playlist_internal(&playlist_id, true, None)
@@ -6701,6 +7085,21 @@ impl App {
             RemoteCommand::PlayNextId(id) => self.push_queue_entry(&id, true),
             RemoteCommand::EnqueueId(id) => self.push_queue_entry(&id, false),
             RemoteCommand::PlayPlaylistId(id) => self.play_playlist_internal(&id, false, None),
+            RemoteCommand::PlayPlaylistPayload {
+                playlist_id,
+                playlist_name,
+                shuffle,
+                entries,
+                start_entry_id,
+                start_index,
+            } => self.play_remote_playlist_payload(
+                playlist_id,
+                playlist_name,
+                shuffle,
+                entries,
+                start_entry_id,
+                start_index,
+            ),
             RemoteCommand::ShufflePlaylistId(id) => self.play_playlist_internal(&id, true, None),
             RemoteCommand::PlayPlaylistTrackId {
                 playlist_id,
@@ -9929,6 +10328,141 @@ mod playlist_queue_tests {
         let mut ids: Vec<&str> = shuffled.iter().map(|e| e.track_id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, vec!["p1", "p2", "p3"]);
+    }
+
+    #[test]
+    fn connecting_to_pc_clears_stale_local_state_and_remote_highlight_matches() {
+        let local_track = Track {
+            id: "mephisto".to_string(),
+            title: "Mephisto".to_string(),
+            author: "QUEEN BEE".to_string(),
+            album: None,
+            duration: 227,
+            thumbnail: String::new(),
+            url: "/tmp/mephisto.mp3".to_string(),
+            file_path: Some("/tmp/mephisto.mp3".to_string()),
+            source: "local".to_string(),
+            cloud_url: None,
+            external_uri: None,
+            file_size: None,
+            uploaded_at: None,
+        };
+        let mut current = Some(local_track.clone());
+        let mut current_entry = Some("library:mephisto".to_string());
+        let mut queue = vec![QueueEntry {
+            entry_id: "library:mephisto".to_string(),
+            track_id: "mephisto".to_string(),
+            playlist_id: None,
+        }];
+        let mut play_order = queue.clone();
+        let mut queue_playlist = Some("playlist".to_string());
+        let mut playback = PlaybackSnapshot {
+            is_playing: true,
+            position: 42.0,
+            duration: 227.0,
+            ended: false,
+            error: None,
+        };
+        clear_local_playback_state(
+            &mut current,
+            &mut current_entry,
+            &mut queue,
+            &mut play_order,
+            &mut queue_playlist,
+            &mut playback,
+        );
+        assert!(current.is_none());
+        assert!(current_entry.is_none());
+        assert!(queue.is_empty());
+        assert!(play_order.is_empty());
+        assert!(queue_playlist.is_none());
+        assert!(!playback.is_playing);
+        assert_eq!(playback.position, 0.0);
+        // After disconnect/local idle, zero stale playing highlight remains.
+        assert!(!current.as_ref().is_some_and(|track| track.id == local_track.id));
+
+        // PC track matching: exact YouTube ID, normalized title/artist/duration
+        // fallback, and no highlight when PC track is absent locally.
+        let pc_by_id = RemoteTrack {
+            id: "mephisto".to_string(),
+            title: "Different display title".to_string(),
+            artist: "Other".to_string(),
+            album: None,
+            duration_ms: 227_000,
+            artwork_rev: 0,
+            has_artwork: false,
+        };
+        assert!(remote_track_matches_local(&pc_by_id, &local_track));
+        let pc_by_meta = RemoteTrack {
+            id: "pc-only-id".to_string(),
+            title: "  MEPHISTO!! ".to_string(),
+            artist: "Queen Bee".to_string(),
+            album: None,
+            duration_ms: 228_000,
+            artwork_rev: 0,
+            has_artwork: false,
+        };
+        assert!(remote_track_matches_local(&pc_by_meta, &local_track));
+        let pc_far_duration = RemoteTrack {
+            duration_ms: 100_000,
+            ..pc_by_meta.clone()
+        };
+        assert!(!remote_track_matches_local(&pc_far_duration, &local_track));
+        let pc_absent = RemoteTrack {
+            id: "unravel".to_string(),
+            title: "unravel".to_string(),
+            artist: "Ado".to_string(),
+            album: None,
+            duration_ms: 239_000,
+            artwork_rev: 0,
+            has_artwork: false,
+        };
+        assert!(!remote_track_matches_local(&pc_absent, &local_track));
+    }
+
+    #[test]
+    fn playlist_remote_payload_resolution_handles_id_mismatch_and_empty_notice() {
+        let pc_tracks = vec![track("pc-gamushara"), track("pc-unravel")];
+        let entries = vec![
+            RemotePlaylistEntryRef {
+                track_id: "phone-gamushara".to_string(),
+                entry_id: "phone-e1".to_string(),
+                title: "Song pc-gamushara".to_string(),
+                artist: "Artist".to_string(),
+                album: None,
+                duration_ms: 120_000,
+            },
+            RemotePlaylistEntryRef {
+                track_id: "not-on-pc".to_string(),
+                entry_id: "phone-e2".to_string(),
+                title: "Missing song".to_string(),
+                artist: "Nobody".to_string(),
+                album: None,
+                duration_ms: 90_000,
+            },
+            RemotePlaylistEntryRef {
+                track_id: "phone-unravel".to_string(),
+                entry_id: "phone-e3".to_string(),
+                title: "Song pc-unravel".to_string(),
+                artist: "Artist".to_string(),
+                album: None,
+                duration_ms: 120_000,
+            },
+        ];
+        // Phone playlist row IDs do not match PC library IDs/track IDs; title +
+        // artist + duration fallback still resolves matching PC tracks in order.
+        let queue = resolve_remote_playlist_queue(&entries, &pc_tracks, false);
+        assert_eq!(
+            queue.iter().map(|e| e.track_id.as_str()).collect::<Vec<_>>(),
+            vec!["pc-gamushara", "pc-unravel"]
+        );
+        // Empty/missing playlist resolves to no queue and dispatch reports notice.
+        let empty = resolve_remote_playlist_queue(&[], &pc_tracks, false);
+        assert!(empty.is_empty());
+        assert_eq!(playlist_play_action(false, 0), PlaylistPlayAction::EmptyNotice);
+        assert_eq!(playlist_play_action(true, 0), PlaylistPlayAction::EmptyNotice);
+        assert_eq!(playlist_play_action(false, 3), PlaylistPlayAction::Local);
+        assert_eq!(playlist_play_action(true, 3), PlaylistPlayAction::RemotePc);
     }
 
     #[test]

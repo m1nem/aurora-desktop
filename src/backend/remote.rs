@@ -24,7 +24,7 @@ use tokio::net::{TcpListener, UdpSocket};
 pub const DEFAULT_PORT: u16 = 47821;
 pub const DISCOVERY_PORT: u16 = 47822;
 const MAX_HEADER_BYTES: usize = 8192;
-const MAX_BODY_BYTES: usize = 8192;
+const MAX_BODY_BYTES: usize = 32 * 1024;
 pub const MAX_LOCAL_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_REMOTE_CACHE_BYTES: u64 = 400 * 1024 * 1024;
 pub const REMOTE_CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -100,6 +100,22 @@ pub struct RemoteQueueEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RemotePlaylistEntryRef {
+    #[serde(default)]
+    pub track_id: String,
+    #[serde(default)]
+    pub entry_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct LocalUploadCheck {
     pub exists: bool,
     pub library: bool,
@@ -169,6 +185,14 @@ pub enum RemoteCommand {
         playlist_id: String,
         entry_id: String,
         track_id: Option<String>,
+    },
+    PlayPlaylistPayload {
+        playlist_id: String,
+        playlist_name: String,
+        shuffle: bool,
+        entries: Vec<RemotePlaylistEntryRef>,
+        start_entry_id: Option<String>,
+        start_index: usize,
     },
     RemoveQueueIndex(usize),
     ClearQueue,
@@ -1365,6 +1389,98 @@ fn parse_control(request: &RemoteControlRequest) -> Result<RemoteCommand, String
                     .get("track_id")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+            })
+        }
+        "play_playlist_payload" => {
+            let value = request
+                .value
+                .as_ref()
+                .ok_or_else(|| "missing playlist payload".to_string())?;
+            let playlist_id = value
+                .get("playlist_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if playlist_id.trim().is_empty() {
+                return Err("play_playlist_payload requires playlist_id".to_string());
+            }
+            let playlist_name = value
+                .get("playlist_name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(160)
+                .collect::<String>();
+            let shuffle = value.get("shuffle").and_then(Value::as_bool).unwrap_or(false);
+            let start_entry_id = value
+                .get("start_entry_id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| value.chars().take(160).collect::<String>());
+            let start_index = value
+                .get("start_index")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let entries: Vec<RemotePlaylistEntryRef> = value
+                .get("entries")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .take(250)
+                        .filter_map(|item| {
+                            let track_id = item
+                                .get("track_id")
+                                .and_then(Value::as_str)?
+                                .chars()
+                                .take(160)
+                                .collect::<String>();
+                            if track_id.trim().is_empty() {
+                                return None;
+                            }
+                            Some(RemotePlaylistEntryRef {
+                                track_id,
+                                entry_id: item
+                                    .get("entry_id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(160)
+                                    .collect(),
+                                title: item
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(300)
+                                    .collect(),
+                                artist: item
+                                    .get("artist")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(300)
+                                    .collect(),
+                                album: item
+                                    .get("album")
+                                    .and_then(Value::as_str)
+                                    .map(|value| value.chars().take(300).collect()),
+                                duration_ms: item
+                                    .get("duration_ms")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(RemoteCommand::PlayPlaylistPayload {
+                playlist_id,
+                playlist_name,
+                shuffle,
+                entries,
+                start_entry_id,
+                start_index,
             })
         }
         "remove_queue_index" => Ok(RemoteCommand::RemoveQueueIndex(
