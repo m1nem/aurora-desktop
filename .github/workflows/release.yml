@@ -102,7 +102,14 @@ jobs:
           cp target/release/aurora-native dist/rpmroot/usr/bin/auroramp
           cp src/assets/icons/logo.svg dist/rpmroot/usr/share/icons/hicolor/scalable/apps/app.auroramp.desktop.svg
           cp dist/deb/usr/share/applications/app.auroramp.desktop.desktop dist/rpmroot/usr/share/applications/
-          fpm -s dir -t rpm -n auroramp -v "${VER}" -C dist/rpmroot --depends alsa-lib --depends dbus-libs --depends libxkbcommon --depends wayland --depends libX11 --depends fontconfig --depends freetype --depends openssl --depends sqlite --depends xdg-utils usr && mv auroramp-*.rpm dist/ || true
+          # Let rpmbuild auto-generate SONAME requirements from the ELF binary
+          # (e.g. libasound.so.2); only xdg-utils has no SONAME and is added
+          # explicitly. This avoids Arch-only names such as `wayland` that do
+          # not exist in Fedora/Bazzite repositories.
+          fpm -s dir -t rpm -n auroramp -v "${VER}" -C dist/rpmroot \
+            --depends xdg-utils \
+            usr
+          mv auroramp-*.rpm dist/
       - name: Build AppImage
         run: |
           set -euo pipefail

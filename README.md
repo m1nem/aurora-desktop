@@ -97,6 +97,9 @@ sudo apt install ./auroramp_1.7.0_amd64.deb
 ```bash
 curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.7.0/auroramp-1.7.0-1.x86_64.rpm
 sudo dnf install ./auroramp-1.7.0-1.x86_64.rpm
+# Fedora Atomic / Bazzite (rpm-ostree):
+# sudo rpm-ostree install ./auroramp-1.7.0-1.x86_64.rpm
+# Uninstall with the canonical package name: sudo rpm-ostree uninstall auroramp
 ```
 
 ### AppImage
