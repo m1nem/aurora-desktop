@@ -25,6 +25,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.8.0" date="2026-12-31">
+      <description>
+        <p>Native Android port with arm64-v8a and armeabi-v7a release builds, PIN-free LAN PC Remote with hostname discovery and hardware volume routing, persistent album cover cache, Android CJK/Cyrillic font fallback, playlist-scoped playback fixes, shared Marketplace/plugins restructuring with yt-dlp dependencies, desktop scroll-jump fix, swipe-dismiss overlays, and UI animation polish.</p>
+      </description>
+    </release>
     <release version="1.7.0" date="2026-12-28">
       <description>
         <p>Native pure-Rust iced/wgpu rewrite with Glass and Audio Terminal modes, synced lyrics, gradient sweep, Full Mode visualizer, local library, playlists, search/downloads, context menus, Liked playlist, queue drawer, sleep timer, shortcut overlay, Flatpak support, and performance/logging overhaul.</p>

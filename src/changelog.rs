@@ -30,8 +30,19 @@ pub struct ChangelogResult {
 
 
 pub fn builtin_release_notes(version: &str) -> Option<Vec<String>> {
-    if normalize_version(version) != "1.7.0" { return None; }
-    Some(vec![
+    match normalize_version(version).as_str() {
+        "1.8.0" => Some(vec![
+            "Added the native pure-Rust Android app with Liquid Glass and Audio Terminal interfaces, plus release workflow builds for arm64-v8a and armeabi-v7a.".to_string(),
+            "Added PIN-free LAN PC Remote on Android with OS hostname auto-discovery, saved reconnect, streaming uploads, hardware volume routing, and fullscreen controls.".to_string(),
+            "Added a persistent album cover cache on desktop and Android with a Storage toggle, automatic backfill, Clear stats, and PC artwork caching.".to_string(),
+            "Added Android system font fallback for CJK, Cyrillic, and other Unicode lyrics and library text.".to_string(),
+            "Fixed playlist-scoped playback and repeat modes, added RemotePc playlist payload matching, and cleared stale local highlights when connecting to a PC.".to_string(),
+            "Fixed idempotent desktop custom/native title-bar switching and Fedora/Bazzite RPM SONAME dependency generation.".to_string(),
+            "Restructured Marketplace: bundled plugins and Discord Rich Presence moved out of Settings, yt-dlp Install dependencies moved into Marketplace → Plugins → yt-dlp, and Android now has a full Marketplace.".to_string(),
+            "Added the shared plugins/ manifest registry and community review workflow so approved plugins appear on desktop and Android after a rebuild.".to_string(),
+            "Fixed desktop Settings scroll jumps on button clicks, added swipe-down dismiss for Now Playing and PC Remote, and polished overlay, accordion, cover, and panel animations.".to_string(),
+        ]),
+        "1.7.0" => Some(vec![
         "Rebuilt AuroraMP as a single native pure-Rust iced/wgpu desktop app; removed the Tauri/React/Vite stack.".to_string(),
         "Glass and Audio Terminal modes now share one native renderer with crisp opaque Glass Effects OFF mode and rich frosted ON mode.".to_string(),
         "Performance and log-spam overhaul: throttled/deduplicated MPRIS updates, lazy audio device initialization, cached SVG handles, and quiet dependency logging.".to_string(),
@@ -41,7 +52,9 @@ pub fn builtin_release_notes(version: &str) -> Option<Vec<String>> {
         "Added drag-and-drop audio import, library sorting and Liked filter, mouse-wheel seek/volume, and focused-window keyboard shortcuts.".to_string(),
         "Completed Exportify CSV remote YouTube Music matching and yt-dlp download queue with variant protection and live progress.".to_string(),
         "Fixed restored-track Play startup, silky continuous gradient lyric sweep with pure-Rust romanization, and Linux desktop integration.".to_string(),
-    ])
+        ]),
+        _ => None,
+    }
 }
 
 fn now_ms() -> i64 {
@@ -429,11 +442,16 @@ pub async fn fetch_changelog(
             let fetched_at = entry.get("fetchedAt").and_then(Value::as_i64).unwrap_or(0);
             let result_value = entry.get("result").unwrap_or(entry);
             if let Ok(result) = serde_json::from_value::<ChangelogResult>(result_value.clone()) {
-                let stale_builtin = normalize_version(&curr) == "1.7.0" && (
+                let curr_norm = normalize_version(&curr);
+                let stale_builtin = (curr_norm == "1.7.0" && (
                     !result.ok
                     || result.bullets.iter().any(|b| b.contains("data-ui-mode") || b.contains("currentColor") || b.contains("webkit") || b.contains("Tauri"))
                     || result.bullets.len() < 6
-                );
+                )) || (curr_norm == "1.8.0" && (
+                    !result.ok
+                    || result.bullets.len() < 6
+                    || !result.compare_url.contains("v1.7.0...v1.8.0")
+                ));
                 let ttl = if result.ok { SUCCESS_TTL_MS } else { FAILURE_TTL_MS };
                 if !stale_builtin && now_ms() - fetched_at < ttl {
                     return result;
@@ -443,8 +461,20 @@ pub async fn fetch_changelog(
     }
 
     if let Some(notes) = builtin_release_notes(&curr) {
-        let to = format!("v{}", normalize_version(&curr));
-        let from = prev_version.as_deref().map(|p| format!("v{}", normalize_version(p)));
+        let curr_norm = normalize_version(&curr);
+        let to = format!("v{curr_norm}");
+        let from_version = prev_version
+            .as_deref()
+            .filter(|p| compare_versions(p, &curr) < 0)
+            .map(str::to_string)
+            .or_else(|| {
+                if compare_versions(PREVIOUS_APP_VERSION, &curr) < 0 {
+                    Some(PREVIOUS_APP_VERSION.to_string())
+                } else {
+                    None
+                }
+            });
+        let from = from_version.map(|p| format!("v{}", normalize_version(&p)));
         let range_label = from.as_ref().map(|f| format!("{f} → {to}")).unwrap_or_else(|| "Latest release notes".to_string());
         let compare_url = from.as_ref().map(|f| format!("{GITHUB_URL}/compare/{f}...{to}")).unwrap_or_else(|| format!("{RELEASES_URL}/tag/{to}"));
         return ChangelogResult {
@@ -593,6 +623,15 @@ mod tests {
         assert_eq!(compare_versions("1.5.0", "1.6.0"), -1);
         assert_eq!(compare_versions("v1.6.0", "1.6.0"), 0);
         assert_eq!(compare_versions("1.7.0", "1.6.0"), 1);
+    }
+
+    #[test]
+    fn provides_180_release_notes_and_previous_version() {
+        let notes = builtin_release_notes("1.8.0").expect("1.8.0 builtin notes");
+        assert!(notes.len() >= 6);
+        assert!(notes.iter().any(|line| line.contains("Marketplace")));
+        assert!(notes.iter().any(|line| line.contains("arm64-v8a") && line.contains("armeabi-v7a")));
+        assert_eq!(PREVIOUS_APP_VERSION, "1.7.0");
     }
 
     #[test]

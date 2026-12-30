@@ -39,8 +39,8 @@ android {
         applicationId = "app.auroramp.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1700
-        versionName = "1.7.0"
+        versionCode = 1800
+        versionName = "1.8.0"
         ndk {
             abiFilters += listOf(requestedAbi)
         }

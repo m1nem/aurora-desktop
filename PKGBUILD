@@ -1,6 +1,6 @@
 # Maintainer: m1nem
 pkgname=auroramp
-pkgver=1.7.0
+pkgver=1.8.0
 pkgrel=1
 pkgdesc="Native pure-Rust desktop music player with synced lyrics, visualizer, and local library"
 arch=('x86_64')

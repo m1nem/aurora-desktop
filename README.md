@@ -70,17 +70,18 @@ Every theme is available in both **Liquid Glass** and **Audio Terminal**:
 - **Local library & playlists** — MP3/folder import, managed-file recovery, drag-and-drop, full-color artwork, sorting, **Liked** filter, Exportify CSV playlist import, remote YouTube Music matching, and CSV export.
 - **Playback & queue** — 10-band equalizer, loudness normalization, shuffle/repeat including **Repeat One**, an **Up Next** queue drawer with reorder/remove/clear, sleep timer, and mouse-wheel seek/volume.
 - **Desktop integrations** — MPRIS2/media keys, Discord Rich Presence, in-process Jam rooms, desktop entry registration, and an audio quality inspector.
+- **Android app** — the same Rust/iced engine packaged for Android 17 (`arm64-v8a` + `armeabi-v7a` release builds) with Liquid Glass/Audio Terminal UI, PIN-free LAN PC Remote, offline library, cover cache, and Marketplace.
 - **Strictly local & offline-first** — zero accounts, zero 2FA, zero telemetry, and no background cloud dependency. External `yt-dlp` search/download is optional and opt-in.
 
 ## Installation
 
-Prebuilt artifacts for **v1.7.0** are attached to the [GitHub Release](https://github.com/m1nem/aurora-desktop/releases/tag/v1.7.0).
+Prebuilt artifacts for **v1.8.0** are attached to the [GitHub Release](https://github.com/m1nem/aurora-desktop/releases/tag/v1.8.0).
 
 ### Arch Linux (`.pkg.tar.zst`)
 
 ```bash
-curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.7.0/auroramp-1.7.0-1-x86_64.pkg.tar.zst
-sudo pacman -U auroramp-1.7.0-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.8.0/auroramp-1.8.0-1-x86_64.pkg.tar.zst
+sudo pacman -U auroramp-1.8.0-1-x86_64.pkg.tar.zst
 ```
 
 The Arch package ships `/usr/bin/auroramp`, the desktop entry, SVG/PNG icons, AppStream metadata, and license.
@@ -88,33 +89,33 @@ The Arch package ships `/usr/bin/auroramp`, the desktop entry, SVG/PNG icons, Ap
 ### Debian / Ubuntu (`.deb`)
 
 ```bash
-curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.7.0/auroramp_1.7.0_amd64.deb
-sudo apt install ./auroramp_1.7.0_amd64.deb
+curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.8.0/auroramp_1.8.0_amd64.deb
+sudo apt install ./auroramp_1.8.0_amd64.deb
 ```
 
 ### Fedora / RPM (`.rpm`)
 
 ```bash
-curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.7.0/auroramp-1.7.0-1.x86_64.rpm
-sudo dnf install ./auroramp-1.7.0-1.x86_64.rpm
+curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.8.0/auroramp-1.8.0-1.x86_64.rpm
+sudo dnf install ./auroramp-1.8.0-1.x86_64.rpm
 # Fedora Atomic / Bazzite (rpm-ostree):
-# sudo rpm-ostree install ./auroramp-1.7.0-1.x86_64.rpm
+# sudo rpm-ostree install ./auroramp-1.8.0-1.x86_64.rpm
 # Uninstall with the canonical package name: sudo rpm-ostree uninstall auroramp
 ```
 
 ### AppImage
 
 ```bash
-curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.7.0/auroramp-1.7.0-x86_64.AppImage
-chmod +x auroramp-1.7.0-x86_64.AppImage
-./auroramp-1.7.0-x86_64.AppImage
+curl -LO https://github.com/m1nem/aurora-desktop/releases/download/v1.8.0/auroramp-1.8.0-x86_64.AppImage
+chmod +x auroramp-1.8.0-x86_64.AppImage
+./auroramp-1.8.0-x86_64.AppImage
 ```
 
 ### Flatpak (`.flatpak` / `.flatpakref`)
 
 ```bash
 # Single-file offline bundle
-flatpak install --user ./AuroraMP-1.7.0-x86_64.flatpak
+flatpak install --user ./AuroraMP-1.8.0-x86_64.flatpak
 flatpak run app.auroramp.desktop
 
 # Auto-updating OSTree repository
@@ -123,14 +124,18 @@ flatpak install --user ./app.auroramp.desktop.flatpakref
 
 ### Windows (installer & portable `.zip`)
 
-Run the Inno Setup installer `auroramp-1.7.0-windows-x86_64-setup.exe`, or download the portable `auroramp-1.7.0-windows-x86_64.zip` from the release page, extract it, and run `auroramp.exe`.
+Run the Inno Setup installer `auroramp-1.8.0-windows-x86_64-setup.exe`, or download the portable `auroramp-1.8.0-windows-x86_64.zip` from the release page, extract it, and run `auroramp.exe`.
 
 ### macOS (`.dmg` — Apple Silicon & Intel)
 
-- Apple Silicon: `AuroraMP-1.7.0-aarch64.dmg`
-- Intel: `AuroraMP-1.7.0-x86_64.dmg`
+- Apple Silicon: `AuroraMP-1.8.0-aarch64.dmg`
+- Intel: `AuroraMP-1.8.0-x86_64.dmg`
 
 Open the DMG and drag **AuroraMP** into Applications.
+
+### Android (`arm64-v8a` / `armeabi-v7a`)
+
+Release builds publish per-ABI APKs: `AuroraMP-1.8.0-android-arm64-v8a.apk` and `AuroraMP-1.8.0-android-armeabi-v7a.apk`. The base APKs contain no bundled `yt-dlp` or `ffmpeg`; install the verified runtime dependency from **Marketplace → Plugins → yt-dlp**.
 
 ### Build from source
 
@@ -151,7 +156,7 @@ cargo test --lib
 ## Changelog & Releases
 
 - **All releases:** [github.com/m1nem/aurora-desktop/releases](https://github.com/m1nem/aurora-desktop/releases)
-- **What changed in v1.7.0:** [v1.6.0...v1.7.0 compare](https://github.com/m1nem/aurora-desktop/compare/v1.6.0...v1.7.0)
+- **What changed in v1.8.0:** [v1.7.0...v1.8.0 compare](https://github.com/m1nem/aurora-desktop/compare/v1.7.0...v1.8.0)
 
 ## Support
 

@@ -4583,6 +4583,7 @@ impl App {
                 self.refresh_glass_snapshot();
                 self.last_anim_at = None;
                 self.anim_targets.insert("changelog".to_string(), 1.0);
+                self.set_anim_target("mobile:whatsnew", 1.0);
                 self.changelog.loading = true;
                 self.changelog.result = None;
                 self.changelog.pending_version = self.compute_pending_version();
@@ -4591,6 +4592,7 @@ impl App {
             }
             Message::DismissChangelog => {
                 self.clear_hover_targets();
+                self.set_anim_target("mobile:whatsnew", 0.0);
                 self.changelog.open = false;
                 self.changelog.unread = false;
                 if let Some(pending) = self.changelog.pending_version.take() {
@@ -8697,10 +8699,35 @@ impl App {
     }
 
     fn sync_changelog_auto(&mut self) {
+        // Desktop keeps the onboarding gate. Android's mobile shell has no
+        // onboarding modal, so never let the onboarding flag suppress the
+        // once-per-version What's New popup there.
+        let onboarding_open = if cfg!(target_os = "android") {
+            false
+        } else {
+            self.settings.onboarding_open()
+        };
         let Some(seen) = self.last_seen_version.clone() else {
-            // New install silently records current version once onboarding is done;
-            // keep onboarding behavior until then.
-            if !self.settings.onboarding_open() {
+            // New install silently records the current version. An existing
+            // Android install that predates changelog tracking (empty saved
+            // version but a non-empty library) gets the upgrade notes once.
+            if !onboarding_open {
+                #[cfg(target_os = "android")]
+                if !self.tracks.is_empty() {
+                    self.last_seen_version = Some(crate::theme::PREVIOUS_APP_VERSION.to_string());
+                    self.changelog.unread = true;
+                    if !self.changelog.open {
+                        self.changelog.open = true;
+                        self.refresh_glass_snapshot();
+                        self.last_anim_at = None;
+                        self.set_anim_target("mobile:whatsnew", 1.0);
+                        self.changelog.loading = true;
+                        self.changelog.pending_version =
+                            Some(crate::theme::PREVIOUS_APP_VERSION.to_string());
+                        self.changelog.result = None;
+                    }
+                    return;
+                }
                 self.settings.last_seen_version = Some(APP_VERSION.to_string());
                 self.last_seen_version = Some(APP_VERSION.to_string());
                 let _ = self.spawn_settings_save();
@@ -8709,11 +8736,12 @@ impl App {
         };
         if compare_versions(&seen, APP_VERSION) < 0 {
             self.changelog.unread = true;
-            if !self.settings.onboarding_open() && !self.changelog.open {
+            if !onboarding_open && !self.changelog.open {
                 self.changelog.open = true;
                 self.refresh_glass_snapshot();
                 self.last_anim_at = None;
                 self.anim_targets.insert("changelog".to_string(), 1.0);
+                self.set_anim_target("mobile:whatsnew", 1.0);
                 self.changelog.loading = true;
                 self.changelog.pending_version = Some(seen);
                 self.changelog.result = None;

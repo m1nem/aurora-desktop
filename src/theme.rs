@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-pub const APP_VERSION: &str = "1.7.0";
-pub const PREVIOUS_APP_VERSION: &str = "1.5.0";
+pub const APP_VERSION: &str = "1.8.0";
+pub const PREVIOUS_APP_VERSION: &str = "1.7.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]

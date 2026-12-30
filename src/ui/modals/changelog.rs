@@ -1,3 +1,4 @@
+use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, stack};
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Length, Shadow, Vector,
@@ -356,7 +357,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .style(move |_| container::Style { border: Border::default(), ..Default::default() });
 
-    let panel_col = column![header, body, footer]
+    let compare_line = container(
+        iced::widget::text(external_url.clone())
+            .size(10.0)
+            .font(ui_regular(app.settings.ui_mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+    )
+    .padding(iced::Padding {
+        top: t.s(0.25),
+        right: t.s(1.5),
+        bottom: 0.0,
+        left: t.s(1.5),
+    })
+    .width(Fill);
+    let panel_col = column![header, body, compare_line, footer]
         .width(Fill);
     let panel = container(frosted_surface(app, panel_col.into(), 20.0, iced::Padding::ZERO))
         .width(Length::Fixed(640.0))

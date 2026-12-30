@@ -20,13 +20,14 @@ use iced::{
 };
 
 use crate::backend::android_deps::{DepPhase, FFMPEG_NOTE, JS_RUNTIME_NOTE};
+use crate::changelog::GITHUB_URL;
 use crate::icons;
 use crate::plugins::{self, PluginPlatform, PluginType};
 use crate::state::{
     App, ContextSource, DownloadStatus, Message, PluginKind, Route, SearchMode, format_duration,
     format_time,
 };
-use crate::theme::{APP_VERSION, Rgba, ThemeId, Tokens, UiMode};
+use crate::theme::{APP_VERSION, PREVIOUS_APP_VERSION, Rgba, ThemeId, Tokens, UiMode};
 use crate::ui::common::{
     ButtonKind, btn_style, c, frosted_surface, icon, panel_style, row_card_style, slider_style,
     ui_regular, ui_weight,
@@ -5510,6 +5511,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     {
         layers.push(mobile_csv_import_layer(app));
     }
+    let whatsnew_t = anim(app, "mobile:whatsnew");
+    if app.changelog.open || whatsnew_t > 0.004 {
+        layers.push(mobile_whatsnew_layer(app));
+    }
+
     if let Some(toast) = app.toasts.last() {
         let id = toast.id;
         let message = toast.message.clone();
@@ -7510,6 +7516,279 @@ fn mobile_marketplace_view(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+fn mobile_whatsnew_layer(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let total_h = app.window_size.height.max(640.0);
+    let open_t = if app.settings.animations_enabled {
+        crate::state::ease_out_cubic(anim(app, "mobile:whatsnew").clamp(0.0, 1.0))
+    } else {
+        1.0
+    };
+    let state = &app.changelog;
+    let pending = state.pending_version.clone();
+    let result = state.result.as_ref();
+    let range_label = result
+        .map(|r| r.range_label.clone())
+        .unwrap_or_else(|| match &pending {
+            Some(prev) => format!(
+                "v{} → v{APP_VERSION}",
+                prev.trim_start_matches('v')
+            ),
+            None => format!("v{PREVIOUS_APP_VERSION} → v{APP_VERSION}"),
+        });
+    let compare_url = result
+        .map(|r| {
+            if r.ok {
+                r.url.clone()
+            } else if !r.compare_url.is_empty() {
+                r.compare_url.clone()
+            } else {
+                format!(
+                    "{GITHUB_URL}/compare/v{PREVIOUS_APP_VERSION}...v{APP_VERSION}"
+                )
+            }
+        })
+        .unwrap_or_else(|| {
+            format!("{GITHUB_URL}/compare/v{PREVIOUS_APP_VERSION}...v{APP_VERSION}")
+        });
+    let bright = if glass { g.text_bright } else { t.text_bright };
+    let muted = if glass { g.text_muted } else { t.text_muted };
+    let accent = if glass { g.accent } else { t.border_bright };
+
+    let close_btn = icon_button(
+        app,
+        "mobile-whatsnew-close",
+        icons::X,
+        17.0,
+        40.0,
+        mode_variant(glass, false, false),
+        true,
+        false,
+        Some(Message::DismissChangelog),
+    );
+    let header_row = row![
+        container(icon(icons::SPARKLES, 18.0, c(accent)))
+            .width(38.0)
+            .height(38.0)
+            .center_x(Length::Fixed(38.0))
+            .center_y(Length::Fixed(38.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(if glass {
+                    g.accent_soft
+                } else {
+                    t.input
+                }))),
+                border: Border {
+                    color: c(if glass { g.border_strong } else { t.border }),
+                    width: 1.0,
+                    radius: if glass { 12.0.into() } else { 0.0.into() },
+                },
+                ..Default::default()
+            }),
+        column![
+            text(if glass {
+                format!("What's New in v{APP_VERSION}")
+            } else {
+                format!("> WHAT'S NEW // v{APP_VERSION}")
+            })
+            .size(if glass { 18.0 } else { 14.5 })
+            .font(ui_weight(mode, iced::font::Weight::Bold))
+            .color(c(bright))
+            .wrapping(Wrapping::None),
+            text(range_label)
+                .size(if glass { 11.0 } else { 10.0 })
+                .font(ui_regular(mode))
+                .color(c(muted))
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(2)
+        .width(Fill),
+        close_btn,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let mut body = column![].spacing(8).width(Fill);
+    if state.loading {
+        body = body.push(
+            row![
+                activity_dots(app, 18.0),
+                text(if glass {
+                    "Loading release notes…"
+                } else {
+                    "> loading release notes..."
+                })
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(muted)),
+            ]
+            .spacing(9)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        );
+    } else if let Some(result) = result {
+        if result.ok && !result.bullets.is_empty() {
+            for bullet in &result.bullets {
+                body = body.push(
+                    row![
+                        container(space())
+                            .width(6.0)
+                            .height(6.0)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c(accent))),
+                                border: Border {
+                                    radius: 999.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        text(bullet.clone())
+                            .size(if glass { 12.0 } else { 11.0 })
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text } else { t.text }))
+                            .wrapping(Wrapping::Word)
+                            .width(Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Start)
+                    .width(Fill),
+                );
+            }
+        } else if result.ok {
+            body = body.push(
+                text(if glass {
+                    "No notable changes were listed for this range."
+                } else {
+                    "> no notable changes listed"
+                })
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(muted))
+                .wrapping(Wrapping::Word),
+            );
+        } else {
+            body = body.push(
+                text(if glass {
+                    "Release notes are unavailable right now. You can still open the compare link on GitHub."
+                } else {
+                    "> release notes unavailable · compare on github"
+                })
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(muted))
+                .wrapping(Wrapping::Word),
+            );
+        }
+    } else {
+        body = body.push(
+            text(if glass {
+                "Release notes are unavailable right now."
+            } else {
+                "> release notes unavailable"
+            })
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(muted))
+            .wrapping(Wrapping::Word),
+        );
+    }
+
+    let body_h = (total_h * 0.38).clamp(180.0, 420.0);
+    let notes_scroll: Element<'_, Message> = mscroll(body, t, mode)
+        .id(iced::widget::Id::new("aurora-mobile-whatsnew-scroll"))
+        .height(Length::Fixed(body_h))
+        .width(Fill)
+        .into();
+    let link_line = text(compare_url.clone())
+        .size(if glass { 10.0 } else { 9.5 })
+        .font(ui_regular(mode))
+        .color(c(accent))
+        .wrapping(Wrapping::Word);
+    let action_row = row![
+        container(action_button(
+            app,
+            "mobile-whatsnew-compare",
+            Some(icons::EXTERNAL_LINK),
+            if glass { "Compare on GitHub" } else { "[ COMPARE ]" },
+            mode_variant(glass, false, false),
+            Fill,
+            true,
+            Some(Message::OpenExternal(compare_url.clone())),
+        ))
+        .width(FillPortion(1)),
+        container(action_button(
+            app,
+            "mobile-whatsnew-dismiss",
+            Some(icons::CHECK),
+            if glass { "Dismiss" } else { "[ DISMISS ]" },
+            mode_variant(glass, false, true),
+            Fill,
+            true,
+            Some(Message::DismissChangelog),
+        ))
+        .width(FillPortion(1)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let panel = panel_surface(
+        app,
+        column![header_row, notes_scroll, link_line, action_row]
+            .spacing(9)
+            .width(Fill)
+            .into(),
+        iced::Padding {
+            top: 14.0,
+            right: 14.0,
+            bottom: 14.0,
+            left: 14.0,
+        },
+        if glass { 26.0 } else { 0.0 },
+        true,
+    );
+    let offset = (1.0 - open_t) * 26.0;
+    let backdrop = button(space())
+        .width(Fill)
+        .height(Fill)
+        .on_press(Message::DismissChangelog)
+        .padding(0)
+        .style(move |_, _| button::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.0,
+                0.0,
+                0.0,
+                (open_t * 0.58).clamp(0.0, 0.58),
+            ))),
+            text_color: Color::TRANSPARENT,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        });
+    let layer = stack(vec![
+        backdrop.into(),
+        container(panel)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .padding(iced::Padding {
+                top: insets.top + 14.0 + offset,
+                right: insets.right + 14.0,
+                bottom: insets.bottom + 14.0 - offset * 0.5,
+                left: insets.left + 14.0,
+            })
+            .into(),
+    ])
+    .width(Fill)
+    .height(Fill);
+    event_barrier(layer)
+}
 
 fn mobile_ytdlp_dependency_card<'a>(app: &'a App) -> Element<'a, Message> {
     let t = app.tokens;

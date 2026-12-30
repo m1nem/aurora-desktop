@@ -165,7 +165,7 @@ mod imp {
 
     fn http_client() -> Result<reqwest::Client, String> {
         reqwest::Client::builder()
-            .user_agent("AuroraMP-Android/1.7.0")
+            .user_agent(format!("AuroraMP-Android/{}", crate::theme::APP_VERSION))
             .timeout(std::time::Duration::from_secs(180))
             .build()
             .map_err(|error| format!("Could not initialize HTTP client: {error}"))
