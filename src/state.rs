@@ -339,6 +339,39 @@ pub struct RemoteClientState {
     pub pending_volume: Option<(f32, Instant)>,
 }
 
+#[derive(Debug, Clone)]
+pub struct MobileSheetGesture {
+    pub finger: Option<iced::touch::Finger>,
+    pub start: Option<iced::Point>,
+    pub last: iced::Point,
+    pub last_at: Option<Instant>,
+    pub dragging: bool,
+    pub velocity: f32,
+}
+
+impl Default for MobileSheetGesture {
+    fn default() -> Self {
+        Self {
+            finger: None,
+            start: None,
+            last: iced::Point::ORIGIN,
+            last_at: None,
+            dragging: false,
+            velocity: 0.0,
+        }
+    }
+}
+
+impl MobileSheetGesture {
+    pub fn reset(&mut self) {
+        self.finger = None;
+        self.start = None;
+        self.last_at = None;
+        self.dragging = false;
+        self.velocity = 0.0;
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SafeInsets {
     pub top: f32,
@@ -538,6 +571,7 @@ pub struct App {
     pub remote_artwork_rev: u64,
     pub mobile_remote_open: bool,
     pub remote_client: RemoteClientState,
+    pub mobile_sheet_gesture: std::sync::Arc<std::sync::Mutex<MobileSheetGesture>>,
 }
 
 #[derive(Clone)]
@@ -1038,6 +1072,9 @@ impl App {
             remote_artwork_rev: 0,
             mobile_remote_open: false,
             remote_client: RemoteClientState::default(),
+            mobile_sheet_gesture: std::sync::Arc::new(std::sync::Mutex::new(
+                MobileSheetGesture::default(),
+            )),
         };
 
         let mut boot_tasks = vec![
@@ -3658,6 +3695,10 @@ impl App {
             }
             Message::MobileOpenNowPlaying => {
                 self.mobile_now_playing = true;
+                self.mobile_sheet_gesture
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reset();
                 self.anim_values.insert("mobile:sheet-drag".into(), 0.0);
                 self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
                 self.set_anim_target("mobile:nowplaying", 1.0);
@@ -3666,6 +3707,10 @@ impl App {
             Message::MobileCloseNowPlaying => {
                 self.mobile_now_playing = false;
                 self.mobile_queue_open = false;
+                self.mobile_sheet_gesture
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reset();
                 self.anim_targets.insert("mobile:sheet-drag".into(), 0.0);
                 self.set_anim_target("mobile:nowplaying", 0.0);
                 self.set_anim_target("mobile:queue", 0.0);
@@ -3689,7 +3734,7 @@ impl App {
                 if collapse {
                     self.mobile_now_playing = false;
                     self.mobile_queue_open = false;
-                    self.anim_targets.insert("mobile:sheet-drag".into(), height * 0.75);
+                    self.anim_targets.insert("mobile:sheet-drag".into(), height);
                     self.set_anim_target("mobile:nowplaying", 0.0);
                     self.set_anim_target("mobile:queue", 0.0);
                 } else {

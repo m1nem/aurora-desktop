@@ -2159,46 +2159,22 @@ fn remote_view(app: &App) -> Element<'_, Message> {
 struct SwipeDown<'a> {
     content: Element<'a, Message>,
     enabled: bool,
+    gesture: std::sync::Arc<std::sync::Mutex<crate::state::MobileSheetGesture>>,
 }
 
 #[derive(Debug, Clone)]
-struct SwipeDownState {
-    finger: Option<Finger>,
-    start: Option<Point>,
-    last: Point,
-    last_at: Option<Instant>,
-    dragging: bool,
-    velocity: f32,
-}
-
-impl Default for SwipeDownState {
-    fn default() -> Self {
-        Self {
-            finger: None,
-            start: None,
-            last: Point::ORIGIN,
-            last_at: None,
-            dragging: false,
-            velocity: 0.0,
-        }
-    }
-}
-
-impl SwipeDownState {
-    fn reset(&mut self) {
-        self.finger = None;
-        self.start = None;
-        self.dragging = false;
-        self.velocity = 0.0;
-        self.last_at = None;
-    }
-}
+struct SwipeDownState;
 
 fn swipe_down<'a>(
     content: Element<'a, Message>,
     enabled: bool,
+    gesture: std::sync::Arc<std::sync::Mutex<crate::state::MobileSheetGesture>>,
 ) -> Element<'a, Message> {
-    Element::new(SwipeDown { content, enabled })
+    Element::new(SwipeDown {
+        content,
+        enabled,
+        gesture,
+    })
 }
 
 impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDown<'a> {
@@ -2207,7 +2183,7 @@ impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDown<'a> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(SwipeDownState::default())
+        tree::State::new(SwipeDownState)
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -2263,68 +2239,85 @@ impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDown<'a> {
         if self.enabled {
             match event {
                 Event::Touch(TouchEvent::FingerMoved { id, position }) => {
-                    let state = tree.state.downcast_mut::<SwipeDownState>();
-                    if state.finger == Some(*id) {
-                        if state.dragging {
-                            let now = Instant::now();
-                            let dt = state
-                                .last_at
-                                .map(|at| now.saturating_duration_since(at).as_secs_f32())
-                                .unwrap_or(0.016)
-                                .clamp(0.004, 0.10);
-                            let dy = position.y - state.last.y;
-                            state.velocity = state.velocity * 0.45 + (dy / dt) * 0.55;
-                            state.last = *position;
-                            state.last_at = Some(now);
-                            let offset = (position.y
-                                - state.start.unwrap_or(*position).y)
-                                .max(0.0);
-                            shell.publish(Message::MobileSheetDrag { offset });
-                            shell.capture_event();
-                            return;
-                        } else if let Some(start) = state.start {
-                            let dy = position.y - start.y;
-                            if dy > 8.0 {
-                                state.dragging = true;
+                    let mut action = None;
+                    {
+                        let mut state = self
+                            .gesture
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if state.finger == Some(*id) {
+                            if state.dragging {
+                                let now = Instant::now();
+                                let dt = state
+                                    .last_at
+                                    .map(|at| now.saturating_duration_since(at).as_secs_f32())
+                                    .unwrap_or(0.016)
+                                    .clamp(0.004, 0.10);
+                                let dy = position.y - state.last.y;
+                                state.velocity = state.velocity * 0.45 + (dy / dt) * 0.55;
                                 state.last = *position;
-                                state.last_at = Some(Instant::now());
-                                state.velocity = 0.0;
-                                let lost = Event::Touch(TouchEvent::FingerLost {
-                                    id: *id,
-                                    position: *position,
-                                });
-                                self.content.as_widget_mut().update(
-                                    &mut tree.children[0],
-                                    &lost,
-                                    layout,
-                                    cursor,
-                                    renderer,
-                                    clipboard,
-                                    shell,
-                                    viewport,
-                                );
-                                shell.publish(Message::MobileSheetDrag { offset: dy });
-                                shell.capture_event();
-                                return;
+                                state.last_at = Some(now);
+                                let offset = (position.y
+                                    - state.start.unwrap_or(*position).y)
+                                    .max(0.0);
+                                action = Some((true, offset));
+                            } else if let Some(start) = state.start {
+                                let dy = position.y - start.y;
+                                if dy > 8.0 {
+                                    state.dragging = true;
+                                    state.last = *position;
+                                    state.last_at = Some(Instant::now());
+                                    state.velocity = 0.0;
+                                    action = Some((false, dy));
+                                }
                             }
                         }
                     }
+                    if let Some((continuing, offset)) = action {
+                        if !continuing {
+                            let lost = Event::Touch(TouchEvent::FingerLost {
+                                id: *id,
+                                position: *position,
+                            });
+                            self.content.as_widget_mut().update(
+                                &mut tree.children[0],
+                                &lost,
+                                layout,
+                                cursor,
+                                renderer,
+                                clipboard,
+                                shell,
+                                viewport,
+                            );
+                        }
+                        shell.publish(Message::MobileSheetDrag { offset });
+                        shell.capture_event();
+                        return;
+                    }
                 }
                 Event::Touch(
-                    TouchEvent::FingerLifted { id, position }
-                    | TouchEvent::FingerLost { id, position },
+                    TouchEvent::FingerLifted { id, .. }
+                    | TouchEvent::FingerLost { id, .. },
                 ) => {
-                    let state = tree.state.downcast_mut::<SwipeDownState>();
-                    if state.finger == Some(*id) {
-                        let was_dragging = state.dragging;
-                        let velocity = state.velocity;
-                        state.reset();
-                        if was_dragging {
-                            let _ = position;
-                            shell.publish(Message::MobileSheetRelease { velocity });
-                            shell.capture_event();
-                            return;
+                    let mut released = None;
+                    {
+                        let mut state = self
+                            .gesture
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if state.finger == Some(*id) {
+                            let was_dragging = state.dragging;
+                            let velocity = state.velocity;
+                            state.reset();
+                            if was_dragging {
+                                released = Some(velocity);
+                            }
                         }
+                    }
+                    if let Some(velocity) = released {
+                        shell.publish(Message::MobileSheetRelease { velocity });
+                        shell.capture_event();
+                        return;
                     }
                 }
                 _ => {}
@@ -2345,12 +2338,19 @@ impl<'a> Widget<Message, Theme, iced::Renderer> for SwipeDown<'a> {
         if self.enabled {
             if let Event::Touch(TouchEvent::FingerPressed { id, position }) = event {
                 if layout.bounds().contains(*position) {
-                    let state = tree.state.downcast_mut::<SwipeDownState>();
+                    let mut state = self
+                        .gesture
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     state.reset();
                     state.finger = Some(*id);
                     state.start = Some(*position);
                     state.last = *position;
                     state.last_at = Some(Instant::now());
+                    drop(state);
+                    // The sheet owns presses inside its drag zone so widgets on
+                    // the screen underneath cannot steal focus while dragging.
+                    shell.capture_event();
                 }
             }
         }
@@ -2427,21 +2427,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let now_t = anim(app, "mobile:nowplaying");
     let drag = app.anim_value("mobile:sheet-drag").max(0.0);
     if app.mobile_now_playing || now_t > 0.004 {
-        if drag > 0.5 {
-            let alpha = (drag / total_h * 0.55).clamp(0.0, 0.55);
-            layers.push(
-                container(space())
-                    .width(Fill)
-                    .height(Fill)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(
-                            0.0, 0.0, 0.0, alpha,
-                        ))),
-                        ..Default::default()
-                    })
-                    .into(),
-            );
-        }
+        // Keep the layer count stable while dragging (adding/removing the dim
+        // layer mid-gesture would re-index the widget tree and reset the drag
+        // state). Alpha is simply zero until the sheet actually moves.
+        let alpha = (drag / total_h * 0.55).clamp(0.0, 0.55);
+        layers.push(
+            container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(
+                        0.0, 0.0, 0.0, alpha,
+                    ))),
+                    ..Default::default()
+                })
+                .into(),
+        );
         let eased = crate::state::ease_out_cubic(now_t.clamp(0.0, 1.0));
         let offset = (1.0 - eased) * 92.0 + drag;
         let sheet = now_playing_layer(app, eased, offset, total_h);
@@ -5450,7 +5451,7 @@ fn now_playing_layer(
     .spacing(9)
     .width(Fill)
     .into();
-    let swipe_zone = swipe_down(top_zone, true);
+    let swipe_zone = swipe_down(top_zone, true, app.mobile_sheet_gesture.clone());
 
     let titles = column![
         text(title_fit)

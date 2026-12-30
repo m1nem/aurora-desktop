@@ -1053,11 +1053,14 @@ where
                     shell.request_redraw();
                 }
                 Event::Touch(event)
-                    if matches!(
+                    if !matches!(
+                        state.interaction,
+                        Interaction::TouchPending { .. }
+                    ) && (matches!(
                         state.interaction,
                         Interaction::TouchScrolling(_)
                     ) || (!mouse_over_y_scrollbar
-                        && !mouse_over_x_scrollbar) =>
+                        && !mouse_over_x_scrollbar)) =>
                 {
                     match event {
                         touch::Event::FingerPressed { .. } => {
