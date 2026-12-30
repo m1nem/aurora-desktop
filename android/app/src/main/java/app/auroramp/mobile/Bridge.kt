@@ -1,0 +1,308 @@
+package app.auroramp.mobile
+
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.provider.Settings
+import android.util.Log
+import com.chaquo.python.Python
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+object Bridge {
+    private const val TAG = "AuroraBridge"
+    private const val PERMISSION_REQUEST_CODE = 1002
+
+    @Volatile private var contextRef: WeakReference<Context>? = null
+    @Volatile private var activityRef: WeakReference<Activity>? = null
+    @Volatile private var insetTop = 0f
+    @Volatile private var insetRight = 0f
+    @Volatile private var insetBottom = 0f
+    @Volatile private var insetLeft = 0f
+
+    private val mediaCommands = ConcurrentLinkedQueue<String>()
+
+    @Volatile private var permissionLatch: CountDownLatch? = null
+
+    fun setContext(context: Context) {
+        contextRef = WeakReference(context.applicationContext)
+    }
+
+    fun setActivity(activity: Activity) {
+        activityRef = WeakReference(activity)
+        contextRef = WeakReference(activity.applicationContext)
+    }
+
+    fun context(): Context? = contextRef?.get()
+
+    fun activity(): Activity? = activityRef?.get()
+
+    fun setInsets(top: Float, right: Float, bottom: Float, left: Float) {
+        insetTop = top
+        insetRight = right
+        insetBottom = bottom
+        insetLeft = left
+    }
+
+    @JvmStatic
+    fun insets(): String = "$insetTop,$insetRight,$insetBottom,$insetLeft"
+
+    @JvmStatic
+    fun apiVersion(): String = Build.VERSION.SDK_INT.toString()
+
+    @JvmStatic
+    fun requestAudioPermission() {
+        val activity = activity() ?: return
+        if (hasAudioPermission()) return
+        activity.runOnUiThread {
+            activity.requestPermissions(arrayOf(audioPermission()), PERMISSION_REQUEST_CODE)
+        }
+    }
+
+    fun onPermissionResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode == PERMISSION_REQUEST_CODE) {
+            permissionLatch?.countDown()
+        }
+    }
+
+    private fun audioPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) "android.permission.READ_MEDIA_AUDIO"
+        else "android.permission.READ_EXTERNAL_STORAGE"
+
+    private fun hasAudioPermission(): Boolean {
+        val context = context() ?: return false
+        return context.checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @JvmStatic
+    fun scanDeviceAudio(): String {
+        val context = context()
+        if (context == null) {
+            return JSONObject().put("error", "Android context unavailable").toString()
+        }
+        if (!hasAudioPermission()) {
+            val latch = CountDownLatch(1)
+            permissionLatch = latch
+            requestAudioPermission()
+            try {
+                latch.await(45, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+            } finally {
+                permissionLatch = null
+            }
+        }
+        if (!hasAudioPermission()) {
+            return JSONObject().put(
+                "error",
+                "Audio permission was not granted. Allow music access and tap Import device audio again."
+            ).toString()
+        }
+
+        val result = JSONArray()
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION
+        )
+        try {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+                null,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artistIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val albumIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val durIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                var count = 0
+                while (cursor.moveToNext() && count < 500) {
+                    val id = cursor.getLong(idIdx)
+                    val uri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        id
+                    ).toString()
+                    result.put(
+                        JSONObject()
+                            .put("uri", uri)
+                            .put("displayName", cursor.getString(nameIdx) ?: "audio.mp3")
+                            .put("title", cursor.getString(titleIdx) ?: "")
+                            .put("artist", cursor.getString(artistIdx) ?: "")
+                            .put("album", cursor.getString(albumIdx) ?: "")
+                            .put("duration", cursor.getLong(durIdx))
+                    )
+                    count++
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "MediaStore query failed", t)
+            return JSONObject().put("error", "MediaStore query failed: ${t.message}").toString()
+        }
+        return result.toString()
+    }
+
+    @JvmStatic
+    fun importAudio(uri: String, destPath: String): Boolean {
+        val context = context() ?: return false
+        return try {
+            val destination = File(destPath)
+            destination.parentFile?.mkdirs()
+            context.contentResolver.openInputStream(Uri.parse(uri))?.use { input ->
+                destination.outputStream().use { output ->
+                    input.copyTo(output, 128 * 1024)
+                }
+            } ?: return false
+            destination.length() > 0
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to import $uri", t)
+            false
+        }
+    }
+
+    @JvmStatic
+    fun pyVersion(archive: String): String {
+        return try {
+            Python.getInstance()
+                .getModule("aurora_bridge")
+                .callAttr("version", archive)
+                .toString()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Python version check failed", t)
+            "ERROR: ${t.message ?: t.javaClass.simpleName}"
+        }
+    }
+
+    @JvmStatic
+    fun pyRun(archive: String, argsJson: String): String {
+        return try {
+            Python.getInstance()
+                .getModule("aurora_bridge")
+                .callAttr("run_archive", archive, argsJson)
+                .toString()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Python run failed", t)
+            JSONObject()
+                .put("code", 1)
+                .put("stdout", "")
+                .put("stderr", "Embedded Python error: ${t.message ?: t.javaClass.simpleName}")
+                .toString()
+        }
+    }
+
+    fun pushMediaCommand(command: String) {
+        mediaCommands.add(command)
+    }
+
+    @JvmStatic
+    fun mediaTakeCommands(): String {
+        val builder = StringBuilder()
+        while (true) {
+            val command = mediaCommands.poll() ?: break
+            if (builder.isNotEmpty()) builder.append('\n')
+            builder.append(command)
+        }
+        return builder.toString()
+    }
+
+    @JvmStatic
+    fun mediaUpdateMetadata(
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        artPath: String
+    ) {
+        PlaybackService.updateMetadata(context(), title, artist, album, durationMs, artPath)
+    }
+
+    @JvmStatic
+    fun mediaUpdatePlayback(state: String, positionMs: Long) {
+        PlaybackService.updatePlayback(context(), state, positionMs)
+    }
+
+    @JvmStatic
+    fun mediaClearMetadata() {
+        PlaybackService.clear(context())
+    }
+
+    @JvmStatic
+    fun mediaShutdown() {
+        PlaybackService.shutdown(context())
+    }
+
+    @JvmStatic
+    fun installCompanionHelper(apkPath: String): String {
+        val context = context() ?: return "Android context unavailable"
+        val apk = File(apkPath)
+        if (!apk.isFile) {
+            return "Optional FFmpeg companion APK not found at $apkPath. The base app already uses native audio decoding."
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+            val activity = activity()
+            if (activity != null) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                )
+                activity.startActivity(intent)
+            }
+            return "Allow AuroraMP to install unknown apps in Settings, then tap the helper button again."
+        }
+        return try {
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            )
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                apk.inputStream().use { input ->
+                    session.openWrite("base.apk", 0, apk.length()).use { output ->
+                        input.copyTo(output)
+                        session.fsync(output)
+                    }
+                }
+                val statusIntent = Intent(context, InstallResultReceiver::class.java)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val pending = PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    statusIntent,
+                    flags
+                )
+                session.commit(pending.intentSender)
+            }
+            "Companion helper install started."
+        } catch (t: Throwable) {
+            Log.e(TAG, "Companion install failed", t)
+            "Companion helper install failed: ${t.message}"
+        }
+    }
+}
+
+class InstallResultReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
+        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        Log.i("AuroraBridge", "Package install status=$status message=$message")
+    }
+}
