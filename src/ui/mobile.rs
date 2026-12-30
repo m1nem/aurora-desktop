@@ -2192,6 +2192,175 @@ fn remote_view(app: &App) -> Element<'_, Message> {
 }
 
 // ---------------------------------------------------------------------------
+// Overlay event barrier
+// ---------------------------------------------------------------------------
+
+struct EventBarrier<'a> {
+    content: Element<'a, Message>,
+}
+
+fn event_barrier<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    Element::new(EventBarrier {
+        content: content.into(),
+    })
+}
+
+impl<'a> Widget<Message, Theme, iced::Renderer> for EventBarrier<'a> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<()>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let bounds = layout.bounds();
+        let inside_touch = match event {
+            Event::Touch(
+                TouchEvent::FingerPressed { position, .. }
+                | TouchEvent::FingerMoved { position, .. }
+                | TouchEvent::FingerLifted { position, .. }
+                | TouchEvent::FingerLost { position, .. },
+            ) => bounds.contains(*position),
+            _ => false,
+        };
+        let inside_mouse = cursor.is_over(bounds)
+            && matches!(
+                event,
+                Event::Mouse(
+                    mouse::Event::ButtonPressed(_)
+                        | mouse::Event::ButtonReleased(_)
+                        | mouse::Event::CursorMoved { .. }
+                        | mouse::Event::WheelScrolled { .. }
+                )
+            );
+        if inside_touch || inside_mouse {
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let interaction = self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        );
+        if interaction == mouse::Interaction::None && cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Idle
+        } else {
+            interaction
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Swipe-down gesture wrapper (used by Now Playing sheet)
 // ---------------------------------------------------------------------------
 
@@ -2470,7 +2639,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         // layer mid-gesture would re-index the widget tree and reset the drag
         // state). Alpha is simply zero until the sheet actually moves.
         let alpha = (drag / total_h * 0.55).clamp(0.0, 0.55);
-        layers.push(
+        layers.push(event_barrier(
             container(space())
                 .width(Fill)
                 .height(Fill)
@@ -2479,13 +2648,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         0.0, 0.0, 0.0, alpha,
                     ))),
                     ..Default::default()
-                })
-                .into(),
-        );
+                }),
+        ));
         let eased = crate::state::ease_out_cubic(now_t.clamp(0.0, 1.0));
         let offset = (1.0 - eased) * 92.0 + drag;
         let sheet = now_playing_layer(app, eased, offset, total_h);
-        layers.push(sheet);
+        layers.push(event_barrier(sheet));
     }
 
     if let Some(toast) = app.toasts.last() {
@@ -2545,12 +2713,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
             });
         layers.push(
             column![
-                container(dismissable).padding(iced::Padding {
-                    top: insets.top + 8.0,
-                    right: insets.right + H_PAD,
-                    bottom: 0.0,
-                    left: insets.left + H_PAD,
-                }),
+                event_barrier(
+                    container(dismissable)
+                        .padding(iced::Padding {
+                            top: insets.top + 8.0,
+                            right: insets.right + H_PAD,
+                            bottom: 0.0,
+                            left: insets.left + H_PAD,
+                        })
+                        .width(Fill)
+                ),
                 space().height(Fill),
             ]
             .width(Fill)
