@@ -161,6 +161,72 @@ pub fn centered_scroll_target(app: &App, active_index: usize, viewport_h: f32) -
     target
 }
 
+/// Estimated wrapped-line count for mobile lyrics, matching the centered word-wrap
+/// layout closely enough to anchor the active row near the top.
+pub fn mobile_visual_lines(text: &str, avail_width: f32, font_size: f32, mono: bool) -> usize {
+    let char_w = font_size * if mono { 0.60 } else { 0.53 };
+    let max_units = (avail_width / char_w).floor().max(8.0);
+    let units: f32 = text.chars().map(|ch| if ch.is_ascii() { 1.0 } else { 1.85 }).sum();
+    ((units / max_units).ceil() as usize).max(1)
+}
+
+/// Estimated row heights for mobile lyric rows, including wrapped lines and
+/// optional Romaji sub-lines. Mirrors `lyrics_lines_element` font/padding sizes.
+pub fn mobile_lyric_row_heights(
+    lines: &[(&str, Option<&str>)],
+    mode: UiMode,
+    active: i32,
+    screen_w: f32,
+) -> Vec<f32> {
+    let glass = mode == UiMode::Glass;
+    let mono = !glass;
+    let avail = (screen_w - 44.0 - 20.0).max(140.0);
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, (text, romanized))| {
+            let is_active = index as i32 == active;
+            let font_size = if is_active {
+                if glass { 17.0 } else { 15.5 }
+            } else if glass {
+                15.0
+            } else {
+                13.5
+            };
+            let display = if text.trim().is_empty() { "♪" } else { text };
+            let visual = mobile_visual_lines(display, avail, font_size, mono) as f32;
+            let mut height = 16.0 + visual * font_size * 1.24;
+            if let Some(rom) = romanized {
+                if !rom.trim().is_empty() && rom.trim() != display.trim() {
+                    let rom_size = if is_active {
+                        if glass { 12.0 } else { 11.0 }
+                    } else if glass {
+                        11.2
+                    } else {
+                        10.2
+                    };
+                    let rom_lines = mobile_visual_lines(rom, avail, rom_size, mono) as f32;
+                    height += 2.0 + rom_lines * rom_size * 1.22;
+                }
+            }
+            height
+        })
+        .collect()
+}
+
+/// Scroll offset that puts the active row near the top of the viewport with a
+/// small breathing margin, clamped to [0, max_scroll].
+pub fn mobile_top_anchor_target(heights: &[f32], active: usize, viewport_h: f32) -> f32 {
+    if heights.is_empty() || viewport_h <= 0.0 {
+        return 0.0;
+    }
+    let active = active.min(heights.len() - 1);
+    let before: f32 = heights.iter().take(active).sum();
+    let total: f32 = heights.iter().sum();
+    let max_scroll = (total - viewport_h).max(0.0);
+    (before - 6.0).clamp(0.0, max_scroll)
+}
+
 pub fn active_line_index(lines: &[LyricLine], position: f64) -> i32 {
     let mut active: i32 = -1;
     for (index, line) in lines.iter().enumerate() {
@@ -1608,5 +1674,56 @@ mod sweep_tests {
         // Color zones still track playback without any particle/wave motion.
         assert_eq!(sweep_color_mix(120.0, 90.0, 24.0), 1.0);
         assert_eq!(sweep_color_mix(120.0, 150.0, 24.0), 0.0);
+    }
+}
+
+
+#[cfg(test)]
+mod mobile_anchor_tests {
+    use super::*;
+    use crate::backend::networking::lyrics_parse::LyricLine;
+
+    #[test]
+    fn active_line_index_tracks_timestamps_and_tolerance() {
+        let lines = vec![
+            LyricLine { id: "0".into(), time: 0.0, end_time: 5.0, text: "zero".into(), words: vec![], is_instrumental: false },
+            LyricLine { id: "1".into(), time: 5.0, end_time: 10.0, text: "five".into(), words: vec![], is_instrumental: false },
+            LyricLine { id: "2".into(), time: 10.0, end_time: 15.0, text: "ten".into(), words: vec![], is_instrumental: false },
+        ];
+        assert_eq!(active_line_index(&lines, -1.0), -1);
+        assert_eq!(active_line_index(&lines, 0.0), 0);
+        assert_eq!(active_line_index(&lines, 4.90), 0);
+        assert_eq!(active_line_index(&lines, 5.0), 1);
+        assert_eq!(active_line_index(&lines, 9.95), 1);
+        assert_eq!(active_line_index(&lines, 10.04), 2);
+        assert_eq!(active_line_index(&lines, 99.0), 2);
+    }
+
+    #[test]
+    fn mobile_anchor_puts_active_line_near_top_and_clamps() {
+        let heights = vec![48.0, 48.0, 70.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0];
+        let first = mobile_top_anchor_target(&heights, 0, 260.0);
+        assert_eq!(first, 0.0);
+        let middle = mobile_top_anchor_target(&heights, 3, 260.0);
+        // 3 rows before active (144) - 6px breathing room = 138
+        assert!((middle - 160.0).abs() < 0.01, "target={middle}");
+        let total: f32 = heights.iter().sum();
+        let max_scroll = total - 260.0;
+        let last = mobile_top_anchor_target(&heights, 9, 260.0);
+        assert!((last - max_scroll).abs() < 0.01, "last={last} max={max_scroll}");
+        assert!(last >= 0.0);
+    }
+
+    #[test]
+    fn mobile_heights_count_wrapped_lines_and_romaji() {
+        let short = mobile_lyric_row_heights(&[("short", None)], UiMode::Glass, -1, 360.0);
+        let long_text = "this is a much longer lyric line that definitely wraps onto multiple visual rows on a phone screen";
+        let long = mobile_lyric_row_heights(&[("short", None), (long_text, Some("romaji subline that is also fairly long and wraps maybe"))], UiMode::Glass, 1, 360.0);
+        assert!(long[0] < long[1]);
+        assert!(short[0] >= 34.0);
+        assert!(long[1] > long[0]);
+        let active_more = mobile_lyric_row_heights(&[("short", None)], UiMode::Glass, 0, 360.0);
+        let inactive_more = mobile_lyric_row_heights(&[("short", None)], UiMode::Glass, -1, 360.0);
+        assert!(active_more[0] >= inactive_more[0]);
     }
 }

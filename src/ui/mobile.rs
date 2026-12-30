@@ -410,10 +410,7 @@ fn mscroll<'a>(
 ) -> scrollable::Scrollable<'a, Message> {
     scrollable(content)
         .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(3.0)
-                .scroller_width(3.0)
-                .margin(2.0),
+            scrollable::Scrollbar::hidden(),
         ))
         .style(mobile_scroll_style(t, mode))
 }
@@ -1286,36 +1283,6 @@ fn header_card<'a>(
         format!("> {}", title.to_uppercase())
     };
     let logo_color = if glass { g.accent } else { t.border_bright };
-    let version_text = if glass {
-        format!("v{APP_VERSION}")
-    } else {
-        format!("[v{APP_VERSION}]")
-    };
-    let version = container(
-        text(version_text)
-            .size(10.5)
-            .font(ui_regular(mode))
-            .color(c(muted)),
-    )
-    .padding(if glass { [4, 9] } else { [3, 7] })
-    .style(move |_| container::Style {
-        background: Some(Background::Color(c(if glass { g.row } else { t.panel }))),
-        border: Border {
-            color: c(if glass { g.border } else { t.border }),
-            width: 1.0,
-            radius: if glass { 999.0.into() } else { 0.0.into() },
-        },
-        shadow: if glass {
-            Shadow {
-                color: c(g.highlight.with_alpha(0.10)),
-                offset: Vector::new(0.0, 1.0),
-                blur_radius: 0.0,
-            }
-        } else {
-            Shadow::default()
-        },
-        ..Default::default()
-    });
     let subtitle_text = if glass {
         subtitle
     } else {
@@ -1329,8 +1296,6 @@ fn header_card<'a>(
                 .font(ui_weight(mode, iced::font::Weight::Bold))
                 .color(c(title_color))
                 .wrapping(Wrapping::None),
-            space().width(Fill),
-            version,
         ]
         .spacing(9)
         .align_y(Alignment::Center)
@@ -1520,6 +1485,415 @@ fn remote_art<'a>(app: &'a App, size: f32) -> Element<'a, Message> {
     .into()
 }
 
+fn remote_connected_view(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let content_w = (screen_w - H_PAD * 2.0).max(280.0);
+    let client = &app.remote_client;
+    let Some(snapshot) = client.snapshot.as_ref() else {
+        return event_barrier(space());
+    };
+    let track = snapshot.track.as_ref();
+    let position = app
+        .remote_position_secs()
+        .clamp(0.0, snapshot.duration_ms.max(1) as f64 / 1000.0);
+    let duration_secs = snapshot.duration_ms as f64 / 1000.0;
+    let address = client
+        .active_address
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_string();
+    let address_fit = fit_text(&address, screen_w - 180.0, if glass { 12.0 } else { 11.0 }, !glass);
+    let live_dot = container(space())
+        .width(Length::Fixed(8.0))
+        .height(Length::Fixed(8.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(if glass { g.accent } else { t.border_bright }))),
+            border: Border {
+                radius: if glass { 999.0.into() } else { 0.0.into() },
+                ..Default::default()
+            },
+            shadow: Shadow {
+                color: c(if glass { g.accent_glow } else { t.border_bright.with_alpha(0.35) }),
+                offset: Vector::new(0.0, 0.0),
+                blur_radius: 6.0,
+            },
+            ..Default::default()
+        });
+    let top_bar = container(
+        row![
+            icon_button(
+                app,
+                "remote-top-back",
+                icons::ARROW_LEFT,
+                18.0,
+                36.0,
+                mode_variant(glass, false, false),
+                true,
+                false,
+                Some(Message::MobileCloseRemote),
+            ),
+            live_dot,
+            text(address_fit)
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(if glass { g.text_bright } else { t.text_bright }))
+                .wrapping(Wrapping::None)
+                .width(Fill),
+            action_button(
+                app,
+                "remote-disconnect-top",
+                Some(icons::X),
+                if glass { "Disconnect" } else { "[ OFF ]" },
+                ButtonKind::Danger,
+                Length::Shrink,
+                true,
+                Some(Message::RemoteDisconnect),
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Fill),
+    )
+    .padding(if glass { [6, 8] } else { [5, 7] })
+    .width(Fill)
+    .style(move |_| {
+        let mut style = panel_style(t, mode, false);
+        if glass {
+            style.border.radius = 16.0.into();
+        }
+        style
+    });
+
+    let title_raw = track
+        .map(|track| track.title.clone())
+        .unwrap_or_else(|| "PC is idle".to_string());
+    let artist_line = match track {
+        Some(track) => {
+            if let Some(album) = track.album.as_ref().filter(|album| !album.trim().is_empty()) {
+                format!("{} · {}", track.artist, album)
+            } else if track.artist.trim().is_empty() {
+                "Unknown artist".to_string()
+            } else {
+                track.artist.clone()
+            }
+        }
+        None => "Start playback on the PC".to_string(),
+    };
+    let hero_text_w = (content_w - 20.0 - 74.0 - 10.0).max(100.0);
+    let title_fit = fit_text(&title_raw, hero_text_w * 1.55, if glass { 16.0 } else { 14.0 }, !glass);
+    let artist_fit = fit_text(&artist_line, hero_text_w, if glass { 11.5 } else { 10.5 }, !glass);
+    let seek = slider(
+        0.0..=duration_secs.max(1.0) as f32,
+        position as f32,
+        Message::RemoteSeekChanged,
+    )
+    .step(0.25_f32)
+    .on_release(Message::RemoteSeekCommit)
+    .style(mobile_slider_style(t, mode))
+    .width(Fill);
+    let times = row![
+        text(format_time(position))
+            .size(if glass { 10.5 } else { 10.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted })),
+        space().width(Fill),
+        text(format_time(duration_secs))
+            .size(if glass { 10.5 } else { 10.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted })),
+    ]
+    .width(Fill);
+    let shuffle_active = snapshot.shuffle;
+    let repeat_active = snapshot.repeat != "off";
+    let repeat_icon = if snapshot.repeat == "one" {
+        icons::REPEAT_ONE
+    } else {
+        icons::REPEAT
+    };
+    let play_icon = if snapshot.playing {
+        icons::PAUSE_FILLED
+    } else {
+        icons::PLAY_FILLED
+    };
+    let transport_row = row![
+        icon_button(
+            app,
+            "remote-shuffle",
+            icons::SHUFFLE,
+            18.0,
+            38.0,
+            mode_variant(glass, shuffle_active, false),
+            true,
+            shuffle_active,
+            Some(Message::RemoteCommand {
+                command: "shuffle".to_string(),
+                value: None,
+            }),
+        ),
+        icon_button(
+            app,
+            "remote-prev",
+            icons::SKIP_BACK,
+            20.0,
+            42.0,
+            mode_variant(glass, false, false),
+            true,
+            false,
+            Some(Message::RemoteCommand {
+                command: "prev".to_string(),
+                value: None,
+            }),
+        ),
+        icon_button(
+            app,
+            "remote-play",
+            play_icon,
+            22.0,
+            52.0,
+            mode_variant(glass, false, true),
+            true,
+            false,
+            Some(Message::RemoteCommand {
+                command: "toggle".to_string(),
+                value: None,
+            }),
+        ),
+        icon_button(
+            app,
+            "remote-next",
+            icons::SKIP_FORWARD,
+            20.0,
+            42.0,
+            mode_variant(glass, false, false),
+            true,
+            false,
+            Some(Message::RemoteCommand {
+                command: "next".to_string(),
+                value: None,
+            }),
+        ),
+        icon_button(
+            app,
+            "remote-repeat",
+            repeat_icon,
+            18.0,
+            38.0,
+            mode_variant(glass, repeat_active, false),
+            true,
+            repeat_active,
+            Some(Message::RemoteCommand {
+                command: "repeat".to_string(),
+                value: None,
+            }),
+        ),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    let remote_volume = client
+        .pending_volume
+        .map(|(value, _)| value)
+        .unwrap_or(snapshot.volume)
+        .clamp(0.0, 1.0);
+    let volume_row = row![
+        icon(icons::VOLUME_2, 15.0, c(if glass { g.text_muted } else { t.text_muted })),
+        container(
+            slider(0.0..=1.0, remote_volume, Message::RemoteVolumeChanged)
+                .step(0.01_f32)
+                .on_release(Message::RemoteVolumeCommit)
+                .style(mobile_slider_style(t, mode))
+                .width(Fill)
+        )
+        .width(Fill),
+        text(format!("PC {}%", (remote_volume * 100.0).round() as u32))
+            .size(if glass { 10.0 } else { 9.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted })),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let player_card = container(
+        column![
+            row![
+                remote_art(app, 70.0),
+                column![
+                    text(title_fit)
+                        .size(if glass { 16.0 } else { 14.0 })
+                        .font(ui_weight(mode, iced::font::Weight::Bold))
+                        .color(c(if glass { g.text_bright } else { t.text_bright }))
+                        .wrapping(Wrapping::None)
+                        .width(Fill),
+                    text(artist_fit)
+                        .size(if glass { 11.5 } else { 10.5 })
+                        .font(ui_regular(mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted }))
+                        .wrapping(Wrapping::None)
+                        .width(Fill),
+                ]
+                .spacing(2)
+                .width(Fill)
+                .align_x(Alignment::Start),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .width(Fill),
+            column![seek, times].spacing(0).width(Fill),
+            container(transport_row).center_x(Fill).width(Fill),
+            volume_row,
+        ]
+        .spacing(5)
+        .width(Fill),
+    )
+    .padding(if glass { [9, 10] } else { [7, 8] })
+    .width(Fill)
+    .style(move |_| {
+        let mut style = panel_style(t, mode, false);
+        if glass {
+            style.border.radius = 20.0.into();
+            style.shadow = Shadow {
+                color: c(g.highlight.with_alpha(0.10)),
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 0.0,
+            };
+        }
+        style
+    });
+
+    let romanized_mode = app.settings.lyrics_display_mode == "romanized";
+    let romaji_label = if glass {
+        if romanized_mode { "Original" } else { "Romaji" }
+    } else if romanized_mode {
+        "[ ORIGINAL ]"
+    } else {
+        "[ ROMAJI ]"
+    };
+    let lyrics_header = row![
+        icon(icons::AUDIO_LINES, 14.0, c(if glass { g.accent } else { t.border_bright })),
+        text(if glass { "PC Lyrics" } else { "[ PC LYRICS ]" })
+            .size(if glass { 12.5 } else { 11.0 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { g.text_bright } else { t.text_bright })),
+        space().width(Fill),
+        action_button(
+            app,
+            "remote-lyrics-romaji",
+            Some(icons::GLOBE),
+            romaji_label,
+            mode_variant(glass, romanized_mode, false),
+            Length::Shrink,
+            true,
+            Some(Message::SetLyricsMode(if romanized_mode {
+                "original".to_string()
+            } else {
+                "romanized".to_string()
+            })),
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let mut lyrics_col = column![lyrics_header].spacing(5).width(Fill).height(Fill);
+    if snapshot.lyrics.is_empty() {
+        lyrics_col = lyrics_col.push(
+            text(if glass {
+                "No lyrics available on the PC for this track yet."
+            } else {
+                "> no lyrics available on pc"
+            })
+            .size(if glass { 11.5 } else { 10.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+        );
+    } else {
+        let romanized = if romanized_mode {
+            client.romanized.as_ref()
+        } else {
+            None
+        };
+        let view_lines: Vec<LyricViewLine<'_>> = snapshot
+            .lyrics
+            .iter()
+            .enumerate()
+            .map(|(index, line)| LyricViewLine {
+                time: line.time,
+                end_time: line.end_time,
+                text: line.text.as_str(),
+                romanized: romanized
+                    .and_then(|rom| rom.lines.get(index))
+                    .map(String::as_str),
+            })
+            .collect();
+        lyrics_col = lyrics_col.push(lyrics_lines_element(
+            app,
+            &view_lines,
+            position,
+            true,
+            "mobile-remote-lyrics-scroll",
+        ));
+        if romanized_mode
+            && client
+                .romanized
+                .as_ref()
+                .is_some_and(|rom| rom.incomplete_japanese)
+        {
+            lyrics_col = lyrics_col.push(
+                text(if glass {
+                    "Partial romaji: unresolved kanji remain."
+                } else {
+                    "> partial romaji: unresolved kanji remain"
+                })
+                .size(if glass { 9.5 } else { 9.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+            );
+        }
+    }
+    let lyrics_pane = container(
+        container(lyrics_col)
+            .padding(if glass { [8, 10] } else { [6, 8] })
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| {
+                let mut style = panel_style(t, mode, false);
+                if glass {
+                    style.border.radius = 18.0.into();
+                }
+                style
+            }),
+    )
+    .width(Fill)
+    .height(Fill);
+
+    let mut layout = column![top_bar].spacing(6).width(Fill).height(Fill);
+    if let Some(error) = &client.error {
+        layout = layout.push(
+            text(error.clone())
+                .size(if glass { 10.5 } else { 10.0 })
+                .font(ui_regular(mode))
+                .color(c(t.danger))
+                .wrapping(Wrapping::Word),
+        );
+    }
+    layout = layout.push(player_card).push(lyrics_pane);
+    container(layout)
+        .width(Fill)
+        .height(Fill)
+        .padding(iced::Padding {
+            top: insets.top + 4.0,
+            right: insets.right + H_PAD,
+            bottom: insets.bottom + 4.0,
+            left: insets.left + H_PAD,
+        })
+        .into()
+}
+
 fn remote_view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
@@ -1530,6 +1904,9 @@ fn remote_view(app: &App) -> Element<'_, Message> {
     let content_w = (screen_w - H_PAD * 2.0).max(280.0);
     let client = &app.remote_client;
     let connected = client.connected;
+    if connected && client.snapshot.is_some() {
+        return remote_connected_view(app);
+    }
 
     let back_btn = action_button(
         app,
@@ -1548,20 +1925,41 @@ fn remote_view(app: &App) -> Element<'_, Message> {
     } else {
         status_badge(app, "Not connected".to_string(), BadgeTone::Muted)
     };
-    let extra = row![back_btn, space().width(Fill), status_badge_el]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .width(Fill);
-    let header = header_card(
-        app,
-        if glass { "PC Remote" } else { "PC REMOTE" },
+    let header = container(
+        column![
+            row![
+                back_btn,
+                text(if glass { "PC Remote" } else { "> PC REMOTE" })
+                    .size(if glass { 18.0 } else { 14.0 })
+                    .font(ui_weight(mode, iced::font::Weight::Bold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright }))
+                    .width(Fill),
+                status_badge_el,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+            text(if glass {
+                "Local-network remote control · PIN protected"
+            } else {
+                "> LAN remote · pairing PIN required"
+            })
+            .size(if glass { 11.0 } else { 10.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted })),
+        ]
+        .spacing(5)
+        .width(Fill),
+    )
+    .padding(if glass { [9, 11] } else { [7, 9] })
+    .width(Fill)
+    .style(move |_| {
+        let mut style = panel_style(t, mode, false);
         if glass {
-            "Control AuroraMP on your PC over the local network.".to_string()
-        } else {
-            "LAN-only remote control · pairing PIN required".to_string()
-        },
-        Some(extra.into()),
-    );
+            style.border.radius = 18.0.into();
+        }
+        style
+    });
 
     let mut content = column![header].spacing(10).width(Fill);
 
@@ -4705,43 +5103,54 @@ fn library_view(app: &App) -> Element<'_, Message> {
         })
         .collect();
 
-    let scan_label = if app.device_audio_scanning {
-        if glass { "Importing..." } else { "[ IMPORTING... ]" }
-    } else if glass {
-        "Import audio"
-    } else {
-        "[ + AUDIO ]"
-    };
-    let recover_label = if glass { "Recover" } else { "[ RECOVER ]" };
     let remote_connected = app.remote_client.connected;
+    let count_label = count_text(app.tracks.len(), "track", "tracks");
     let pc_label = if glass {
         if remote_connected { "PC · On" } else { "PC Remote" }
     } else if remote_connected {
-        "[ PC · ON ]"
+        "[ PC ON ]"
     } else {
         "[ PC ]"
     };
-    let actions = row![
-        action_button(
-            app,
-            "library-import",
-            Some(icons::UPLOAD),
-            scan_label,
-            mode_variant(glass, false, true),
-            Length::Shrink,
-            !app.device_audio_scanning,
-            Some(Message::MobilePickAudio),
+    let live_dot: Element<'_, Message> = if remote_connected {
+        container(space())
+            .width(Length::Fixed(8.0))
+            .height(Length::Fixed(8.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(if glass { g.accent } else { t.border_bright }))),
+                border: Border {
+                    radius: if glass { 999.0.into() } else { 0.0.into() },
+                    ..Default::default()
+                },
+                shadow: Shadow {
+                    color: c(if glass { g.accent_glow } else { t.border_bright.with_alpha(0.35) }),
+                    offset: Vector::new(0.0, 0.0),
+                    blur_radius: 6.0,
+                },
+                ..Default::default()
+            })
+            .into()
+    } else {
+        space().width(0).into()
+    };
+    let title_row = row![
+        icon(
+            icons::LOGO_MARK_SVG,
+            if glass { 22.0 } else { 18.0 },
+            c(if glass { g.accent } else { t.border_bright })
         ),
-        action_button(
-            app,
-            "library-recover",
-            Some(icons::REFRESH_CW),
-            recover_label,
-            mode_variant(glass, false, false),
-            Length::Shrink,
-            true,
-            Some(Message::RecoverRequested),
-        ),
+        text(if glass { "Library" } else { "MUSIC LIBRARY" })
+            .size(if glass { 21.0 } else { 16.0 })
+            .font(ui_weight(mode, iced::font::Weight::Bold))
+            .color(c(if glass { g.text_bright } else { t.text_bright }))
+            .wrapping(Wrapping::None),
+        text(count_label)
+            .size(if glass { 10.5 } else { 10.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::None),
+        space().width(Fill),
+        live_dot,
         action_button(
             app,
             "library-remote",
@@ -4753,18 +5162,9 @@ fn library_view(app: &App) -> Element<'_, Message> {
             Some(Message::MobileOpenRemote),
         ),
     ]
-    .spacing(8)
+    .spacing(6)
     .align_y(Alignment::Center)
-    .width(Fill)
-    .wrap();
-
-    let subtitle = if glass {
-        format!("{} · local-first collection", count_text(app.tracks.len(), "track", "tracks"))
-    } else {
-        format!("{} indexed", count_text(app.tracks.len(), "track", "tracks"))
-    };
-    let title = if glass { "Library" } else { "Music Library" };
-    let header = header_card(app, title, subtitle, Some(actions.into()));
+    .width(Fill);
     let filter_field = search_field(
         app,
         "mobile-library-filter",
@@ -4772,6 +5172,51 @@ fn library_view(app: &App) -> Element<'_, Message> {
         &app.library_filter,
         Message::LibraryFilterChanged,
         None,
+    );
+    let import_label = if app.device_audio_scanning {
+        if glass { "Importing…" } else { "[ ... ]" }
+    } else if glass {
+        "Import"
+    } else {
+        "[ IMPORT ]"
+    };
+    let filter_row = row![
+        container(filter_field).width(Fill),
+        action_button(
+            app,
+            "library-import",
+            Some(icons::UPLOAD),
+            import_label,
+            mode_variant(glass, false, true),
+            Length::Shrink,
+            !app.device_audio_scanning,
+            Some(Message::MobilePickAudio),
+        ),
+        action_button(
+            app,
+            "library-recover",
+            Some(icons::REFRESH_CW),
+            if glass { "Recover" } else { "[ REC ]" },
+            mode_variant(glass, false, false),
+            Length::Shrink,
+            true,
+            Some(Message::RecoverRequested),
+        ),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let header = panel_surface(
+        app,
+        column![title_row, filter_row].spacing(7).width(Fill).into(),
+        iced::Padding {
+            top: 9.0,
+            right: 10.0,
+            bottom: 9.0,
+            left: 10.0,
+        },
+        if glass { 20.0 } else { 0.0 },
+        false,
     );
 
     let art = 48.0_f32;
@@ -4927,100 +5372,9 @@ fn library_view(app: &App) -> Element<'_, Message> {
         list = list.push(row_card);
     }
 
-    let remote_banner: Option<Element<'_, Message>> = if remote_connected {
-        let address = app.remote_client.active_address.clone();
-        Some(
-            container(
-                row![
-                    container(space())
-                        .width(Length::Fixed(8.0))
-                        .height(Length::Fixed(8.0))
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(c(if glass {
-                                g.accent
-                            } else {
-                                t.border_bright
-                            }))),
-                            border: Border {
-                                radius: if glass { 999.0.into() } else { 0.0.into() },
-                                ..Default::default()
-                            },
-                            shadow: Shadow {
-                                color: c(g.accent_glow),
-                                offset: Vector::new(0.0, 0.0),
-                                blur_radius: 8.0,
-                            },
-                            ..Default::default()
-                        }),
-                    column![
-                        text(if glass { "PC Remote connected" } else { "> PC REMOTE CONNECTED" })
-                            .size(if glass { 12.5 } else { 11.0 })
-                            .font(ui_weight(mode, iced::font::Weight::Semibold))
-                            .color(c(if glass { g.text_bright } else { t.text_bright })),
-                        text(fit_text(&address, content_w - 150.0, 10.5, true))
-                            .size(if glass { 10.5 } else { 10.0 })
-                            .font(ui_regular(mode))
-                            .color(c(if glass { g.text_muted } else { t.text_muted }))
-                            .wrapping(Wrapping::None),
-                    ]
-                    .spacing(1)
-                    .width(Fill),
-                    action_button(
-                        app,
-                        "banner-open-remote",
-                        None,
-                        if glass { "Open" } else { "[ OPEN ]" },
-                        mode_variant(glass, false, false),
-                        Length::Shrink,
-                        true,
-                        Some(Message::MobileOpenRemote),
-                    ),
-                    action_button(
-                        app,
-                        "banner-disconnect",
-                        None,
-                        if glass { "Disconnect" } else { "[ OFF ]" },
-                        ButtonKind::Danger,
-                        Length::Shrink,
-                        true,
-                        Some(Message::RemoteDisconnect),
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .width(Fill),
-            )
-            .padding(if glass { [8, 10] } else { [6, 8] })
-            .width(Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(c(if glass {
-                    g.accent_soft.with_alpha(0.55)
-                } else {
-                    t.input
-                }))),
-                border: Border {
-                    color: c(if glass {
-                        g.accent.with_alpha(0.35)
-                    } else {
-                        t.border_bright
-                    }),
-                    width: 1.0,
-                    radius: if glass { 14.0.into() } else { 0.0.into() },
-                },
-                ..Default::default()
-            })
-            .into(),
-        )
-    } else {
-        None
-    };
-    let mut lib_col = column![header].spacing(10).width(Fill);
-    if let Some(banner) = remote_banner {
-        lib_col = lib_col.push(banner);
-    }
+    let lib_col = column![header].spacing(10).width(Fill);
     let scroll_content = column![
         lib_col,
-        filter_field,
         list,
         space().height(8),
     ]
@@ -6277,7 +6631,13 @@ fn settings_view(app: &App) -> Element<'_, Message> {
         "appearance / playback / storage / runtime".to_string()
     };
     let title = if glass { "Settings" } else { "System Config" };
-    let header = header_card(app, title, subtitle, None);
+    let version_extra: Element<'_, Message> = row![
+        space().width(Fill),
+        status_badge(app, format!("v{APP_VERSION}"), BadgeTone::Muted),
+    ]
+    .width(Fill)
+    .into();
+    let header = header_card(app, title, subtitle, Some(version_extra));
 
     // ---- Install dependencies (compact) ----
     let (badge_label, badge_tone, status_color) = match deps.phase {
@@ -6863,6 +7223,16 @@ fn settings_view(app: &App) -> Element<'_, Message> {
                     Fill,
                     true,
                     Some(Message::RecoverRequested),
+                ),
+                action_button(
+                    app,
+                    "settings-close-app",
+                    Some(icons::X),
+                    if glass { "Close App" } else { "[ CLOSE APP ]" },
+                    ButtonKind::Danger,
+                    Fill,
+                    true,
+                    Some(Message::MobileCloseApp),
                 ),
             ]
             .spacing(11)
@@ -7804,6 +8174,12 @@ fn now_playing_layer(
     let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
     let screen_h = app.window_size.height.max(640.0);
     let _ = total_h;
+    let lyrics_open = app.lyrics.open;
+    let queue_open = app.mobile_queue_open;
+    let lyrics_t = anim(app, "mobile:lyrics");
+    let queue_t = anim(app, "mobile:queue");
+    let compact = lyrics_open || queue_open || lyrics_t > 0.02 || queue_t > 0.02;
+
     let track = app.current.as_ref();
     let track_id = track.map(|track| track.id.as_str());
     let title_raw = track
@@ -7823,11 +8199,36 @@ fn now_playing_layer(
         .map(|value| value as f64)
         .unwrap_or(app.playback.position)
         .clamp(0.0, duration.max(0.0));
-    let art_size_base = (screen_w - 76.0).clamp(190.0, 330.0);
-    let art_size = art_size_base * (0.90 + 0.10 * ease);
-
-    let meta_w = (screen_w - 48.0).max(220.0);
-    let title_fit = fit_text(&title_raw, meta_w * 1.80, if glass { 22.0 } else { 19.0 }, !glass);
+    let art_size = if compact {
+        68.0
+    } else {
+        (screen_w - 76.0).clamp(190.0, 300.0) * (0.90 + 0.10 * ease)
+    };
+    let meta_w = if compact {
+        (screen_w - 44.0 - 68.0 - 12.0).max(120.0)
+    } else {
+        (screen_w - 48.0).max(220.0)
+    };
+    let title_size = if compact {
+        if glass { 16.0 } else { 14.0 }
+    } else if glass {
+        22.0
+    } else {
+        19.0
+    };
+    let artist_size = if compact {
+        if glass { 11.5 } else { 10.5 }
+    } else if glass {
+        14.0
+    } else {
+        12.0
+    };
+    let title_fit = fit_text(
+        &title_raw,
+        meta_w * if compact { 1.55 } else { 1.80 },
+        title_size,
+        !glass,
+    );
     let artist_line = if let Some(album) = album.filter(|album| !album.trim().is_empty()) {
         format!("{artist} · {album}")
     } else if artist.trim().is_empty() {
@@ -7835,43 +8236,8 @@ fn now_playing_layer(
     } else {
         artist.clone()
     };
-    let artist_fit = fit_text(&artist_line, meta_w, 14.0, !glass);
+    let artist_fit = fit_text(&artist_line, meta_w, artist_size, !glass);
 
-    let header = row![
-        icon_button(
-            app,
-            "np-back",
-            icons::ARROW_LEFT,
-            21.0,
-            46.0,
-            mode_variant(glass, false, false),
-            true,
-            false,
-            Some(Message::MobileCloseNowPlaying),
-        ),
-        text(if glass { "Now Playing" } else { "> NOW PLAYING" })
-            .size(if glass { 16.0 } else { 13.0 })
-            .font(ui_weight(mode, iced::font::Weight::Semibold))
-            .color(c(if glass { t.glass.text_bright } else { t.text_bright }))
-            .width(Fill),
-        if app.playback.is_playing {
-            container(equalizer_bars(app, 18.0, 3.0, 2.5))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 4.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
-                .into()
-        } else {
-            Element::from(space().width(0))
-        },
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center)
-    .width(Fill);
-
-    let artwork: Element<'_, Message> = now_playing_art(app, track_id, art_size);
     let grab_handle = container(space())
         .width(Length::Fixed(40.0))
         .height(Length::Fixed(4.0))
@@ -7887,33 +8253,97 @@ fn now_playing_layer(
             },
             ..Default::default()
         });
+
+    let header = row![
+        icon_button(
+            app,
+            "np-back",
+            icons::ARROW_LEFT,
+            18.0,
+            38.0,
+            mode_variant(glass, false, false),
+            true,
+            false,
+            Some(Message::MobileCloseNowPlaying),
+        ),
+        text(if glass { "Now Playing" } else { "> NOW PLAYING" })
+            .size(if glass { 14.0 } else { 12.0 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { t.glass.text_bright } else { t.text_bright }))
+            .width(Fill),
+        if app.playback.is_playing {
+            container(equalizer_bars(app, 16.0, 2.6, 2.2))
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 2.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .into()
+        } else {
+            Element::from(space().width(0))
+        },
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let artwork: Element<'_, Message> = now_playing_art(app, track_id, art_size);
+    let swipe_inner: Element<'_, Message> = if compact {
+        row![
+            artwork,
+            column![
+                text(title_fit.clone())
+                    .size(title_size)
+                    .font(ui_weight(mode, iced::font::Weight::Bold))
+                    .color(c(if glass { t.glass.text_bright } else { t.text_bright }))
+                    .wrapping(Wrapping::None)
+                    .width(Fill),
+                text(artist_fit.clone())
+                    .size(artist_size)
+                    .font(ui_regular(mode))
+                    .color(c(if glass { t.glass.text_muted } else { t.text_muted }))
+                    .wrapping(Wrapping::None)
+                    .width(Fill),
+            ]
+            .spacing(2)
+            .width(Fill)
+            .align_x(Alignment::Start),
+        ]
+        .spacing(11)
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .into()
+    } else {
+        container(artwork).width(Fill).center_x(Fill).into()
+    };
     let top_zone: Element<'_, Message> = column![
         container(grab_handle).width(Fill).center_x(Fill),
         header,
-        container(artwork).width(Fill).center_x(Fill),
+        swipe_inner,
     ]
-    .spacing(9)
+    .spacing(6)
     .width(Fill)
     .into();
     let swipe_zone = swipe_down(top_zone, true, app.mobile_sheet_gesture.clone());
 
     let titles = column![
         text(title_fit)
-            .size(if glass { 22.0 } else { 19.0 })
+            .size(title_size)
             .font(ui_weight(mode, iced::font::Weight::Bold))
             .color(c(if glass { t.glass.text_bright } else { t.text_bright }))
             .align_x(Alignment::Center)
             .wrapping(Wrapping::Word)
             .width(Fill),
         text(artist_fit)
-            .size(if glass { 14.0 } else { 12.0 })
+            .size(artist_size)
             .font(ui_regular(mode))
             .color(c(if glass { t.glass.text_muted } else { t.text_muted }))
             .align_x(Alignment::Center)
             .wrapping(Wrapping::None)
             .width(Fill),
     ]
-    .spacing(3)
+    .spacing(2)
     .width(Fill);
 
     let seek = slider(
@@ -7925,14 +8355,21 @@ fn now_playing_layer(
     .on_release(Message::SeekCommit)
     .style(mobile_slider_style(t, mode))
     .width(Fill);
+    let time_size = if compact {
+        if glass { 10.5 } else { 10.0 }
+    } else if glass {
+        12.0
+    } else {
+        11.0
+    };
     let times = row![
         text(format_time(position))
-            .size(if glass { 12.0 } else { 11.0 })
+            .size(time_size)
             .font(ui_regular(mode))
             .color(c(if glass { t.glass.text_muted } else { t.text_muted })),
         space().width(Fill),
         text(format_time(duration))
-            .size(if glass { 12.0 } else { 11.0 })
+            .size(time_size)
             .font(ui_regular(mode))
             .color(c(if glass { t.glass.text_muted } else { t.text_muted })),
     ]
@@ -7946,7 +8383,7 @@ fn now_playing_layer(
         }),
         times,
     ]
-    .spacing(2)
+    .spacing(if compact { 0.0 } else { 2.0 })
     .width(Fill);
 
     let play_icon = if app.playback.is_playing {
@@ -7954,13 +8391,18 @@ fn now_playing_layer(
     } else {
         icons::PLAY_FILLED
     };
+    let (side_btn, prev_btn, play_btn, side_icon) = if compact {
+        (38.0, 42.0, 52.0, 18.0)
+    } else {
+        (44.0, 48.0, 62.0, 20.0)
+    };
     let transport_row = row![
         icon_button(
             app,
             "np-shuffle",
             icons::SHUFFLE,
-            20.0,
-            44.0,
+            side_icon,
+            side_btn,
             mode_variant(glass, app.shuffle, false),
             true,
             app.shuffle,
@@ -7970,8 +8412,8 @@ fn now_playing_layer(
             app,
             "np-prev",
             icons::SKIP_BACK,
-            22.0,
-            48.0,
+            20.0,
+            prev_btn,
             mode_variant(glass, false, false),
             true,
             false,
@@ -7981,8 +8423,8 @@ fn now_playing_layer(
             app,
             "np-play",
             play_icon,
-            24.0,
-            62.0,
+            if compact { 22.0 } else { 24.0 },
+            play_btn,
             mode_variant(glass, false, true),
             true,
             false,
@@ -7992,8 +8434,8 @@ fn now_playing_layer(
             app,
             "np-next",
             icons::SKIP_FORWARD,
-            22.0,
-            48.0,
+            20.0,
+            prev_btn,
             mode_variant(glass, false, false),
             true,
             false,
@@ -8006,22 +8448,20 @@ fn now_playing_layer(
                 crate::state::RepeatMode::One => icons::REPEAT_ONE,
                 _ => icons::REPEAT,
             },
-            20.0,
-            44.0,
+            side_icon,
+            side_btn,
             mode_variant(glass, app.repeat != crate::state::RepeatMode::Off, false),
             true,
             app.repeat != crate::state::RepeatMode::Off,
             Some(Message::CycleRepeat),
         ),
     ]
-    .spacing(8)
+    .spacing(if compact { 4.0 } else { 8.0 })
     .align_y(Alignment::Center);
     let transport = container(transport_row)
         .center_x(Fill)
         .width(Fill);
 
-    let lyrics_open = app.lyrics.open;
-    let queue_open = app.mobile_queue_open;
     let actions = row![
         container(action_button(
             app,
@@ -8065,54 +8505,48 @@ fn now_playing_layer(
         ))
         .width(FillPortion(1)),
     ]
-    .spacing(7)
+    .spacing(if compact { 5.0 } else { 7.0 })
     .width(Fill);
 
-    let mut body = column![
-        swipe_zone,
-        titles,
-        seek_block,
-        transport,
-        actions,
-    ]
-    .spacing(13)
-    .width(Fill)
-    .align_x(Alignment::Center)
-    .padding(iced::Padding {
-        top: 0.0,
-        right: 22.0,
-        bottom: 16.0,
-        left: 22.0,
-    });
-
-    let queue_t = anim(app, "mobile:queue");
+    let mut body = column![swipe_zone]
+        .spacing(if compact { 7.0 } else { 12.0 })
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::Center)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 20.0,
+            bottom: 10.0,
+            left: 20.0,
+        });
+    if !compact {
+        body = body.push(titles);
+    }
+    body = body.push(seek_block);
+    body = body.push(transport);
+    body = body.push(actions);
     if queue_open || queue_t > 0.02 {
-        body = body.push(container(queue_panel(app, queue_t)).padding(iced::Padding {
-            top: (1.0 - queue_t) * 10.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        }));
+        body = body.push(
+            container(queue_panel(app, queue_t))
+                .height(Fill)
+                .width(Fill),
+        );
     }
-    let lyrics_t = anim(app, "mobile:lyrics");
     if lyrics_open || lyrics_t > 0.02 {
-        body = body.push(container(lyrics_panel(app, lyrics_t)).padding(iced::Padding {
-            top: (1.0 - lyrics_t) * 10.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        }));
+        body = body.push(
+            container(lyrics_panel(app, lyrics_t))
+                .height(Fill)
+                .width(Fill),
+        );
     }
 
-    let scroll = mscroll_hidden(body, t, mode).height(Fill).width(Fill);
-
-    let safe_content = container(scroll)
+    let safe_content = container(body)
         .width(Fill)
         .height(Fill)
         .padding(iced::Padding {
-            top: insets.top + 6.0,
+            top: insets.top + 4.0,
             right: insets.right,
-            bottom: insets.bottom + 8.0,
+            bottom: insets.bottom + 4.0,
             left: insets.left,
         });
 
@@ -8430,15 +8864,13 @@ fn queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
     ]
     .align_y(Alignment::Center)
     .width(Fill);
-    let scroll_h = if app.queue.len() > 5 { 250.0 } else { 64.0 * app.queue.len() as f32 + 12.0 };
     let body = column![
         header,
-        mscroll(list, t, mode)
-            .height(Length::Fixed(scroll_h.clamp(70.0, 250.0)))
-            .width(Fill),
+        mscroll(list, t, mode).height(Fill).width(Fill),
     ]
     .spacing(8)
-    .width(Fill);
+    .width(Fill)
+    .height(Fill);
     let _ = t_anim;
     panel_surface(
         app,
@@ -8780,7 +9212,7 @@ fn lyrics_lines_element<'a>(
     }
     mscroll(lines_col, t, mode)
         .id(iced::widget::Id::new(scroll_id))
-        .height(Length::Fixed(258.0))
+        .height(Fill)
         .width(Fill)
         .on_scroll(move |viewport| Message::MobileLyricsScrolled {
             remote,
@@ -8841,7 +9273,7 @@ fn lyrics_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let mut content = column![header].spacing(8).width(Fill);
+    let mut content = column![header].spacing(8).width(Fill).height(Fill);
     if app.lyrics.loading {
         content = content.push(
             row![

@@ -1025,6 +1025,7 @@ pub enum Message {
     MobilePlaylistExportFinished(Result<String, String>),
     MobilePickAudio,
     MobileImportCancelled,
+    MobileCloseApp,
     MobileCsvStartDownloads,
     MobileCsvCancelDownloads,
     MobileCsvSkip,
@@ -1355,6 +1356,16 @@ impl App {
     pub fn recompute_tokens(&mut self) {
         self.tokens = tokens_for(&self.settings);
         self.aurora_backdrop = crate::theme::aurora_backdrop(&self.tokens);
+        let accent = if self.settings.ui_mode == UiMode::Glass {
+            self.tokens.glass.accent
+        } else {
+            self.tokens.accent
+        };
+        let argb = 0xFF00_0000u32
+            | ((accent.r as u32) << 16)
+            | ((accent.g as u32) << 8)
+            | accent.b as u32;
+        self.media.set_accent(argb as i32);
         // Always invalidate/regenerate the cached frosted backdrop snapshot on
         // theme, Glass/Terminal mode, and Glass Effects changes.
         self.refresh_glass_snapshot();
@@ -1837,6 +1848,9 @@ impl App {
             Err(error) => Task::done(Message::PlayStarted(Err(error))),
         };
 
+        let initial_art = cached_cover_path(&self.paths, &track.id)
+            .map(|path| path.to_string_lossy().to_string());
+        self.media.set_artwork(initial_art.as_deref());
         self.media.set_metadata(
             &track.title,
             &track.author,
@@ -2473,6 +2487,17 @@ impl App {
             }
             Message::ThumbnailsLoaded(items) => {
                 for (id, handle) in items {
+                    let is_current = self
+                        .current
+                        .as_ref()
+                        .map(|track| track.id == id)
+                        .unwrap_or(false);
+                    if is_current {
+                        if let Some(path) = save_cover_handle(&self.paths, &id, &handle) {
+                            self.media
+                                .set_artwork(Some(path.to_string_lossy().as_ref()));
+                        }
+                    }
                     self.thumbnails.insert(id, handle);
                 }
                 Task::none()
@@ -3197,9 +3222,17 @@ impl App {
                     if let Some(track) = &self.current {
                         self.thumbnails.insert(track.id.clone(), actual);
                         self.cover_track_id = Some(track.id.clone());
+                        if let Some(path) = cached_cover_path(&self.paths, &track.id) {
+                            self.media
+                                .set_artwork(Some(path.to_string_lossy().as_ref()));
+                        }
                     }
                     if self.overlay_glass_active() {
                         self.refresh_glass_snapshot();
+                    }
+                } else if let Some(track) = &self.current {
+                    if !self.thumbnails.contains_key(&track.id) {
+                        self.media.set_artwork(None);
                     }
                 }
                 Task::none()
@@ -4229,6 +4262,12 @@ impl App {
             }
             Message::MobileOpenRemote => {
                 self.mobile_remote_open = true;
+                self.mobile_lyrics_scroll_anim = None;
+                self.mobile_lyrics_line = None;
+                self.mobile_lyrics_manual_until = None;
+                self.mobile_lyrics_programmatic_at = Some(Instant::now());
+                self.mobile_lyrics_scroll_y = 0.0;
+                self.lyrics_viewport_h = 0.0;
                 Task::none()
             }
             Message::MobileCloseRemote => {
@@ -4236,6 +4275,9 @@ impl App {
                 self.mobile_lyrics_scroll_anim = None;
                 self.mobile_lyrics_line = None;
                 self.mobile_lyrics_manual_until = None;
+                self.mobile_lyrics_programmatic_at = Some(Instant::now());
+                self.mobile_lyrics_scroll_y = 0.0;
+                self.lyrics_viewport_h = 0.0;
                 Task::none()
             }
             Message::RemoteDiscover => {
@@ -4331,6 +4373,12 @@ impl App {
                         self.remote_client.pending_volume = None;
                         self.remote_client.poll_in_flight = true;
                         self.remote_client.last_poll = Some(Instant::now());
+                        self.mobile_lyrics_scroll_anim = None;
+                        self.mobile_lyrics_line = None;
+                        self.mobile_lyrics_manual_until = None;
+                        self.mobile_lyrics_programmatic_at = Some(Instant::now());
+                        self.mobile_lyrics_scroll_y = 0.0;
+                        self.lyrics_viewport_h = 0.0;
                         let active = self.remote_client.active_address.clone();
                         let active_pin = self.remote_client.active_pin.clone();
                         Task::perform(
@@ -5512,6 +5560,17 @@ impl App {
                 }
                 Task::none()
             }
+            Message::MobileCloseApp => {
+                self.remote_server.stop();
+                self.discord.shutdown();
+                let _ = audio_stop_send(&self.audio);
+                self.playback.is_playing = false;
+                self.media.set_playback("stopped", 0.0);
+                self.media.shutdown();
+                #[cfg(target_os = "android")]
+                crate::android_bridge::shutdown_android_app();
+                Task::none()
+            }
             Message::Noop => Task::none(),
         }
     }
@@ -6403,7 +6462,15 @@ impl App {
             return Task::none();
         }
         let remote_mode = self.mobile_remote_open && self.remote_client.connected && self.remote_client.snapshot.is_some();
-        let (active, line_count, id) = if remote_mode {
+        let romanized_mode = self.settings.lyrics_display_mode == "romanized";
+        let screen_w =
+            self.window_size.width.max(360.0) - self.safe_insets.left - self.safe_insets.right;
+        let viewport_h = if self.lyrics_viewport_h > 1.0 {
+            self.lyrics_viewport_h
+        } else {
+            (self.window_size.height * 0.48).clamp(160.0, 440.0)
+        };
+        let (active, target, id) = if remote_mode {
             let Some(snapshot) = self.remote_client.snapshot.as_ref() else {
                 return Task::none();
             };
@@ -6417,9 +6484,42 @@ impl App {
                 .rposition(|line| position + 0.04 >= line.time)
                 .map(|index| index as i32)
                 .unwrap_or(-1);
+            let romanized = if romanized_mode {
+                self.remote_client.romanized.as_ref()
+            } else {
+                None
+            };
+            let texts: Vec<(&str, Option<&str>)> = snapshot
+                .lyrics
+                .iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    (
+                        line.text.as_str(),
+                        romanized
+                            .and_then(|rom| rom.lines.get(index))
+                            .map(String::as_str),
+                    )
+                })
+                .collect();
+            let heights = crate::ui::lyrics_view::mobile_lyric_row_heights(
+                &texts,
+                self.settings.ui_mode,
+                active,
+                screen_w,
+            );
+            let target = if active < 0 {
+                0.0
+            } else {
+                crate::ui::lyrics_view::mobile_top_anchor_target(
+                    &heights,
+                    active as usize,
+                    viewport_h,
+                )
+            };
             (
                 active,
-                snapshot.lyrics.len(),
+                target,
                 iced::widget::Id::new("mobile-remote-lyrics-scroll"),
             )
         } else {
@@ -6429,17 +6529,46 @@ impl App {
             if parsed.lines.is_empty() {
                 return Task::none();
             }
-            let active = crate::ui::lyrics_view::active_line_index(&parsed.lines, self.playback.position);
-            (active, parsed.lines.len(), iced::widget::Id::new("mobile-lyrics-scroll"))
-        };
-        const LINE_H: f32 = 36.0;
-        const VIEWPORT_H: f32 = 258.0;
-        let max_scroll = (line_count as f32 * LINE_H - VIEWPORT_H).max(0.0);
-        let target = if active < 0 {
-            0.0
-        } else {
-            (active as f32 * LINE_H - VIEWPORT_H * 0.36 + LINE_H * 0.5)
-                .clamp(0.0, max_scroll)
+            let position = self.playback.position;
+            let active = crate::ui::lyrics_view::active_line_index(&parsed.lines, position);
+            let romanized = if romanized_mode {
+                self.lyrics.romanized.as_ref()
+            } else {
+                None
+            };
+            let texts: Vec<(&str, Option<&str>)> = parsed
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    (
+                        line.text.as_str(),
+                        romanized
+                            .and_then(|rom| rom.lines.get(index))
+                            .map(String::as_str),
+                    )
+                })
+                .collect();
+            let heights = crate::ui::lyrics_view::mobile_lyric_row_heights(
+                &texts,
+                self.settings.ui_mode,
+                active,
+                screen_w,
+            );
+            let target = if active < 0 {
+                0.0
+            } else {
+                crate::ui::lyrics_view::mobile_top_anchor_target(
+                    &heights,
+                    active as usize,
+                    viewport_h,
+                )
+            };
+            (
+                active,
+                target,
+                iced::widget::Id::new("mobile-lyrics-scroll"),
+            )
         };
         let key = (remote_mode, active);
         if let Some(anim) = self.mobile_lyrics_scroll_anim {
@@ -6491,6 +6620,7 @@ impl App {
             remote: remote_mode,
             line: active,
         });
+        self.mobile_lyrics_programmatic_at = Some(now);
         Task::none()
     }
 
@@ -7004,6 +7134,40 @@ fn resolve_track_path(paths: &AppPaths, track: &Track) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn cached_cover_path(paths: &AppPaths, track_id: &str) -> Option<PathBuf> {
+    let cache_dir = paths.data_dir.join("cover-cache");
+    let entries = std::fs::read_dir(&cache_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(|stem| stem == track_id)
+                .unwrap_or(false)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn save_cover_handle(
+    paths: &AppPaths,
+    track_id: &str,
+    handle: &ImageHandle,
+) -> Option<PathBuf> {
+    let ImageHandle::Rgba { width, height, pixels, .. } = handle else {
+        return None;
+    };
+    let image = image::RgbaImage::from_raw(*width, *height, pixels.to_vec())?;
+    let cache_dir = paths.data_dir.join("cover-cache");
+    std::fs::create_dir_all(&cache_dir).ok()?;
+    let target = cache_dir.join(format!("{track_id}.png"));
+    image.save(&target).ok()?;
+    Some(target)
 }
 
 fn extract_cover(source: &Path, cache_dir: &Path, track_id: &str) -> Option<PathBuf> {
