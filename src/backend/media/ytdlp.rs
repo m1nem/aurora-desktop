@@ -212,6 +212,42 @@ async fn run_collect(
     args: &[OsString],
     timeout: Duration,
 ) -> Result<(i32, String, String), String> {
+    #[cfg(target_os = "android")]
+    {
+        let archive = program.to_string_lossy().to_string();
+        let string_args: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        let args_json = serde_json::to_string(&string_args).map_err(|error| error.to_string())?;
+        let join = tokio::task::spawn_blocking(move || {
+            crate::android_bridge::py_run(&archive, &args_json)
+        });
+        let raw = tokio::time::timeout(timeout, join)
+            .await
+            .map_err(|_| format!("Timed out after {}s", timeout.as_secs()))?
+            .map_err(|error| format!("Embedded Python task failed: {error}"))?
+            .map_err(|error| format!("Embedded Python bridge error: {error}"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|error| format!("Invalid Python response: {error}"))?;
+        let code = value
+            .get("code")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(1) as i32;
+        let stdout = value
+            .get("stdout")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let stderr = value
+            .get("stderr")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        return Ok((code, stdout, stderr));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let mut command = Command::new(program);
     command
         .hide_console()
@@ -232,6 +268,7 @@ async fn run_collect(
         String::from_utf8_lossy(&output.stdout).to_string(),
         String::from_utf8_lossy(&output.stderr).to_string(),
     ))
+    }
 }
 
 async fn test_command(
@@ -371,6 +408,24 @@ async fn download_binary(paths: &AppPaths, update_existing: bool) -> AppResult<Y
 }
 
 async fn resolve_inner(paths: &AppPaths) -> Result<YtDlpCommand, AppError> {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(archive) = crate::backend::android_deps::installed_archive(paths) {
+            let program = archive.into_os_string();
+            if test_command(&program, &[], "embedded-python").await.is_some() {
+                return Ok(YtDlpCommand {
+                    program,
+                    prefix_args: Vec::new(),
+                    source: "embedded-python".to_string(),
+                });
+            }
+        }
+        return Err(AppError::unavailable(
+            "yt-dlp is not installed. Open Settings -> Install dependencies to download the official pure-Python release.",
+        ));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     refresh_windows_path();
 
     // 1. User-configured env path, 2. managed local bin, 3. common OS GUI paths.
@@ -409,6 +464,7 @@ async fn resolve_inner(paths: &AppPaths) -> Result<YtDlpCommand, AppError> {
     Err(AppError::unavailable(
         "yt-dlp was not found on this system. Use Install Dependencies in the YouTube Downloader plugin, set AURORA_YTDLP_PATH, or install it with your package manager.",
     ))
+    }
 }
 
 pub async fn resolve_ytdlp(paths: &AppPaths) -> AppResult<YtDlpCommand> {
@@ -452,8 +508,33 @@ pub async fn run_ytdlp(
     )))
 }
 
+#[cfg(target_os = "android")]
+fn android_audio_extensions() -> [&'static str; 5] {
+    ["m4a", "mp3", "webm", "ogg", "opus"]
+}
+
+/// Returns an existing, valid cached download for a video id.
+pub fn cached_audio(paths: &AppPaths, video_id: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    {
+        for ext in android_audio_extensions() {
+            let candidate = paths.downloads_dir.join(format!("{video_id}.{ext}"));
+            if is_valid_audio_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let candidate = paths.downloads_dir.join(format!("{video_id}.mp3"));
+        is_valid_audio_file(&candidate).then_some(candidate)
+    }
+}
+
 /// Downloads a YouTube video's audio into the app media root as MP3.
 /// Returns an existing file unchanged (the download cache).
+#[cfg(not(target_os = "android"))]
 pub async fn download_audio(paths: &AppPaths, video_id: &str) -> AppResult<PathBuf> {
     if video_id.len() > 32
         || video_id.is_empty()
@@ -523,6 +604,73 @@ pub async fn download_audio(paths: &AppPaths, video_id: &str) -> AppResult<PathB
         ));
     }
     Ok(absolute)
+}
+
+/// Android downloads native-playable audio directly via yt-dlp (no ffmpeg
+/// postprocessor, no `execve` of writable storage). Preference is M4A/AAC
+/// because `symphonia`/`rodio` decode it natively.
+#[cfg(target_os = "android")]
+pub async fn download_audio(paths: &AppPaths, video_id: &str) -> AppResult<PathBuf> {
+    if video_id.len() > 32
+        || video_id.is_empty()
+        || !video_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        return Err(AppError::bad_request("Invalid id"));
+    }
+    std::fs::create_dir_all(&paths.downloads_dir)?;
+    if let Some(existing) = cached_audio(paths, video_id) {
+        return Ok(existing);
+    }
+    for ext in android_audio_extensions() {
+        let stale = paths.downloads_dir.join(format!("{video_id}.{ext}"));
+        if stale.exists() {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
+
+    let template = paths.downloads_dir.join(format!("{video_id}.%(ext)s"));
+    let mut args: Vec<OsString> = [
+        "--format",
+        "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio",
+        "--no-playlist",
+        "--no-warnings",
+        "--no-part",
+        "--no-mtime",
+        "--restrict-filenames",
+        "--retries",
+        "3",
+        "--fragment-retries",
+        "3",
+        "--concurrent-fragments",
+        "4",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    args.extend(cookie_args());
+    args.push("-o".into());
+    args.push(template.into_os_string());
+    args.push(format!("https://www.youtube.com/watch?v={video_id}").into());
+
+    if let Err(error) = run_ytdlp(paths, &args, Duration::from_secs(300)).await {
+        for ext in android_audio_extensions() {
+            let _ = std::fs::remove_file(paths.downloads_dir.join(format!("{video_id}.{ext}")));
+        }
+        return Err(error);
+    }
+
+    if let Some(downloaded) = cached_audio(paths, video_id) {
+        Ok(downloaded)
+    } else {
+        for ext in android_audio_extensions() {
+            let _ = std::fs::remove_file(paths.downloads_dir.join(format!("{video_id}.{ext}")));
+        }
+        Err(AppError::internal(
+            "yt-dlp finished but did not produce a playable M4A/MP3 audio file.",
+        ))
+    }
 }
 
 pub fn ffmpeg_args(paths: &AppPaths) -> Vec<OsString> {
@@ -645,6 +793,17 @@ pub struct YtDlpStatus {
 }
 
 async fn ffmpeg_status_parts(paths: &AppPaths) -> (bool, Option<String>, Option<String>, Option<String>) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = paths;
+        return (
+            true,
+            Some("native".to_string()),
+            Some("not required".to_string()),
+            None,
+        );
+    }
+    #[cfg(not(target_os = "android"))]
     if let Some((path, source)) = resolve_ffmpeg_path(paths) {
         let version = run_collect(path.as_os_str(), &["-version".into()], Duration::from_secs(5))
             .await
@@ -663,6 +822,40 @@ async fn ffmpeg_status_parts(paths: &AppPaths) -> (bool, Option<String>, Option<
 pub async fn status(paths: &AppPaths) -> YtDlpStatus {
     // Unlike `resolve_ytdlp`, diagnostics must never trigger a network
     // download just because the user opened Settings or Marketplace.
+    #[cfg(target_os = "android")]
+    {
+        let (ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path) =
+            ffmpeg_status_parts(paths).await;
+        if let Some(archive) = crate::backend::android_deps::installed_archive(paths) {
+            let program = archive.into_os_string();
+            if let Some(command) = test_command(&program, &[], "embedded-python").await {
+                return available_status(
+                    &command,
+                    ffmpeg_available,
+                    ffmpeg_source,
+                    ffmpeg_version,
+                    ffmpeg_path,
+                )
+                .await;
+            }
+        }
+        return YtDlpStatus {
+            available: false,
+            source: None,
+            version: None,
+            error: Some(
+                "yt-dlp is not installed. Open Settings -> Install dependencies."
+                    .to_string(),
+            ),
+            path: None,
+            ffmpeg_available,
+            ffmpeg_source,
+            ffmpeg_version,
+            ffmpeg_path,
+        };
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     refresh_windows_path();
     let (ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path) =
         ffmpeg_status_parts(paths).await;
@@ -704,14 +897,25 @@ pub async fn status(paths: &AppPaths) -> YtDlpStatus {
         ffmpeg_version,
         ffmpeg_path,
     }
+    }
 }
 
 pub async fn install_or_update(paths: &AppPaths) -> AppResult<YtDlpStatus> {
+    #[cfg(target_os = "android")]
+    {
+        crate::backend::android_deps::install(paths, &|_| {})
+            .await
+            .map_err(AppError::internal)?;
+        return Ok(status(paths).await);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let command = download_binary(paths, true).await?;
     *RESOLVED.write().await = Some(command.clone());
     let (ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path) =
         ffmpeg_status_parts(paths).await;
     Ok(available_status(&command, ffmpeg_available, ffmpeg_source, ffmpeg_version, ffmpeg_path).await)
+    }
 }
 
 async fn available_status(

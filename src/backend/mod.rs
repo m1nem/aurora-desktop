@@ -1,3 +1,4 @@
+pub mod android_deps;
 pub mod audio_analysis;
 pub mod audio_dsp;
 pub mod audio_engine;

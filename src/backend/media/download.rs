@@ -34,8 +34,7 @@ pub async fn download_track(
     if id.is_empty() {
         return Err(AppError::bad_request("Invalid id"));
     }
-    let file_name = format!("{id}.mp3");
-    let cached = ytdlp::is_valid_audio_file(&paths.downloads_dir.join(&file_name));
+    let cached = ytdlp::cached_audio(paths, &id).is_some();
     let absolute = ytdlp::download_audio(paths, &id)
         .await
         .map_err(|error| {
@@ -48,6 +47,11 @@ pub async fn download_track(
             };
             AppError::internal(format!("{}{hint}", error.message))
         })?;
+    let file_name = absolute
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{id}.mp3"));
     let url = legacy_track_url("downloads", &file_name);
     let fallback_artist = clean_artist_name(author, "Unknown artist");
     let fallback_title = clean_track_title(title, &fallback_artist);
