@@ -255,6 +255,7 @@ pub fn media_update_metadata(
     duration_ms: i64,
     art_path: &str,
     accent_color: i32,
+    generation: i64,
 ) {
     let _ = with_env(|env| {
         let title_s = env.new_string(title)?;
@@ -268,11 +269,12 @@ pub fn media_update_metadata(
             JValue::Long(duration_ms),
             JValue::Object(&art_s),
             JValue::Int(accent_color),
+            JValue::Long(generation),
         ];
         call_static(
             env,
             "mediaUpdateMetadata",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;I)V",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;IJ)V",
             &args,
         )?;
         Ok(())
@@ -293,18 +295,38 @@ pub fn media_update_artwork(art_path: &str, accent_color: i32) {
     });
 }
 
+pub fn set_remote_pc_active(active: bool) {
+    let _ = with_env(|env| {
+        let args = [JValue::Bool(active as u8)];
+        call_static(env, "setRemotePcActive", "(Z)V", &args)?;
+        Ok(())
+    });
+}
+
+pub fn remote_update_volume(volume: f32) {
+    let _ = with_env(|env| {
+        let args = [JValue::Float(volume.clamp(0.0, 1.0))];
+        call_static(env, "remoteUpdateVolume", "(F)V", &args)?;
+        Ok(())
+    });
+}
+
 pub fn shutdown_android_app() {
     call_void("shutdownAndroidApp", "()V", &[]);
 }
 
-pub fn media_update_playback(state: &str, position_ms: i64) {
+pub fn media_update_playback(state: &str, position_ms: i64, generation: i64) {
     let _ = with_env(|env| {
         let state_s = env.new_string(state)?;
-        let args = [JValue::Object(&state_s), JValue::Long(position_ms)];
+        let args = [
+            JValue::Object(&state_s),
+            JValue::Long(position_ms),
+            JValue::Long(generation),
+        ];
         call_static(
             env,
             "mediaUpdatePlayback",
-            "(Ljava/lang/String;J)V",
+            "(Ljava/lang/String;JJ)V",
             &args,
         )?;
         Ok(())

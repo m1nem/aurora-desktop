@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.window.OnBackInvokedDispatcher
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 
@@ -74,6 +75,22 @@ class MainActivity : NativeActivity() {
                 moveTaskToBack(true)
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (Bridge.isRemotePcActive()) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        val delta = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) 0.05f else -0.05f
+                        Bridge.remoteVolumeStep(delta)
+                    }
+                    // Consume both down and up so phone STREAM_MUSIC never changes.
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onBackPressed() {

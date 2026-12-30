@@ -195,7 +195,7 @@ pub fn mobile_lyric_row_heights(
             };
             let display = if text.trim().is_empty() { "♪" } else { text };
             let visual = mobile_visual_lines(display, avail, font_size, mono) as f32;
-            let mut height = 16.0 + visual * font_size * 1.24;
+            let mut height = 22.0 + visual * font_size * 1.24;
             if let Some(rom) = romanized {
                 if !rom.trim().is_empty() && rom.trim() != display.trim() {
                     let rom_size = if is_active {
@@ -206,7 +206,7 @@ pub fn mobile_lyric_row_heights(
                         10.2
                     };
                     let rom_lines = mobile_visual_lines(rom, avail, rom_size, mono) as f32;
-                    height += 2.0 + rom_lines * rom_size * 1.22;
+                    height += 8.0 + rom_lines * rom_size * 1.24;
                 }
             }
             height
@@ -225,6 +225,62 @@ pub fn mobile_top_anchor_target(heights: &[f32], active: usize, viewport_h: f32)
     let total: f32 = heights.iter().sum();
     let max_scroll = (total - viewport_h).max(0.0);
     (before - 6.0).clamp(0.0, max_scroll)
+}
+
+pub const MOBILE_TWEEN_DURATION_SECS: f32 = 0.42;
+pub const MOBILE_PROGRAMMATIC_SETTLE_MS: u64 = 220;
+pub const MOBILE_SCROLL_EXPECTED_TOLERANCE: f32 = 72.0;
+pub const POSITION_DRIFT_RESYNC_SECS: f64 = 0.15;
+
+/// Position of a mobile programmatic lyrics tween at `elapsed_secs`.
+pub fn mobile_tween_position(from: f32, to: f32, elapsed_secs: f32) -> f32 {
+    let t = (elapsed_secs / MOBILE_TWEEN_DURATION_SECS).clamp(0.0, 1.0);
+    from + (to - from) * crate::state::ease_out_cubic(t)
+}
+
+/// Decides whether an incoming scroll event is caused by our programmatic
+/// tween rather than a real user drag. A real touch on the lyrics area always
+/// yields immediately (even during a tween); otherwise scroll callbacks are
+/// suppressed for the whole tween plus a short settle tail. This avoids the
+/// old 180ms-window vs 420ms-tween race that killed continuous auto-follow.
+pub fn scroll_is_programmatic(
+    tween_active: bool,
+    pointer_active: bool,
+    since_programmatic_ms: Option<u64>,
+) -> bool {
+    if pointer_active {
+        return false;
+    }
+    tween_active
+        || since_programmatic_ms
+            .map(|ms| ms < MOBILE_PROGRAMMATIC_SETTLE_MS)
+            .unwrap_or(false)
+}
+
+/// Monotonic playback position interpolation from a wall-clock anchor.
+pub fn interpolate_position_secs(
+    anchor_pos_secs: f64,
+    elapsed_secs: f64,
+    playing: bool,
+    duration_secs: f64,
+) -> f64 {
+    let raw = if playing {
+        anchor_pos_secs + elapsed_secs.max(0.0)
+    } else {
+        anchor_pos_secs
+    };
+    let clamped = raw.max(0.0);
+    if duration_secs > 0.0 {
+        clamped.min(duration_secs)
+    } else {
+        clamped
+    }
+}
+
+/// True when a reported audio poll differs enough from the local monotonic
+/// clock that a hard resync is warranted.
+pub fn needs_position_resync(predicted_secs: f64, reported_secs: f64) -> bool {
+    (reported_secs - predicted_secs).abs() > POSITION_DRIFT_RESYNC_SECS
 }
 
 pub fn active_line_index(lines: &[LyricLine], position: f64) -> i32 {
@@ -1430,6 +1486,149 @@ fn shape_line(text: &str, font: Font, font_size: f32, line_height: f32) -> Shape
     }
 }
 
+struct MobileSweepProgram {
+    shaped_lines: Vec<Arc<ShapedLine>>,
+    line_widths: Vec<f32>,
+    progress: f32,
+    base: Color,
+    highlight: Color,
+    font_size: f32,
+    line_height: f32,
+    feather: f32,
+    animate: bool,
+}
+
+impl canvas::Program<Message> for MobileSweepProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let progress = self.progress.clamp(0.0, 1.0);
+        let total_width = self.line_widths.iter().sum::<f32>().max(1.0);
+        let front_x = sweep_front_x(progress, total_width);
+        let active = self.animate && progress > 0.0 && progress < 1.0;
+        struct Item<'a> {
+            path: &'a canvas::Path,
+            local_cx: f32,
+            baseline_y: f32,
+            offset_x: f32,
+            line_top: f32,
+            color: Color,
+            lift: f32,
+            scale: f32,
+        }
+        let mut items: Vec<Item<'_>> = Vec::new();
+        let mut line_global = 0.0_f32;
+        for (line_idx, line) in self.shaped_lines.iter().enumerate() {
+            let line_w = self.line_widths.get(line_idx).copied().unwrap_or(line.width);
+            let offset_x = ((bounds.width - line_w) * 0.5).max(0.0);
+            let line_top = 2.0 + line_idx as f32 * self.line_height;
+            for glyph in &line.glyphs {
+                let local_cx = glyph.left + glyph.width * 0.5;
+                let cx = line_global + offset_x + local_cx;
+                let mix = sweep_color_mix(front_x, cx, self.feather);
+                let wave_radius = (self.font_size * 0.95).max(12.0);
+                let max_lift = self.font_size * 0.24;
+                let completion = if active { 1.0 - smoothstep(0.92, 1.0, progress) } else { 0.0 };
+                let (lift, scale, glow) = glyph_wave(cx, front_x, wave_radius, max_lift, completion);
+                let lit = if active { mix.max(glow * 0.92) } else { mix };
+                let _ = glow;
+                items.push(Item {
+                    path: &glyph.path,
+                    local_cx,
+                    baseline_y: glyph.baseline_y,
+                    offset_x,
+                    line_top,
+                    color: mix_color(self.base, self.highlight, lit),
+                    lift,
+                    scale,
+                });
+            }
+            line_global += line_w.max(1.0);
+        }
+        for item in &items {
+            frame.with_save(|f| {
+                f.translate(Vector::new(item.offset_x, item.line_top));
+                f.with_save(|g| {
+                    g.translate(Vector::new(item.local_cx, item.baseline_y + item.lift));
+                    g.scale(item.scale);
+                    g.translate(Vector::new(-item.local_cx, -item.baseline_y));
+                    g.fill(item.path, item.color);
+                });
+            });
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Cached, continuous canvas sweep for mobile lyric lines. The active line is
+/// shaped once per (text, size, width) and only recolored per frame, avoiding
+/// per-character widget/string churn at native refresh rate.
+pub fn mobile_swept_line<'a>(
+    value: &str,
+    size: f32,
+    font: Font,
+    base: Rgba,
+    lit: Rgba,
+    progress: f32,
+    track_id: &str,
+    line_idx: usize,
+    romanized: bool,
+    glass: bool,
+    max_width: f32,
+    animate: bool,
+) -> Element<'a, Message> {
+    let line_height = size * 1.24;
+    let char_factor = if glass { 0.53 } else { 0.60 };
+    let max_chars = ((max_width / (size * char_factor)).floor() as usize).max(8);
+    let visual_lines = wrap_visual_lines(value, max_chars);
+    let width_bits = max_width.to_bits();
+    let shaped_lines: Vec<Arc<ShapedLine>> = visual_lines
+        .iter()
+        .enumerate()
+        .map(|(visual_idx, line)| {
+            shaped_line_cached(
+                line,
+                font,
+                size,
+                line_height,
+                track_id,
+                line_idx.wrapping_mul(17).wrapping_add(visual_idx),
+                width_bits,
+                romanized,
+            )
+        })
+        .collect();
+    let line_widths: Vec<f32> = shaped_lines
+        .iter()
+        .map(|line| line.width.max(1.0))
+        .collect();
+    let canvas_h = visual_lines.len() as f32 * line_height + 6.0;
+    let feather = if glass { size * 0.75 } else { size * 0.55 };
+    let program = MobileSweepProgram {
+        shaped_lines,
+        line_widths,
+        progress,
+        base: c(base),
+        highlight: c(lit),
+        font_size: size,
+        line_height,
+        feather,
+        animate,
+    };
+    canvas(program)
+        .width(Fill)
+        .height(Length::Fixed(canvas_h))
+        .into()
+}
+
 struct LyricSweepProgram {
     shaped_lines: Vec<Arc<ShapedLine>>,
     progress_chars: f32,
@@ -1725,5 +1924,49 @@ mod mobile_anchor_tests {
         let active_more = mobile_lyric_row_heights(&[("short", None)], UiMode::Glass, 0, 360.0);
         let inactive_more = mobile_lyric_row_heights(&[("short", None)], UiMode::Glass, -1, 360.0);
         assert!(active_more[0] >= inactive_more[0]);
+    }
+}
+
+
+#[cfg(test)]
+mod mobile_scroll_tests {
+    use super::*;
+
+    #[test]
+    fn monotonic_position_interpolates_and_clamps() {
+        assert!((interpolate_position_secs(10.0, 0.0, true, 100.0) - 10.0).abs() < 1e-9);
+        assert!((interpolate_position_secs(10.0, 0.25, true, 100.0) - 10.25).abs() < 1e-9);
+        assert!((interpolate_position_secs(10.0, 500.0, true, 100.0) - 100.0).abs() < 1e-9);
+        assert!((interpolate_position_secs(10.0, 5.0, false, 100.0) - 10.0).abs() < 1e-9);
+        assert!(needs_position_resync(10.0, 10.20));
+        assert!(!needs_position_resync(10.0, 10.10));
+    }
+
+    #[test]
+    fn programmatic_tween_progress_never_triggers_manual_cooldown() {
+        // Simulate scroll callbacks arriving throughout a fast 420ms tween
+        // (including large per-frame deltas) plus a short settle tail with no
+        // pointer down: every callback must be classified programmatic.
+        for step in 0..=30 {
+            let elapsed = step as f32 * (MOBILE_TWEEN_DURATION_SECS / 26.0);
+            let tween_active = elapsed < MOBILE_TWEEN_DURATION_SECS;
+            let since = if tween_active { 20 } else { 40 };
+            assert!(
+                scroll_is_programmatic(tween_active, false, Some(since)),
+                "tween callback at {elapsed}s misclassified as manual"
+            );
+        }
+        // Settle-tail callback after the tween is still suppressed briefly.
+        assert!(scroll_is_programmatic(false, false, Some(120)));
+        assert!(!scroll_is_programmatic(false, false, Some(260)));
+        // Sanity: the tween math still advances monotonically.
+        assert!(mobile_tween_position(100.0, 420.0, 0.05) < mobile_tween_position(100.0, 420.0, 0.20));
+    }
+
+    #[test]
+    fn real_pointer_drag_during_tween_is_immediately_manual() {
+        assert!(!scroll_is_programmatic(true, true, Some(10)));
+        assert!(!scroll_is_programmatic(false, true, Some(10)));
+        assert!(scroll_is_programmatic(true, false, Some(10)));
     }
 }

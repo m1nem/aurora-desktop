@@ -47,6 +47,19 @@ class PlaybackService : Service() {
         @Volatile private var positionUpdatedAt = SystemClock.elapsedRealtime()
         @Volatile private var playbackState = "stopped"
         @Volatile private var hasMetadata = false
+        @Volatile private var trackGeneration = 0L
+        @Volatile private var remotePcActive = false
+        @Volatile private var remoteVolumePercent = 100
+
+        fun setRemotePcActive(active: Boolean) {
+            remotePcActive = active
+            mainHandler.post { instance?.applyRemoteVolumeMode() }
+        }
+
+        fun updateRemoteVolume(percent: Int) {
+            remoteVolumePercent = percent.coerceIn(0, 100)
+            mainHandler.post { instance?.refreshRemoteVolumeProvider() }
+        }
 
         private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -57,15 +70,27 @@ class PlaybackService : Service() {
             newAlbum: String,
             duration: Long,
             art: String,
-            accent: Int
+            accent: Int,
+            generation: Long
         ) {
-            title = newTitle
-            artist = newArtist
-            album = newAlbum
-            durationMs = duration
-            artPath = art
-            accentColor = accent
-            hasMetadata = true
+            synchronized(this) {
+                val newer = generation > trackGeneration
+                if (newer) {
+                    trackGeneration = generation
+                    // New track generation: atomically reset the position so a
+                    // delayed tick from the outgoing track can never surface.
+                    positionMs = 0L
+                    positionUpdatedAt = SystemClock.elapsedRealtime()
+                    playbackState = "loading"
+                }
+                title = newTitle
+                artist = newArtist
+                album = newAlbum
+                durationMs = duration
+                artPath = art
+                accentColor = accent
+                hasMetadata = true
+            }
             mainHandler.post { instance?.applyState() }
         }
 
@@ -75,10 +100,19 @@ class PlaybackService : Service() {
             mainHandler.post { instance?.applyState() }
         }
 
-        fun updatePlayback(context: Context?, state: String, position: Long) {
-            playbackState = state
-            positionMs = position
-            positionUpdatedAt = SystemClock.elapsedRealtime()
+        fun updatePlayback(context: Context?, state: String, position: Long, generation: Long) {
+            synchronized(this) {
+                if (generation < trackGeneration) {
+                    // Stale playback tick from an older track generation.
+                    return
+                }
+                if (generation > trackGeneration) {
+                    trackGeneration = generation
+                }
+                playbackState = state
+                positionMs = position.coerceAtLeast(0L)
+                positionUpdatedAt = SystemClock.elapsedRealtime()
+            }
             val active = instance
             if (state == "playing") {
                 if (active == null && context != null) {
@@ -138,6 +172,7 @@ class PlaybackService : Service() {
     private var cachedArtPath = ""
     private var cachedBitmap: Bitmap? = null
     private var cachedColor = 0
+    private var remoteVolumeProvider: android.media.VolumeProvider? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
@@ -204,6 +239,7 @@ class PlaybackService : Service() {
             })
         }
         applyState()
+        applyRemoteVolumeMode()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -261,7 +297,10 @@ class PlaybackService : Service() {
     private fun dispatchTransport(command: String) {
         Bridge.pushMediaCommand(command)
         when (command) {
-            "play" -> playbackState = "playing"
+            "play" -> {
+                playbackState = "playing"
+                positionUpdatedAt = SystemClock.elapsedRealtime()
+            }
             "pause" -> {
                 positionMs = currentPositionMs()
                 positionUpdatedAt = SystemClock.elapsedRealtime()
@@ -274,6 +313,10 @@ class PlaybackService : Service() {
                 } else {
                     playbackState = "playing"
                 }
+                positionUpdatedAt = SystemClock.elapsedRealtime()
+            }
+            "next", "previous" -> {
+                positionMs = 0L
                 positionUpdatedAt = SystemClock.elapsedRealtime()
             }
         }
@@ -358,6 +401,7 @@ class PlaybackService : Service() {
         val state = when (playbackState) {
             "playing" -> PlaybackState.STATE_PLAYING
             "paused" -> PlaybackState.STATE_PAUSED
+            "loading" -> PlaybackState.STATE_BUFFERING
             else -> PlaybackState.STATE_NONE
         }
         val actions = PlaybackState.ACTION_PLAY or
@@ -416,6 +460,48 @@ class PlaybackService : Service() {
             }
         }
         return cachedBitmap
+    }
+
+    private fun applyRemoteVolumeMode() {
+        try {
+            if (remotePcActive) {
+                val provider = object : android.media.VolumeProvider(
+                    android.media.VolumeProvider.VOLUME_CONTROL_RELATIVE,
+                    100,
+                    remoteVolumePercent
+                ) {
+                    override fun onAdjustVolume(direction: Int) {
+                        Bridge.remoteVolumeStep(direction * 0.05f)
+                        setCurrentVolume(Bridge.remoteVolumePercent())
+                    }
+
+                    override fun onSetVolumeTo(volume: Int) {
+                        val target = volume.coerceIn(0, 100)
+                        val delta = (target - Bridge.remoteVolumePercent()) / 100f
+                        if (delta != 0f) Bridge.remoteVolumeStep(delta)
+                        setCurrentVolume(Bridge.remoteVolumePercent())
+                    }
+                }
+                remoteVolumeProvider = provider
+                mediaSession.setPlaybackToRemote(provider)
+            } else {
+                remoteVolumeProvider = null
+                mediaSession.setPlaybackToLocal(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun refreshRemoteVolumeProvider() {
+        try {
+            remoteVolumeProvider?.setCurrentVolume(remoteVolumePercent)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun extractDominantColor(bitmap: Bitmap, fallback: Int): Int {

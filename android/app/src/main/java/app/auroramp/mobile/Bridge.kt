@@ -506,9 +506,10 @@ object Bridge {
         album: String,
         durationMs: Long,
         artPath: String,
-        accentColor: Int
+        accentColor: Int,
+        generation: Long
     ) {
-        PlaybackService.updateMetadata(context(), title, artist, album, durationMs, artPath, accentColor)
+        PlaybackService.updateMetadata(context(), title, artist, album, durationMs, artPath, accentColor, generation)
     }
 
     @JvmStatic
@@ -517,8 +518,34 @@ object Bridge {
     }
 
     @JvmStatic
-    fun mediaUpdatePlayback(state: String, positionMs: Long) {
-        PlaybackService.updatePlayback(context(), state, positionMs)
+    fun mediaUpdatePlayback(state: String, positionMs: Long, generation: Long) {
+        PlaybackService.updatePlayback(context(), state, positionMs, generation)
+    }
+
+    @Volatile private var remotePcActive = false
+    @Volatile private var remoteVolumePercent = 100
+
+    fun isRemotePcActive(): Boolean = remotePcActive
+
+    fun remoteVolumePercent(): Int = remoteVolumePercent
+
+    @JvmStatic
+    fun setRemotePcActive(active: Boolean) {
+        remotePcActive = active
+        PlaybackService.setRemotePcActive(active)
+    }
+
+    @JvmStatic
+    fun remoteUpdateVolume(volume: Float) {
+        remoteVolumePercent = (volume.coerceIn(0.0f, 1.0f) * 100f).toInt().coerceIn(0, 100)
+        PlaybackService.updateRemoteVolume(remoteVolumePercent)
+    }
+
+    /** Called from hardware Volume keys / VolumeProvider while PC Remote is active. */
+    fun remoteVolumeStep(delta: Float) {
+        if (!remotePcActive) return
+        remoteVolumePercent = (remoteVolumePercent + (delta * 100f).toInt()).coerceIn(0, 100)
+        mediaCommands.add("remote_volume_step:$delta")
     }
 
     @JvmStatic

@@ -51,6 +51,7 @@ pub enum MediaEvent {
     SeekBackward(f64),
     SetPosition(f64),
     SetVolume(f64),
+    RemoteVolumeStep(f32),
     Raise,
     Quit,
 }
@@ -263,6 +264,22 @@ impl MediaControlsHandle {
 
     pub fn clear_metadata(&self) {
         self.update(MediaUpdate::ClearMetadata);
+    }
+
+    pub fn begin_track(
+        &self,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        duration_secs: Option<f64>,
+        cover_url: Option<&str>,
+    ) -> u64 {
+        self.set_metadata(title, artist, album, duration_secs, cover_url);
+        0
+    }
+
+    pub fn seek(&self, position_secs: f64, playing: bool) {
+        self.set_playback(if playing { "playing" } else { "paused" }, position_secs);
     }
 
     pub fn set_playback(&self, state: &str, position_secs: f64) {
