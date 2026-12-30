@@ -770,6 +770,8 @@ pub struct App {
     pub mobile_lyrics_scroll_y: f32,
     pub mobile_lyrics_pointer_active: bool,
     pub mobile_lyrics_pointer_last_at: Option<Instant>,
+    pub titlebar_state: crate::ui::titlebar::TitleBarState,
+    pub window_ready_at: Option<Instant>,
     pub remote_server: RemoteServerHandle,
     pub remote_artwork_track: Option<String>,
     pub remote_artwork_rev: u64,
@@ -794,6 +796,7 @@ pub struct App {
 pub enum Message {
     WindowReady(Option<window::Id>),
     WindowHandleResolved,
+    TitleBarSync,
     WindowMaximized(bool),
     WindowResized(Size),
     ResizeWindow(window::Direction),
@@ -1322,6 +1325,11 @@ impl App {
             mobile_lyrics_scroll_y: 0.0,
             mobile_lyrics_pointer_active: false,
             mobile_lyrics_pointer_last_at: None,
+            titlebar_state: crate::ui::titlebar::TitleBarState::launch(
+                "custom",
+                cfg!(not(target_os = "android")),
+            ),
+            window_ready_at: None,
             remote_server: RemoteServerHandle::new(),
             remote_artwork_track: None,
             remote_artwork_rev: 0,
@@ -1366,6 +1374,60 @@ impl App {
 
     pub fn is_remote_target(&self) -> bool {
         self.playback_target == PlaybackTarget::RemotePc
+    }
+
+    fn titlebar_toggle_task(
+        &self,
+        action: crate::ui::titlebar::TitleBarAction,
+    ) -> Task<Message> {
+        #[cfg(not(target_os = "android"))]
+        {
+            if action == crate::ui::titlebar::TitleBarAction::ToggleDecorations {
+                if let Some(id) = self.window {
+                    return window::toggle_decorations(id);
+                }
+            }
+        }
+        let _ = action;
+        Task::none()
+    }
+
+    /// Applies the persisted title-bar mode to the OS window once the window
+    /// has finished its initial map/configure (important on KWin Wayland).
+    fn startup_titlebar_task(&mut self) -> Task<Message> {
+        if !self.booted {
+            return Task::none();
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.titlebar_state
+                .set_desired_mode(&self.settings.title_bar_mode);
+            return Task::none();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let deadline = Duration::from_millis(180);
+            let ready = self.window.is_some()
+                && self
+                    .window_ready_at
+                    .map(|at| at.elapsed() >= deadline)
+                    .unwrap_or(false);
+            if !ready {
+                let delay = self
+                    .window_ready_at
+                    .map(|at| deadline.saturating_sub(at.elapsed()))
+                    .unwrap_or(deadline);
+                return Task::perform(
+                    async move {
+                        tokio::time::sleep(delay).await;
+                    },
+                    |_| Message::TitleBarSync,
+                );
+            }
+            let mode = self.settings.title_bar_mode.clone();
+            let action = self.titlebar_state.select(&mode, true);
+            self.titlebar_toggle_task(action)
+        }
     }
 
     pub fn palette(&self) -> Tokens {
@@ -2523,10 +2585,12 @@ impl App {
         match message {
             Message::WindowReady(id) => {
                 self.window = id;
+                self.window_ready_at = Some(Instant::now());
+                let startup_sync = self.startup_titlebar_task();
                 #[cfg(windows)]
                 if let Some(id) = id {
                     let media = self.media.clone();
-                    return window::run(id, move |window| {
+                    let attach = window::run(id, move |window| {
                         use iced::window::raw_window_handle::{HasWindowHandle, RawWindowHandle};
                         match window.window_handle().map(|handle| handle.as_raw()) {
                             Ok(RawWindowHandle::Win32(handle)) => {
@@ -2541,10 +2605,12 @@ impl App {
                         }
                         Message::WindowHandleResolved
                     });
+                    return Task::batch([attach, startup_sync]);
                 }
-                Task::none()
+                startup_sync
             }
             Message::WindowHandleResolved => Task::none(),
+            Message::TitleBarSync => self.startup_titlebar_task(),
             Message::WindowMaximized(value) => {
                 self.maximized = value;
                 Task::none()
@@ -2987,6 +3053,9 @@ impl App {
                         |_| Message::PerfCycleRoute,
                     ));
                 }
+                self.titlebar_state
+                    .set_desired_mode(&self.settings.title_bar_mode);
+                tasks.push(self.startup_titlebar_task());
                 Task::batch(tasks)
             }
             Message::PerfCycleRoute => {
@@ -3537,18 +3606,25 @@ impl App {
                 }
             }
             Message::SetTitleBarMode(mode) => {
-                self.settings.title_bar_mode = mode;
-                let task = self.apply_settings_change();
-                let decor_task = if let Some(id) = self.window {
-                    if self.settings.title_bar_mode == "native" {
-                        window::toggle_decorations(id)
-                    } else {
-                        window::toggle_decorations(id)
-                    }
-                } else {
-                    Task::none()
-                };
-                Task::batch([task, decor_task])
+                let normalized = if mode.trim() == "native" { "native" } else { "custom" };
+                let mode_changed = self.settings.title_bar_mode != normalized;
+                self.settings.title_bar_mode = normalized.to_string();
+                self.titlebar_state.set_desired_mode(normalized);
+                let needs_toggle = cfg!(not(target_os = "android"))
+                    && self.titlebar_state.needs_os_toggle();
+                if !mode_changed && !needs_toggle {
+                    // Complete no-op: never flip decorations on a repeated click.
+                    return Task::none();
+                }
+                let mut tasks = Vec::new();
+                if mode_changed {
+                    tasks.push(self.apply_settings_change());
+                }
+                if needs_toggle {
+                    let action = self.titlebar_state.select(normalized, self.window.is_some());
+                    tasks.push(self.titlebar_toggle_task(action));
+                }
+                Task::batch(tasks)
             }
             Message::SetLyricsMode(mode) => {
                 self.settings.lyrics_display_mode = mode;
