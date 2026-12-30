@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.window.OnBackInvokedDispatcher
 import android.view.View
 import android.view.WindowInsets
 
@@ -64,6 +67,36 @@ class MainActivity : NativeActivity() {
         }
         decor.requestApplyInsets()
         requestNotificationPermission()
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) {
+                moveTaskToBack(true)
+            }
+        }
+    }
+
+    override fun onBackPressed() {
+        // Never destroy the NativeActivity while the playback service keeps the
+        // process alive; backgrounding keeps the surface/event loop relaunchable.
+        moveTaskToBack(true)
+    }
+
+    override fun onDestroy() {
+        Bridge.setResumed(false)
+        if (!isChangingConfigurations) {
+            try {
+                PlaybackService.shutdown(applicationContext)
+            } catch (_: Throwable) {
+            }
+            Handler(Looper.getMainLooper()).postDelayed({
+                try {
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                } catch (_: Throwable) {
+                }
+            }, 300)
+        }
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

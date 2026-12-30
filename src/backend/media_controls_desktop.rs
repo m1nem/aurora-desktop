@@ -276,6 +276,10 @@ impl MediaControlsHandle {
         self.update(MediaUpdate::Volume(volume));
     }
 
+    pub fn set_artwork(&self, _art_path: Option<&str>) {}
+
+    pub fn set_accent(&self, _color: i32) {}
+
     /// Hands the native window handle to the Windows SMTC worker.
     pub fn attach_window(&self, hwnd: usize) {
         let _ = self.sender.send(MediaUpdate::AttachHwnd(hwnd));

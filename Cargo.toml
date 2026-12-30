@@ -64,6 +64,7 @@ winresource = "0.1"
 [patch.crates-io]
 iced_winit = { path = "android/vendor/iced_winit" }
 iced_widget = { path = "android/vendor/iced_widget" }
+winit = { path = "android/vendor/winit" }
 
 [profile.release]
 opt-level = "s"

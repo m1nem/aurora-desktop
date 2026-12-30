@@ -36,6 +36,7 @@ mod android_impl {
         album: String,
         duration_ms: i64,
         art_path: String,
+        accent_color: i32,
         has_metadata: bool,
         playback_state: String,
         position_ms: i64,
@@ -96,6 +97,7 @@ mod android_impl {
                 album,
                 duration_ms,
                 &state.art_path,
+                state.accent_color,
             );
         }
 
@@ -110,6 +112,67 @@ mod android_impl {
             state.album.clear();
             state.duration_ms = 0;
             crate::android_bridge::media_clear_metadata();
+        }
+
+        pub fn set_artwork(&self, art_path: Option<&str>) {
+            let path = art_path.unwrap_or("").to_string();
+            let (changed, payload) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = state.art_path != path;
+                state.art_path = path;
+                let payload = if state.has_metadata {
+                    Some((
+                        state.title.clone(),
+                        state.artist.clone(),
+                        state.album.clone(),
+                        state.duration_ms,
+                        state.art_path.clone(),
+                        state.accent_color,
+                    ))
+                } else {
+                    None
+                };
+                (changed, payload)
+            };
+            if !changed {
+                return;
+            }
+            if let Some((title, artist, album, duration_ms, art, accent)) = payload {
+                crate::android_bridge::media_update_metadata(
+                    &title, &artist, &album, duration_ms, &art, accent,
+                );
+                crate::android_bridge::media_update_artwork(&art, accent);
+            }
+        }
+
+        pub fn set_accent(&self, color: i32) {
+            let (changed, payload) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = state.accent_color != color;
+                state.accent_color = color;
+                let payload = if state.has_metadata && state.art_path.is_empty() {
+                    Some((
+                        state.title.clone(),
+                        state.artist.clone(),
+                        state.album.clone(),
+                        state.duration_ms,
+                        state.art_path.clone(),
+                        state.accent_color,
+                    ))
+                } else {
+                    None
+                };
+                (changed, payload)
+            };
+            if changed {
+                if let Some((title, artist, album, duration_ms, art, accent)) = payload {
+                    crate::android_bridge::media_update_metadata(
+                        &title, &artist, &album, duration_ms, &art, accent,
+                    );
+                } else {
+                    crate::android_bridge::media_update_artwork("", color);
+                }
+            }
         }
 
         pub fn set_playback(&self, playback_state: &str, position_secs: f64) {

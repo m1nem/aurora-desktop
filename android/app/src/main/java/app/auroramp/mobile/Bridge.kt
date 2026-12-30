@@ -10,6 +10,8 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
@@ -503,9 +505,15 @@ object Bridge {
         artist: String,
         album: String,
         durationMs: Long,
-        artPath: String
+        artPath: String,
+        accentColor: Int
     ) {
-        PlaybackService.updateMetadata(context(), title, artist, album, durationMs, artPath)
+        PlaybackService.updateMetadata(context(), title, artist, album, durationMs, artPath, accentColor)
+    }
+
+    @JvmStatic
+    fun mediaUpdateArtwork(artPath: String, accentColor: Int) {
+        PlaybackService.updateArtwork(artPath, accentColor)
     }
 
     @JvmStatic
@@ -521,6 +529,39 @@ object Bridge {
     @JvmStatic
     fun mediaShutdown() {
         PlaybackService.shutdown(context())
+    }
+
+    @JvmStatic
+    fun shutdownAndroidApp() {
+        val context = context()
+        if (context != null) {
+            PlaybackService.shutdown(context)
+            try {
+                context.stopService(Intent(context, PlaybackService::class.java))
+            } catch (_: Throwable) {
+            }
+            try {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                manager.cancel(1707)
+            } catch (_: Throwable) {
+            }
+        }
+        val activity = activity()
+        if (activity != null) {
+            activity.runOnUiThread {
+                try {
+                    activity.finishAndRemoveTask()
+                } catch (_: Throwable) {
+                    activity.finish()
+                }
+            }
+        }
+        Handler(Looper.getMainLooper()).postDelayed({
+            try {
+                android.os.Process.killProcess(android.os.Process.myPid())
+            } catch (_: Throwable) {
+            }
+        }, 450)
     }
 
     @JvmStatic

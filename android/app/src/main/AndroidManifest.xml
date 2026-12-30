@@ -28,6 +28,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
+            android:enableOnBackInvokedCallback="true"
             android:theme="@style/Theme.Aurora">
             <meta-data
                 android:name="android.app.lib_name"

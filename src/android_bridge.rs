@@ -254,6 +254,7 @@ pub fn media_update_metadata(
     album: &str,
     duration_ms: i64,
     art_path: &str,
+    accent_color: i32,
 ) {
     let _ = with_env(|env| {
         let title_s = env.new_string(title)?;
@@ -266,15 +267,34 @@ pub fn media_update_metadata(
             JValue::Object(&album_s),
             JValue::Long(duration_ms),
             JValue::Object(&art_s),
+            JValue::Int(accent_color),
         ];
         call_static(
             env,
             "mediaUpdateMetadata",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;I)V",
             &args,
         )?;
         Ok(())
     });
+}
+
+pub fn media_update_artwork(art_path: &str, accent_color: i32) {
+    let _ = with_env(|env| {
+        let art_s = env.new_string(art_path)?;
+        let args = [JValue::Object(&art_s), JValue::Int(accent_color)];
+        call_static(
+            env,
+            "mediaUpdateArtwork",
+            "(Ljava/lang/String;I)V",
+            &args,
+        )?;
+        Ok(())
+    });
+}
+
+pub fn shutdown_android_app() {
+    call_void("shutdownAndroidApp", "()V", &[]);
 }
 
 pub fn media_update_playback(state: &str, position_ms: i64) {
