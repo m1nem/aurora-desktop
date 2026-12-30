@@ -3,7 +3,8 @@
 //! Security model:
 //! - Every accepted TCP/UDP peer is checked with `is_allowed_lan_ip` before any
 //!   bytes are processed. Public addresses are dropped immediately.
-//! - Every API endpoint requires the random desktop pairing PIN/token.
+//! - Every request is accepted only from a LAN peer allowlisted above; no PIN
+//!   is required because the user explicitly enabled LAN Remote on this network.
 //! - Requests are bounded (headers, body, timeouts); malformed input never
 //!   panics or blocks playback.
 //! - No UPnP, no port forwarding, no cloud relay, no external traffic.
@@ -52,6 +53,8 @@ pub struct RemoteTrack {
 pub struct RemoteSnapshot {
     pub server_name: String,
     pub version: String,
+    #[serde(default)]
+    pub hostname: String,
     pub track: Option<RemoteTrack>,
     pub playing: bool,
     pub position_ms: u64,
@@ -130,6 +133,8 @@ pub struct RemoteControlRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveredPc {
     pub name: String,
+    #[serde(default)]
+    pub hostname: String,
     pub address: String,
     pub port: u16,
 }
@@ -138,8 +143,8 @@ pub struct DiscoveredPc {
 pub struct ServerStatus {
     pub enabled: bool,
     pub address: Option<String>,
+    pub hostname: String,
     pub port: u16,
-    pub pin: String,
     pub connected_clients: usize,
     pub error: Option<String>,
 }
@@ -200,10 +205,44 @@ pub fn is_allowed_lan_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn generate_pin() -> String {
-    use rand::Rng;
-    let mut rng = rand::thread_rng();
-    format!("{:06}", rng.gen_range(0..1_000_000u32))
+/// Sanitizes an OS hostname for display and LAN discovery JSON.
+pub fn sanitize_hostname(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        .take(63)
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        "AuroraMP".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Reads the real OS hostname at runtime without extra dependencies.
+pub fn detect_hostname() -> String {
+    let mut candidates: Vec<String> = Vec::new();
+    #[cfg(target_os = "linux")]
+    if let Ok(value) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
+        candidates.push(value);
+    }
+    if let Ok(value) = std::fs::read_to_string("/etc/hostname") {
+        candidates.push(value);
+    }
+    for key in ["HOSTNAME", "COMPUTERNAME"] {
+        if let Ok(value) = std::env::var(key) {
+            candidates.push(value);
+        }
+    }
+    for raw in candidates {
+        let sanitized = sanitize_hostname(&raw);
+        if sanitized != "AuroraMP" {
+            return sanitized;
+        }
+    }
+    "AuroraMP".to_string()
 }
 
 fn local_lan_ip() -> IpAddr {
@@ -382,6 +421,7 @@ impl RemoteServerHandle {
                 snapshot: Mutex::new(RemoteSnapshot {
                     server_name: "AuroraMP".to_string(),
                     version: crate::theme::APP_VERSION.to_string(),
+                    hostname: detect_hostname(),
                     ..Default::default()
                 }),
                 artwork: Mutex::new(None),
@@ -446,11 +486,7 @@ impl RemoteServerHandle {
         if self.inner.running.load(Ordering::SeqCst) {
             return Ok(status.clone());
         }
-        let pin = if status.pin.len() == 6 {
-            status.pin.clone()
-        } else {
-            generate_pin()
-        };
+        let hostname = detect_hostname();
         let listener = std::net::TcpListener::bind(SocketAddr::new(bind_ip, port))
             .map_err(|error| {
                 status.error = Some(format!("Could not bind LAN remote port: {error}"));
@@ -483,12 +519,16 @@ impl RemoteServerHandle {
         self.inner.running.store(true, Ordering::SeqCst);
         status.enabled = true;
         status.port = actual_port;
-        status.pin = pin;
+        status.hostname = hostname.clone();
         status.address = Some(format!("{advertised_ip}:{actual_port}"));
         status.error = None;
         status.connected_clients = 0;
         let out_status = status.clone();
         drop(status);
+        {
+            let mut snapshot = self.inner.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            snapshot.hostname = hostname;
+        }
 
         let inner = Arc::clone(&self.inner);
         let advertised = advertised_ip;
@@ -542,6 +582,7 @@ impl RemoteServerHandle {
                                         let status = inner.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
                                         let reply = DiscoveredPc {
                                             name: "AuroraMP".to_string(),
+                                            hostname: status.hostname.clone(),
                                             address: advertised.to_string(),
                                             port: status.port,
                                         };
@@ -605,13 +646,6 @@ impl RemoteServerHandle {
         status.connected_clients = 0;
     }
 
-    pub fn regenerate_pin(&self) -> String {
-        let pin = generate_pin();
-        let mut status = self.inner.status.lock().unwrap_or_else(|e| e.into_inner());
-        status.pin = pin.clone();
-        pin
-    }
-
     pub fn set_snapshot(&self, snapshot: RemoteSnapshot) {
         *self.inner.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
     }
@@ -624,20 +658,6 @@ impl RemoteServerHandle {
     pub fn drain_commands(&self) -> Vec<RemoteCommand> {
         let mut queue = self.inner.commands.lock().unwrap_or_else(|e| e.into_inner());
         queue.drain(..).collect()
-    }
-
-    fn token_matches(&self, token: &str) -> bool {
-        let pin = self.inner.status.lock().unwrap_or_else(|e| e.into_inner()).pin.clone();
-        let a = pin.as_bytes();
-        let b = token.as_bytes();
-        if a.len() != b.len() || a.is_empty() {
-            return false;
-        }
-        let mut diff = 0u8;
-        for (x, y) in a.iter().zip(b.iter()) {
-            diff |= x ^ y;
-        }
-        diff == 0
     }
 
     fn record_client(&self, ip: IpAddr) {
@@ -750,10 +770,6 @@ async fn read_body(
     Ok(body)
 }
 
-fn query_token(query: &str) -> Option<String> {
-    query_param(query, "token")
-}
-
 fn query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         let (k, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -767,16 +783,6 @@ fn query_param(query: &str, key: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn head_token(head: &HttpHead) -> Option<String> {
-    if let Some(token) = query_token(&head.query) {
-        return Some(token);
-    }
-    head.headers
-        .get("authorization")
-        .and_then(|value| value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")))
-        .map(|value| value.trim().to_string())
 }
 
 async fn write_response(
@@ -1026,12 +1032,6 @@ async fn handle_connection(
             return Ok(());
         }
     };
-    let token = head_token(&head).unwrap_or_default();
-    if !handle.token_matches(&token) {
-        log::warn!("LAN remote rejected unauthorized request from {peer} to {}", head.path);
-        write_response(&mut stream, 401, "application/json", b"{\"error\":\"unauthorized\"}").await;
-        return Ok(());
-    }
     handle.record_client(peer.ip());
     if head.method == "POST" && head.path == "/api/play-local" {
         return handle_play_local_upload(handle, &mut stream, head).await;
@@ -1059,6 +1059,13 @@ async fn handle_connection(
     };
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/ping") => {
+            let hostname = handle
+                .inner
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .hostname
+                .clone();
             write_json(
                 &mut stream,
                 200,
@@ -1066,6 +1073,7 @@ async fn handle_connection(
                     "ok": true,
                     "name": "AuroraMP",
                     "version": crate::theme::APP_VERSION,
+                    "hostname": hostname,
                 }),
             )
             .await;
@@ -1438,9 +1446,16 @@ fn describe_request_error(error: &reqwest::Error) -> String {
     }
 }
 
-pub async fn ping(address: &str, pin: &str) -> Result<(), String> {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemotePing {
+    pub name: String,
+    pub hostname: String,
+    pub version: String,
+}
+
+pub async fn ping(address: &str) -> Result<RemotePing, String> {
     let base = normalize_base_url(address);
-    let url = format!("{base}/api/ping?token={}", urlencoding::encode(pin.trim()));
+    let url = format!("{base}/api/ping");
     let response = client()?
         .get(&url)
         .send()
@@ -1450,23 +1465,36 @@ pub async fn ping(address: &str, pin: &str) -> Result<(), String> {
             log::warn!("LAN remote ping to {base} failed: {message}");
             message
         })?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("Pairing PIN rejected by PC.".to_string());
-    }
     if !response.status().is_success() {
         return Err(format!("PC returned HTTP {}", response.status()));
     }
     let value: Value = response.json().await.map_err(|error| error.to_string())?;
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
-        Ok(())
+        Ok(RemotePing {
+            name: value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("AuroraMP")
+                .to_string(),
+            hostname: value
+                .get("hostname")
+                .and_then(Value::as_str)
+                .map(sanitize_hostname)
+                .unwrap_or_default(),
+            version: value
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        })
     } else {
         Err("Unexpected ping response from PC.".to_string())
     }
 }
 
-pub async fn fetch_state(address: &str, pin: &str) -> Result<RemoteSnapshot, String> {
+pub async fn fetch_state(address: &str) -> Result<RemoteSnapshot, String> {
     let base = normalize_base_url(address);
-    let url = format!("{base}/api/state?token={}", urlencoding::encode(pin.trim()));
+    let url = format!("{base}/api/state");
     let response = client()?
         .get(&url)
         .send()
@@ -1476,9 +1504,6 @@ pub async fn fetch_state(address: &str, pin: &str) -> Result<RemoteSnapshot, Str
             log::warn!("LAN remote state fetch from {base} failed: {message}");
             message
         })?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("Pairing PIN rejected by PC.".to_string());
-    }
     if !response.status().is_success() {
         return Err(format!("PC returned HTTP {}", response.status()));
     }
@@ -1488,9 +1513,9 @@ pub async fn fetch_state(address: &str, pin: &str) -> Result<RemoteSnapshot, Str
         .map_err(|error| format!("Invalid state from PC: {error}"))
 }
 
-pub async fn fetch_artwork(address: &str, pin: &str) -> Result<Vec<u8>, String> {
+pub async fn fetch_artwork(address: &str) -> Result<Vec<u8>, String> {
     let base = normalize_base_url(address);
-    let url = format!("{base}/api/artwork?token={}", urlencoding::encode(pin.trim()));
+    let url = format!("{base}/api/artwork");
     let response = client()?
         .get(&url)
         .send()
@@ -1512,12 +1537,11 @@ pub async fn fetch_artwork(address: &str, pin: &str) -> Result<Vec<u8>, String> 
 
 pub async fn send_command(
     address: &str,
-    pin: &str,
     command: &str,
     value: Option<Value>,
 ) -> Result<(), String> {
     let base = normalize_base_url(address);
-    let url = format!("{base}/api/control?token={}", urlencoding::encode(pin.trim()));
+    let url = format!("{base}/api/control");
     let payload = json!({ "command": command, "value": value });
     let response = client()?
         .post(&url)
@@ -1529,30 +1553,20 @@ pub async fn send_command(
             log::warn!("LAN remote command {command} to {base} failed: {message}");
             message
         })?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("Pairing PIN rejected by PC.".to_string());
-    }
     if !response.status().is_success() {
         return Err(format!("PC returned HTTP {}", response.status()));
     }
     Ok(())
 }
 
-async fn get_json_value(address: &str, pin: &str, path_and_query: &str) -> Result<Value, String> {
+async fn get_json_value(address: &str, path_and_query: &str) -> Result<Value, String> {
     let base = normalize_base_url(address);
-    let separator = if path_and_query.contains('?') { '&' } else { '?' };
-    let url = format!(
-        "{base}{path_and_query}{separator}token={}",
-        urlencoding::encode(pin.trim())
-    );
+    let url = format!("{base}{path_and_query}");
     let response = client()?
         .get(&url)
         .send()
         .await
         .map_err(|error| describe_request_error(&error))?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("Pairing PIN rejected by PC.".to_string());
-    }
     if !response.status().is_success() {
         return Err(format!("PC returned HTTP {}", response.status()));
     }
@@ -1564,31 +1578,28 @@ async fn get_json_value(address: &str, pin: &str, path_and_query: &str) -> Resul
 
 pub async fn fetch_library(
     address: &str,
-    pin: &str,
     query: &str,
 ) -> Result<Vec<RemoteLibraryEntry>, String> {
     let q = urlencoding::encode(query.trim());
-    let value = get_json_value(address, pin, &format!("/api/library?q={q}")).await?;
+    let value = get_json_value(address, &format!("/api/library?q={q}")).await?;
     serde_json::from_value(value.get("tracks").cloned().unwrap_or(json!([])))
         .map_err(|error| format!("Invalid library from PC: {error}"))
 }
 
 pub async fn fetch_playlists(
     address: &str,
-    pin: &str,
 ) -> Result<Vec<RemotePlaylistEntry>, String> {
-    let value = get_json_value(address, pin, "/api/playlists").await?;
+    let value = get_json_value(address, "/api/playlists").await?;
     serde_json::from_value(value.get("playlists").cloned().unwrap_or(json!([])))
         .map_err(|error| format!("Invalid playlists from PC: {error}"))
 }
 
 pub async fn fetch_playlist_tracks(
     address: &str,
-    pin: &str,
     playlist_id: &str,
 ) -> Result<(RemotePlaylistEntry, Vec<RemoteLibraryEntry>), String> {
     let id = urlencoding::encode(playlist_id);
-    let value = get_json_value(address, pin, &format!("/api/playlists?id={id}")).await?;
+    let value = get_json_value(address, &format!("/api/playlists?id={id}")).await?;
     let playlist = serde_json::from_value(value.get("playlist").cloned().unwrap_or(Value::Null))
         .map_err(|error| format!("Invalid playlist from PC: {error}"))?;
     let tracks = serde_json::from_value(value.get("tracks").cloned().unwrap_or(json!([])))
@@ -1596,15 +1607,14 @@ pub async fn fetch_playlist_tracks(
     Ok((playlist, tracks))
 }
 
-pub async fn fetch_queue(address: &str, pin: &str) -> Result<Vec<RemoteQueueEntry>, String> {
-    let value = get_json_value(address, pin, "/api/queue").await?;
+pub async fn fetch_queue(address: &str) -> Result<Vec<RemoteQueueEntry>, String> {
+    let value = get_json_value(address, "/api/queue").await?;
     serde_json::from_value(value.get("entries").cloned().unwrap_or(json!([])))
         .map_err(|error| format!("Invalid queue from PC: {error}"))
 }
 
 pub async fn check_local_upload(
     address: &str,
-    pin: &str,
     track_id: &str,
     hash: &str,
     mode: &str,
@@ -1615,7 +1625,7 @@ pub async fn check_local_upload(
         urlencoding::encode(hash),
         urlencoding::encode(mode)
     );
-    let value = get_json_value(address, pin, &path).await?;
+    let value = get_json_value(address, &path).await?;
     serde_json::from_value(value).map_err(|error| format!("Invalid upload check: {error}"))
 }
 
@@ -1643,7 +1653,6 @@ pub async fn hash_file_sha256(path: &Path) -> Result<String, String> {
 /// whole file into memory. `progress` receives cumulative bytes uploaded.
 pub async fn upload_local_file(
     address: &str,
-    pin: &str,
     path: &Path,
     meta: &LocalUploadMeta,
     hash: &str,
@@ -1675,8 +1684,7 @@ pub async fn upload_local_file(
     }
     let base = normalize_base_url(address);
     let url = format!(
-        "{base}/api/play-local?token={}&track_id={}&hash={}&title={}&artist={}&album={}&duration_ms={}&mode={}&filename={}",
-        urlencoding::encode(pin.trim()),
+        "{base}/api/play-local?track_id={}&hash={}&title={}&artist={}&album={}&duration_ms={}&mode={}&filename={}",
         urlencoding::encode(&meta.track_id),
         urlencoding::encode(hash),
         urlencoding::encode(&meta.title),
@@ -1724,15 +1732,39 @@ pub async fn upload_local_file(
             log::warn!("LAN remote local upload to {base} failed: {message}");
             message
         })?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err("Pairing PIN rejected by PC.".to_string());
-    }
     if !response.status().is_success() {
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         return Err(format!("PC rejected upload (HTTP {status}): {text}"));
     }
     Ok(())
+}
+
+/// Deduplicates discovery replies by hostname/address+port and preserves a
+/// stable deterministic ordering so Android cards never jump around.
+pub fn dedupe_discovered_pcs(list: Vec<DiscoveredPc>) -> Vec<DiscoveredPc> {
+    let mut seen: HashMap<(String, String, u16), DiscoveredPc> = HashMap::new();
+    for mut pc in list {
+        pc.hostname = sanitize_hostname(&pc.hostname);
+        if pc.hostname == "AuroraMP" && pc.name.trim().is_empty() {
+            pc.name = "AuroraMP".to_string();
+        }
+        let key = (
+            pc.hostname.to_ascii_lowercase(),
+            pc.address.to_ascii_lowercase(),
+            pc.port,
+        );
+        seen.entry(key).or_insert(pc);
+    }
+    let mut out: Vec<DiscoveredPc> = seen.into_values().collect();
+    out.sort_by(|a, b| {
+        a.hostname
+            .to_ascii_lowercase()
+            .cmp(&b.hostname.to_ascii_lowercase())
+            .then_with(|| a.address.cmp(&b.address))
+            .then_with(|| a.port.cmp(&b.port))
+    });
+    out
 }
 
 pub async fn discover_pcs(timeout: Duration) -> Vec<DiscoveredPc> {
@@ -1761,17 +1793,13 @@ pub async fn discover_pcs(timeout: Duration) -> Vec<DiscoveredPc> {
                     // The reply's source address is always reachable from this device,
                     // even if the PC advertised a different interface.
                     pc.address = peer.ip().to_string();
-                    if !found.iter().any(|existing| {
-                        existing.address == pc.address && existing.port == pc.port
-                    }) {
-                        found.push(pc);
-                    }
+                    found.push(pc);
                 }
             }
             _ => break,
         }
     }
-    found
+    dedupe_discovered_pcs(found)
 }
 
 #[cfg(test)]
@@ -1822,18 +1850,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loopback_server_requires_pin_and_dispatches_commands() {
+    async fn loopback_server_pin_free_and_dispatches_commands() {
         let server = RemoteServerHandle::new();
         let status = server.start_for_test(ip("127.0.0.1")).expect("start server");
         assert!(status.enabled);
+        assert!(!status.hostname.is_empty());
         let address = status.address.expect("address");
-        let pin = status.pin;
-        assert_eq!(pin.len(), 6);
-        assert!(ping(&address, "000000").await.is_err());
-        ping(&address, &pin).await.expect("ping with pin");
+        let greeting = ping(&address).await.expect("ping without PIN");
+        assert!(!greeting.hostname.is_empty());
         let snapshot = RemoteSnapshot {
             server_name: "AuroraMP".to_string(),
             version: "test".to_string(),
+            hostname: status.hostname.clone(),
             playing: true,
             position_ms: 1234,
             duration_ms: 5000,
@@ -1841,18 +1869,46 @@ mod tests {
             ..Default::default()
         };
         server.set_snapshot(snapshot.clone());
-        let remote = fetch_state(&address, &pin).await.expect("state");
+        let remote = fetch_state(&address).await.expect("state");
         assert_eq!(remote.position_ms, 1234);
         assert!(remote.playing);
-        send_command(&address, &pin, "pause", None).await.expect("pause");
-        send_command(&address, &pin, "seek", Some(json!(42.5))).await.expect("seek");
+        assert_eq!(remote.hostname, status.hostname);
+        send_command(&address, "pause", None).await.expect("pause");
+        send_command(&address, "seek", Some(json!(42.5))).await.expect("seek");
         let commands = server.drain_commands();
         assert_eq!(commands, vec![RemoteCommand::Pause, RemoteCommand::Seek(42.5)]);
-        let new_pin = server.regenerate_pin();
-        assert_ne!(new_pin, pin);
-        assert!(ping(&address, &pin).await.is_err());
         server.stop();
         assert!(!server.status().enabled);
+    }
+
+    #[test]
+    fn hostname_sanitization_and_discovery_json_are_bounded_and_stable() {
+        assert_eq!(sanitize_hostname("m1nem-artix\n"), "m1nem-artix");
+        assert_eq!(sanitize_hostname("  ..  "), "AuroraMP");
+        assert_eq!(sanitize_hostname("bad host/name"), "badhostname");
+        assert!(sanitize_hostname(&"a".repeat(200)).len() <= 63);
+        assert!(!detect_hostname().is_empty());
+        let pc = DiscoveredPc {
+            name: "AuroraMP".to_string(),
+            hostname: "m1nem-artix".to_string(),
+            address: "192.168.18.47".to_string(),
+            port: 47821,
+        };
+        let json = serde_json::to_value(&pc).expect("json");
+        assert_eq!(json.get("hostname").and_then(|v| v.as_str()), Some("m1nem-artix"));
+        let deduped = dedupe_discovered_pcs(vec![
+            pc.clone(),
+            pc.clone(),
+            DiscoveredPc {
+                name: "AuroraMP".to_string(),
+                hostname: "alpha".to_string(),
+                address: "192.168.18.20".to_string(),
+                port: 47821,
+            },
+        ]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].hostname, "alpha");
+        assert_eq!(deduped[1].hostname, "m1nem-artix");
     }
     #[test]
     fn upload_validation_rejects_unsafe_types_and_sizes() {
@@ -1933,28 +1989,23 @@ mod tests {
         );
         let status = server.start_for_test(ip("127.0.0.1")).expect("start server");
         let address = status.address.expect("address");
-        let pin = status.pin;
 
-        // PIN required on every new endpoint.
-        assert!(fetch_library(&address, "000000", "").await.is_err());
-        assert!(fetch_playlists(&address, "000000").await.is_err());
-        assert!(fetch_queue(&address, "000000").await.is_err());
-
-        let all = fetch_library(&address, &pin, "").await.expect("library");
+        // PIN-free LAN endpoints work directly without any token.
+        let all = fetch_library(&address, "").await.expect("library");
         assert_eq!(all.len(), 1);
-        let filtered = fetch_library(&address, &pin, "blue").await.expect("filtered");
+        let filtered = fetch_library(&address, "blue").await.expect("filtered");
         assert_eq!(filtered[0].id, "yt-1");
-        assert!(fetch_library(&address, &pin, "zzz").await.expect("empty").is_empty());
-        let playlists = fetch_playlists(&address, &pin).await.expect("playlists");
+        assert!(fetch_library(&address, "zzz").await.expect("empty").is_empty());
+        let playlists = fetch_playlists(&address).await.expect("playlists");
         assert_eq!(playlists[0].name, "Favorites");
-        let (pl, tracks) = fetch_playlist_tracks(&address, &pin, "pl-1").await.expect("pl tracks");
+        let (pl, tracks) = fetch_playlist_tracks(&address, "pl-1").await.expect("pl tracks");
         assert_eq!(pl.id, "pl-1");
         assert_eq!(tracks[0].id, "yt-1");
-        let queue = fetch_queue(&address, &pin).await.expect("queue");
+        let queue = fetch_queue(&address).await.expect("queue");
         assert_eq!(queue[0].entry_id, "e1");
 
         // Library-match preflight avoids transferring bytes.
-        let check = check_local_upload(&address, &pin, "yt-1", "hashA", "play").await.expect("check");
+        let check = check_local_upload(&address, "yt-1", "hashA", "play").await.expect("check");
         assert!(check.exists && check.library && !check.cached);
         assert!(server.drain_commands().is_empty());
 
@@ -1972,7 +2023,7 @@ mod tests {
             mode: "play".to_string(),
         };
         let progress = Arc::new(AtomicU64::new(0));
-        upload_local_file(&address, &pin, &src, &meta, &hash, Arc::clone(&progress))
+        upload_local_file(&address, &src, &meta, &hash, Arc::clone(&progress))
             .await
             .expect("upload");
         assert_eq!(progress.load(Ordering::Relaxed), std::fs::metadata(&src).unwrap().len());
@@ -1988,7 +2039,7 @@ mod tests {
         assert!(Path::new(path).starts_with(&cache));
 
         // Second check finds cached hash and queues PlayLocal without upload.
-        let cached = check_local_upload(&address, &pin, "phone-local-1", &hash, "play").await.expect("cached check");
+        let cached = check_local_upload(&address, "phone-local-1", &hash, "play").await.expect("cached check");
         assert!(cached.exists && cached.cached);
         let commands = server.drain_commands();
         assert!(matches!(&commands[0], RemoteCommand::PlayLocal { path: p, .. } if p == path));
@@ -1996,9 +2047,8 @@ mod tests {
         // Path traversal filename is rejected before any file is created.
         let traversal = reqwest::Client::new()
             .post(format!(
-                "{}/api/play-local?token={}&track_id=x&hash=y&filename=..%2F..%2Fevil.mp3",
-                normalize_base_url(&address),
-                pin
+                "{}/api/play-local?track_id=x&hash=y&filename=..%2F..%2Fevil.mp3",
+                normalize_base_url(&address)
             ))
             .header("Content-Type", "audio/mpeg")
             .body("nope")
@@ -2012,7 +2062,7 @@ mod tests {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let mut stream = tokio::net::TcpStream::connect(&address).await.expect("connect raw");
             let request = format!(
-                "POST /api/play-local?token={pin}&track_id=x&hash=y&filename=a.mp3 HTTP/1.1\r\nHost: localhost\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\n\r\n",
+                "POST /api/play-local?track_id=x&hash=y&filename=a.mp3 HTTP/1.1\r\nHost: localhost\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\n\r\n",
                 MAX_LOCAL_UPLOAD_BYTES + 1
             );
             stream.write_all(request.as_bytes()).await.unwrap();
@@ -2024,7 +2074,7 @@ mod tests {
 
         // Unsupported upload type is rejected by the endpoint.
         let bad = reqwest::Client::new()
-            .post(format!("{}/api/play-local?token={}&track_id=x&hash=y&filename=evil.exe", normalize_base_url(&address), pin))
+            .post(format!("{}/api/play-local?track_id=x&hash=y&filename=evil.exe", normalize_base_url(&address)))
             .header("Content-Type", "application/octet-stream")
             .body("nope")
             .send()

@@ -121,8 +121,12 @@ pub struct AppSettings {
     pub last_seen_version: Option<String>,
     #[serde(default)]
     pub remote_pc_address: String,
+    /// Legacy PIN/token field kept only so old saved config files still parse;
+    /// LAN PC Remote no longer uses PIN authentication.
     #[serde(default)]
     pub remote_pc_token: String,
+    #[serde(default)]
+    pub remote_pc_hostname: String,
 }
 
 fn default_discord_mode() -> String {
@@ -180,6 +184,7 @@ impl Default for AppSettings {
             last_seen_version: None,
             remote_pc_address: String::new(),
             remote_pc_token: String::new(),
+            remote_pc_hostname: String::new(),
         }
     }
 }
@@ -267,5 +272,36 @@ impl AppSettings {
             self.equalizer_gains[band] = gain.clamp(-12.0, 12.0);
             self.equalizer_preset = "custom".to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod remote_config_tests {
+    use super::AppSettings;
+
+    #[test]
+    fn legacy_saved_pc_pin_field_still_deserializes_and_is_ignored() {
+        let value = serde_json::json!({
+            "remotePcAddress": "192.168.18.47:47821",
+            "remotePcToken": "729366",
+            "titleBarMode": "custom"
+        });
+        let parsed: AppSettings = serde_json::from_value(value).expect("legacy settings parse");
+        assert_eq!(parsed.remote_pc_address, "192.168.18.47:47821");
+        assert_eq!(parsed.remote_pc_hostname, "");
+        assert_eq!(parsed.title_bar_mode, "custom");
+        // The legacy field is retained for compatibility but never used for auth.
+        assert_eq!(parsed.remote_pc_token, "729366");
+    }
+
+    #[test]
+    fn hostname_roundtrips_in_saved_pc_config() {
+        let mut settings = AppSettings::default();
+        settings.remote_pc_address = "192.168.18.47:47821".to_string();
+        settings.remote_pc_hostname = "m1nem-artix".to_string();
+        let value = serde_json::to_value(&settings).unwrap();
+        let parsed: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.remote_pc_hostname, "m1nem-artix");
+        assert_eq!(parsed.remote_pc_address, "192.168.18.47:47821");
     }
 }

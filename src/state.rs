@@ -345,8 +345,10 @@ pub struct RemoteClientState {
     pub connected: bool,
     pub connecting: bool,
     pub active_address: String,
-    pub active_pin: String,
+    pub active_hostname: String,
     pub discovered: Vec<DiscoveredPc>,
+    pub last_discovery: Option<Instant>,
+    pub discovery_blocked: bool,
     pub discovering: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
@@ -1071,15 +1073,17 @@ pub enum Message {
     MobileCsvDownloadResult { video_id: String, result: Result<Track, String> },
     MobileCsvDownloadFinished { cancelled: bool },
     ToggleLanRemote,
-    RegenerateLanPin,
     MobileOpenRemote,
     MobileCloseRemote,
     RemoteDiscover,
-    RemoteDiscoverFinished(Vec<DiscoveredPc>),
+    RemoteDiscoverFinished(Result<Vec<DiscoveredPc>, String>),
     RemoteAddressChanged(String),
-    RemotePinChanged(String),
-    RemoteConnect { address: String, pin: String },
-    RemoteConnectFinished { address: String, pin: String, result: Result<(), String> },
+    RemoteConnect { address: String, hostname: Option<String> },
+    RemoteConnectFinished {
+        address: String,
+        hostname: String,
+        result: Result<remote::RemotePing, String>,
+    },
     RemoteDisconnect,
     RemoteStateLoaded(Result<RemoteSnapshot, String>),
     RemoteArtworkLoaded { key: String, result: Result<Vec<u8>, String> },
@@ -1990,15 +1994,61 @@ impl App {
         crate::android_bridge::set_remote_pc_active(false);
     }
 
+    pub fn remote_display_name(&self) -> String {
+        let hostname = self.remote_client.active_hostname.trim();
+        if !hostname.is_empty() {
+            return hostname.to_string();
+        }
+        self.remote_client
+            .active_address
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    fn start_remote_discovery(&mut self, auto: bool) -> Task<Message> {
+        if self.remote_client.connected
+            || self.remote_client.connecting
+            || self.remote_client.discovering
+        {
+            return Task::none();
+        }
+        self.remote_client.discovering = true;
+        self.remote_client.last_discovery = Some(Instant::now());
+        if !auto {
+            self.remote_client.discovery_blocked = false;
+        }
+        Task::perform(
+            async move {
+                #[cfg(target_os = "android")]
+                {
+                    let granted = tokio::task::spawn_blocking(|| {
+                        crate::android_bridge::request_local_network_permission()
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if !granted {
+                        return Err(
+                            "Local network access is required to find PCs. Allow AuroraMP Local Network in Android Settings, then tap Scan LAN."
+                                .to_string(),
+                        );
+                    }
+                }
+                Ok(remote::discover_pcs(Duration::from_millis(900)).await)
+            },
+            Message::RemoteDiscoverFinished,
+        )
+    }
+
     fn send_remote_command(&mut self, command: &str, value: Option<Value>) -> Task<Message> {
         if !self.remote_client.connected {
             return Task::none();
         }
         let address = self.remote_client.active_address.clone();
-        let pin = self.remote_client.active_pin.clone();
         let command = command.to_string();
         Task::perform(
-            async move { remote::send_command(&address, &pin, &command, value).await },
+            async move { remote::send_command(&address, &command, value).await },
             Message::RemoteCommandFinished,
         )
     }
@@ -2090,7 +2140,6 @@ impl App {
             total,
         });
         let address = self.remote_client.active_address.clone();
-        let pin = self.remote_client.active_pin.clone();
         let track_id = track.id.clone();
         let title = track.title.clone();
         let artist = track.author.clone();
@@ -2101,14 +2150,8 @@ impl App {
         Task::perform(
             async move {
                 let hash = remote::hash_file_sha256(&path).await?;
-                let check = remote::check_local_upload(
-                    &address,
-                    &pin,
-                    &track_id,
-                    &hash,
-                    &mode_owned,
-                )
-                .await?;
+                let check =
+                    remote::check_local_upload(&address, &track_id, &hash, &mode_owned).await?;
                 if check.library {
                     let command = match mode_owned.as_str() {
                         "next" => "play_next_id",
@@ -2117,7 +2160,6 @@ impl App {
                     };
                     return remote::send_command(
                         &address,
-                        &pin,
                         command,
                         Some(Value::String(track_id.clone())),
                     )
@@ -2135,7 +2177,7 @@ impl App {
                     duration_ms,
                     mode: mode_owned,
                 };
-                remote::upload_local_file(&address, &pin, &path, &meta, &hash, sent).await
+                remote::upload_local_file(&address, &path, &meta, &hash, sent).await
             },
             move |result| Message::RemoteUploadFinished {
                 title: label.clone(),
@@ -2820,11 +2862,27 @@ impl App {
                         self.remote_client.poll_in_flight = true;
                         self.remote_client.last_poll = Some(Instant::now());
                         let address = self.remote_client.active_address.clone();
-                        let pin = self.remote_client.active_pin.clone();
                         tasks.push(Task::perform(
-                            async move { remote::fetch_state(&address, &pin).await },
+                            async move { remote::fetch_state(&address).await },
                             Message::RemoteStateLoaded,
                         ));
+                    }
+                }
+                #[cfg(target_os = "android")]
+                if self.mobile_active
+                    && self.mobile_remote_open
+                    && !self.remote_client.connected
+                    && !self.remote_client.connecting
+                    && !self.remote_client.discovering
+                    && !self.remote_client.discovery_blocked
+                {
+                    let due = self
+                        .remote_client
+                        .last_discovery
+                        .map(|at| at.elapsed() >= Duration::from_secs(4))
+                        .unwrap_or(true);
+                    if due {
+                        tasks.push(self.start_remote_discovery(true));
                     }
                 }
                 Task::batch(tasks)
@@ -4943,19 +5001,14 @@ impl App {
                     match self.remote_server.start(remote::DEFAULT_PORT) {
                         Ok(status) => {
                             self.push_toast(format!(
-                                "LAN Remote enabled at {} · PIN {}",
-                                status.address.unwrap_or_default(),
-                                status.pin
+                                "LAN Remote enabled: {} · {}",
+                                status.hostname,
+                                status.address.unwrap_or_default()
                             ));
                         }
                         Err(error) => self.push_toast(format!("LAN Remote failed: {error}")),
                     }
                 }
-                Task::none()
-            }
-            Message::RegenerateLanPin => {
-                let pin = self.remote_server.regenerate_pin();
-                self.push_toast(format!("New LAN pairing PIN: {pin}"));
                 Task::none()
             }
             Message::MobileOpenRemote => {
@@ -4966,6 +5019,10 @@ impl App {
                 self.mobile_lyrics_programmatic_at = Some(Instant::now());
                 self.mobile_lyrics_scroll_y = 0.0;
                 self.lyrics_viewport_h = 0.0;
+                if !self.remote_client.connected && !self.remote_client.connecting {
+                    self.remote_client.discovery_blocked = false;
+                    return self.start_remote_discovery(true);
+                }
                 Task::none()
             }
             Message::MobileCloseRemote => {
@@ -4980,50 +5037,53 @@ impl App {
                 self.lyrics_viewport_h = 0.0;
                 Task::none()
             }
-            Message::RemoteDiscover => {
-                if self.remote_client.discovering {
-                    return Task::none();
-                }
-                self.remote_client.discovering = true;
-                Task::perform(
-                    remote::discover_pcs(Duration::from_millis(900)),
-                    Message::RemoteDiscoverFinished,
-                )
-            }
-            Message::RemoteDiscoverFinished(list) => {
+            Message::RemoteDiscover => self.start_remote_discovery(false),
+            Message::RemoteDiscoverFinished(result) => {
                 self.remote_client.discovering = false;
-                self.remote_client.discovered = list;
+                self.remote_client.last_discovery = Some(Instant::now());
+                match result {
+                    Ok(list) => {
+                        self.remote_client.discovered = remote::dedupe_discovered_pcs(list);
+                        if !self.remote_client.connecting && !self.remote_client.connected {
+                            self.remote_client.error = None;
+                            self.remote_client.discovery_blocked = false;
+                        }
+                    }
+                    Err(error) => {
+                        if error.starts_with("Local network access") {
+                            self.remote_client.discovery_blocked = true;
+                        }
+                        self.remote_client.error = Some(error);
+                    }
+                }
                 Task::none()
             }
             Message::RemoteAddressChanged(value) => {
                 self.settings.remote_pc_address = value;
                 Task::none()
             }
-            Message::RemotePinChanged(value) => {
-                self.settings.remote_pc_token = value;
-                Task::none()
-            }
-            Message::RemoteConnect { address, pin } => {
+            Message::RemoteConnect { address, hostname } => {
                 let address = address.trim().to_string();
-                let pin = pin.trim().to_string();
                 if address.is_empty() {
-                    self.remote_client.error = Some("Enter the PC IP:PORT address.".to_string());
-                    return Task::none();
-                }
-                if pin.is_empty() {
-                    self.remote_client.error = Some("Enter the pairing PIN shown on the PC.".to_string());
+                    self.remote_client.error = Some("Enter the PC IP:PORT address or pick a discovered PC.".to_string());
                     return Task::none();
                 }
                 self.remote_client.connecting = true;
                 self.remote_client.error = None;
                 self.remote_client.notice = None;
                 self.settings.remote_pc_address = address.clone();
-                self.settings.remote_pc_token = pin.clone();
+                self.settings.remote_pc_token.clear();
+                let requested_hostname = hostname
+                    .map(|value| remote::sanitize_hostname(&value))
+                    .filter(|value| value != "AuroraMP")
+                    .unwrap_or_default();
+                if !requested_hostname.is_empty() {
+                    self.settings.remote_pc_hostname = requested_hostname.clone();
+                }
                 let save = self.spawn_settings_save();
                 let ping_addr = remote::normalize_base_url(&address);
-                let ping_pin = pin.clone();
                 let addr_ret = address.clone();
-                let pin_ret = pin.clone();
+                let hostname_ret = requested_hostname;
                 Task::batch([
                     save,
                     Task::perform(
@@ -5039,11 +5099,11 @@ impl App {
                                     return Err("Local network permission denied. Allow AuroraMP to access devices on the local network in Android Settings, then retry.".to_string());
                                 }
                             }
-                            remote::ping(&ping_addr, &ping_pin).await
+                            remote::ping(&ping_addr).await
                         },
                         move |result| Message::RemoteConnectFinished {
                             address: addr_ret.clone(),
-                            pin: pin_ret.clone(),
+                            hostname: hostname_ret.clone(),
                             result,
                         },
                     ),
@@ -5051,12 +5111,17 @@ impl App {
             }
             Message::RemoteConnectFinished {
                 address,
-                pin,
+                hostname,
                 result,
             } => {
                 self.remote_client.connecting = false;
                 match result {
-                    Ok(()) => {
+                    Ok(greeting) => {
+                        let resolved_hostname = if !greeting.hostname.trim().is_empty() {
+                            greeting.hostname
+                        } else {
+                            hostname
+                        };
                         // Unified session: switch the single active playback
                         // target to the PC and stop local phone playback so the
                         // two devices can never play independently.
@@ -5078,9 +5143,15 @@ impl App {
                         crate::android_bridge::set_remote_pc_active(true);
                         self.remote_client.connected = true;
                         self.remote_client.active_address = remote::normalize_base_url(&address);
-                        self.remote_client.active_pin = pin;
+                        self.remote_client.active_hostname = resolved_hostname.clone();
+                        self.settings.remote_pc_hostname = resolved_hostname.clone();
                         self.remote_client.error = None;
-                        self.remote_client.notice = Some(format!("Connected to PC at {address}"));
+                        self.remote_client.notice = Some(if resolved_hostname.is_empty() {
+                            format!("Connected to PC at {address}")
+                        } else {
+                            format!("Connected to {resolved_hostname} · {address}")
+                        });
+                        self.remote_client.discovery_blocked = false;
                         self.remote_client.snapshot = None;
                         self.remote_client.snapshot_at = None;
                         self.remote_client.artwork = None;
@@ -5099,11 +5170,13 @@ impl App {
                         self.mobile_lyrics_scroll_y = 0.0;
                         self.lyrics_viewport_h = 0.0;
                         let active = self.remote_client.active_address.clone();
-                        let active_pin = self.remote_client.active_pin.clone();
-                        Task::perform(
-                            async move { remote::fetch_state(&active, &active_pin).await },
-                            Message::RemoteStateLoaded,
-                        )
+                        Task::batch([
+                            self.spawn_settings_save(),
+                            Task::perform(
+                                async move { remote::fetch_state(&active).await },
+                                Message::RemoteStateLoaded,
+                            ),
+                        ])
                     }
                     Err(error) => {
                         self.remote_client.connected = false;
@@ -5191,10 +5264,9 @@ impl App {
                                 {
                                     self.remote_client.artwork_requested = Some(key.clone());
                                     let address = self.remote_client.active_address.clone();
-                                    let pin = self.remote_client.active_pin.clone();
                                     let key_for_msg = key.clone();
                                     tasks.push(Task::perform(
-                                        async move { remote::fetch_artwork(&address, &pin).await },
+                                        async move { remote::fetch_artwork(&address).await },
                                         move |result| Message::RemoteArtworkLoaded {
                                             key: key_for_msg.clone(),
                                             result,
@@ -5204,6 +5276,11 @@ impl App {
                             }
                         }
                         self.remote_client.queue = snapshot.queue.clone();
+                        if !snapshot.hostname.trim().is_empty()
+                            && self.remote_client.active_hostname.trim().is_empty()
+                        {
+                            self.remote_client.active_hostname = snapshot.hostname.clone();
+                        }
                         self.remote_status = snapshot.status.clone();
                         if self.is_remote_target() {
                             self.sync_remote_media(&snapshot);
@@ -5329,12 +5406,10 @@ impl App {
                 }
                 self.media.seek(value.max(0.0) as f64, playing);
                 let address = self.remote_client.active_address.clone();
-                let pin = self.remote_client.active_pin.clone();
                 Task::perform(
                     async move {
                         remote::send_command(
                             &address,
-                            &pin,
                             "seek",
                             Some(serde_json::json!(value.max(0.0) as f64)),
                         )
@@ -5361,12 +5436,10 @@ impl App {
                 }
                 self.media.seek(seconds.max(0.0) as f64, playing);
                 let address = self.remote_client.active_address.clone();
-                let pin = self.remote_client.active_pin.clone();
                 Task::perform(
                     async move {
                         remote::send_command(
                             &address,
-                            &pin,
                             "seek",
                             Some(serde_json::json!(seconds.max(0.0))),
                         )
@@ -5783,7 +5856,6 @@ impl App {
                 };
                 if self.is_remote_target() {
                     let address = self.remote_client.active_address.clone();
-                    let pin = self.remote_client.active_pin.clone();
                     let track_ids: Vec<String> = playlist
                         .track_ids
                         .iter()
@@ -5796,12 +5868,10 @@ impl App {
                     ));
                     return Task::batch(track_ids.into_iter().map(|id| {
                         let address = address.clone();
-                        let pin = pin.clone();
                         Task::perform(
                             async move {
                                 remote::send_command(
                                     &address,
-                                    &pin,
                                     "enqueue_id",
                                     Some(Value::String(id)),
                                 )
@@ -6636,6 +6706,7 @@ impl App {
         let snapshot = RemoteSnapshot {
             server_name: "AuroraMP".to_string(),
             version: crate::theme::APP_VERSION.to_string(),
+            hostname: self.remote_server.status().hostname,
             track: track.map(|track| RemoteTrack {
                 id: track.id.clone(),
                 title: track.title.clone(),
