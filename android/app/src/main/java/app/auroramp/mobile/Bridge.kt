@@ -32,6 +32,7 @@ object Bridge {
     @Volatile private var insetRight = 0f
     @Volatile private var insetBottom = 0f
     @Volatile private var insetLeft = 0f
+    @Volatile private var resumed = true
 
     private val mediaCommands = ConcurrentLinkedQueue<String>()
 
@@ -62,6 +63,13 @@ object Bridge {
 
     @JvmStatic
     fun apiVersion(): String = Build.VERSION.SDK_INT.toString()
+
+    fun setResumed(value: Boolean) {
+        resumed = value
+    }
+
+    @JvmStatic
+    fun isResumed(): Boolean = resumed
 
     @JvmStatic
     fun requestAudioPermission() {

@@ -72,6 +72,16 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        Bridge.setResumed(true)
+    }
+
+    override fun onPause() {
+        Bridge.setResumed(false)
+        super.onPause()
+    }
+
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33) {
             if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {

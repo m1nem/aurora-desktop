@@ -1,334 +1,1456 @@
 //! Mobile-first Android shell rendered with iced.
 //!
-//! Reuses the desktop app state, database, library, playback, lyrics and
-//! settings logic, but replaces desktop chrome with a touch-friendly bottom
-//! navigation bar, a persistent mini player and a full-screen Now Playing view.
+//! Reuses desktop `Tokens`, `UiMode`, button/panel/slider styles and the shared
+//! animation engine so Liquid Glass and Audio Terminal look and move like the
+//! desktop app while keeping touch targets and safe areas mobile-friendly.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, row, scrollable, slider, space, text, text_input,
+    button, column, container, image, row, scrollable, slider, space, stack, text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, FillPortion, Length,
-    Shadow, Theme,
+    Shadow, Theme, Vector, gradient,
 };
 
 use crate::backend::android_deps::{DepPhase, FFMPEG_NOTE, JS_RUNTIME_NOTE};
 use crate::icons;
-use crate::state::{App, Message, PluginKind, Route, SearchMode, format_time};
+use crate::state::{App, DownloadStatus, Message, PluginKind, Route, SearchMode, format_time};
 use crate::theme::{APP_VERSION, Rgba, ThemeId, Tokens, UiMode};
 use crate::ui::common::{
-    c, icon, input_style, sans, sans_weight, scroll_style, slider_style, truncate, ui_regular,
+    ButtonKind, btn_style, c, icon, panel_style, row_card_style, slider_style, ui_regular,
     ui_weight,
 };
+use crate::ui::widgets::anim_toggle_switch;
 
-#[derive(Clone, Copy)]
-enum BtnKind {
-    Primary,
-    Secondary,
-    Ghost,
-    Danger,
+const H_PAD: f32 = 12.0;
+const ROW_PAD_H: f32 = 10.0;
+
+// ---------------------------------------------------------------------------
+// Small utilities / design helpers
+// ---------------------------------------------------------------------------
+
+fn glass_mode(app: &App) -> bool {
+    app.settings.ui_mode == UiMode::Glass
 }
 
-fn bg(t: Tokens) -> Color {
-    c(t.bg)
+fn glass_effects(app: &App) -> bool {
+    glass_mode(app) && app.settings.glass_effects
 }
 
-fn panel(t: Tokens) -> Color {
-    c(t.panel)
+fn tap(id: impl Into<String>, action: Message) -> Message {
+    Message::MobileTap {
+        id: id.into(),
+        action: Box::new(action),
+    }
 }
 
-fn border(t: Tokens) -> Color {
-    c(t.border)
+fn blend_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
 }
 
-fn accent(t: Tokens) -> Color {
-    c(t.accent)
+fn color_alpha(color: Color, alpha: f32) -> Color {
+    Color { a: alpha.clamp(0.0, 1.0), ..color }
 }
 
-fn btn_style(t: Tokens, kind: BtnKind) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let dark = t.dark;
-    move |_, status| {
-        if matches!(status, button::Status::Disabled) {
-            return button::Style {
-                background: Some(Background::Color(panel(t))),
-                text_color: c(t.text_muted),
-                border: Border {
-                    color: c(t.border.with_alpha(0.55)),
-                    width: 1.0,
-                    radius: 14.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
+fn pulse(app: &App, id: &str) -> f32 {
+    app.anim_value(&format!("tap:{id}")).clamp(0.0, 1.0)
+}
+
+fn anim(app: &App, key: &str) -> f32 {
+    app.anim_value(key).clamp(0.0, 1.0)
+}
+
+fn mode_variant(glass: bool, active: bool, primary: bool) -> ButtonKind {
+    if glass {
+        if active || primary {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Pill
+        }
+    } else if active || primary {
+        ButtonKind::Primary
+    } else {
+        ButtonKind::Subtle
+    }
+}
+
+fn count_text(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+fn fit_text(value: &str, max_width: f32, font_size: f32, mono: bool) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let char_factor = if mono { 0.62 } else { 0.55 };
+    let max_units = ((max_width / (font_size * char_factor)).floor() as f32).max(4.0);
+    let unit = |ch: char| if ch.is_ascii() { 1.0 } else { 1.85 };
+    let total: f32 = trimmed.chars().map(unit).sum();
+    if total <= max_units {
+        return trimmed.to_string();
+    }
+    let budget = (max_units - 3.0).max(1.0);
+    let mut used = 0.0;
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        let w = unit(ch);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push_str("...");
+    out
+}
+
+fn display_title(track: &crate::backend::models::track::Track) -> String {
+    let raw = track.title.trim();
+    if raw.is_empty() {
+        return "Unknown track".to_string();
+    }
+    if raw.starts_with("device-") && raw.chars().any(|ch| ch.is_ascii_digit()) {
+        return "Imported audio".to_string();
+    }
+    let needs_cleanup = raw.contains('_')
+        && !raw.contains(char::is_whitespace)
+        || raw.to_ascii_lowercase().starts_with("gemini_generated_media");
+    let mut cleaned = if needs_cleanup {
+        raw.replace('_', " ")
+    } else {
+        raw.to_string()
+    };
+    if let Some(dot) = cleaned.rfind('.') {
+        let ext = cleaned[dot + 1..].to_ascii_lowercase();
+        if matches!(
+            ext.as_str(),
+            "mp3" | "wav" | "m4a" | "flac" | "ogg" | "opus" | "aac" | "webm"
+        ) {
+            cleaned.truncate(dot);
+        }
+    }
+    if needs_cleanup {
+        let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+        let mut kept = Vec::new();
+        for (index, token) in tokens.iter().enumerate() {
+            let is_trailing_hash = index + 1 == tokens.len()
+                && token.len() >= 6
+                && token.chars().all(|ch| ch.is_ascii_alphanumeric())
+                && token.chars().any(|ch| ch.is_ascii_digit())
+                && token.chars().any(|ch| ch.is_ascii_alphabetic());
+            if !is_trailing_hash {
+                kept.push(*token);
+            }
+        }
+        cleaned = kept.join(" ");
+        if let Some(first) = cleaned.chars().next() {
+            if first.is_lowercase() {
+                let mut chars = cleaned.chars();
+                if let Some(ch) = chars.next() {
+                    cleaned = ch.to_uppercase().chain(chars).collect();
+                }
+            }
+        }
+    }
+    if cleaned.trim().is_empty() {
+        "Imported audio".to_string()
+    } else {
+        cleaned.trim().to_string()
+    }
+}
+
+fn glass_pill(glass: bool, radius: f32) -> f32 {
+    if glass { radius } else { 0.0 }
+}
+
+fn hairline<'a>(t: Tokens, mode: UiMode) -> Element<'a, Message> {
+    let highlight = if mode == UiMode::Glass {
+        t.glass.highlight
+    } else {
+        Rgba::rgba(0, 0, 0, 0.0)
+    };
+    container(space())
+        .width(Fill)
+        .height(Length::Fixed(1.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Gradient(iced::Gradient::Linear(
+                gradient::Linear::new(0.0).add_stops([
+                    gradient::ColorStop {
+                        offset: 0.0,
+                        color: c(highlight.with_alpha(0.0)),
+                    },
+                    gradient::ColorStop {
+                        offset: 0.5,
+                        color: c(highlight),
+                    },
+                    gradient::ColorStop {
+                        offset: 1.0,
+                        color: c(highlight.with_alpha(0.0)),
+                    },
+                ]),
+            ))),
+            ..Default::default()
+        })
+        .into()
+}
+
+fn panel_surface<'a>(
+    app: &'a App,
+    content: Element<'a, Message>,
+    padding: iced::Padding,
+    radius: f32,
+    hero: bool,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let effects = glass_effects(app);
+    let style = move |_: &Theme| {
+        let mut s = panel_style(t, mode, hero && effects);
+        if glass {
+            let g = t.glass;
+            s.text_color = Some(c(g.text));
+            s.border.radius = radius.into();
+            if hero && effects {
+                s.border.color = c(t.overlay_rim().mix(g.border_strong, 0.35));
+                s.shadow = Shadow {
+                    color: c(g.shadow),
+                    offset: Vector::new(0.0, 10.0),
+                    blur_radius: 26.0,
+                };
+            } else {
+                s.border.color = c(if hero { g.border_strong } else { g.border });
+                s.shadow = Shadow {
+                    color: c(g.highlight.with_alpha(0.10)),
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 0.0,
+                };
+            }
+        } else {
+            s.text_color = Some(c(t.text));
+            s.border.radius = 0.0.into();
+        }
+        s
+    };
+    if glass && hero && effects {
+        container(
+            column![
+                hairline(t, mode),
+                container(content).padding(iced::Padding {
+                    top: (padding.top - 1.0).max(0.0),
+                    ..padding
+                }),
+            ]
+            .width(Fill),
+        )
+        .padding(0)
+        .width(Fill)
+        .style(style)
+        .into()
+    } else {
+        container(content)
+            .padding(padding)
+            .width(Fill)
+            .style(style)
+            .into()
+    }
+}
+
+fn row_style_for(app: &App, id: &str, active: bool) -> container::Style {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let mut s = row_card_style(t, mode, active);
+    if glass {
+        s.border.radius = 18.0.into();
+        if active {
+            s.border.color = c(t.glass.accent.with_alpha(0.50));
+            s.shadow = Shadow {
+                color: c(t.glass.accent_glow.with_alpha(0.55)),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 16.0,
+            };
+        } else {
+            s.border.color = c(t.glass.border);
+            s.shadow = Shadow {
+                color: c(t.glass.highlight.with_alpha(0.08)),
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 0.0,
             };
         }
-        let pressed = matches!(status, button::Status::Pressed);
-        let hovered = matches!(status, button::Status::Hovered);
-        let (background, foreground, border_color) = match kind {
-            BtnKind::Primary => (
-                if pressed {
-                    c(t.accent.with_alpha(0.78))
-                } else {
-                    accent(t)
-                },
-                c(t.glass.accent_contrast),
-                accent(t),
-            ),
-            BtnKind::Secondary => (
-                if pressed || hovered {
-                    c(t.hover)
-                } else {
-                    panel(t)
-                },
-                c(t.text_bright),
-                border(t),
-            ),
-            BtnKind::Ghost => (
-                if pressed || hovered {
-                    c(t.hover)
-                } else {
-                    Color::TRANSPARENT
-                },
-                c(t.text),
-                Color::TRANSPARENT,
-            ),
-            BtnKind::Danger => (
-                c(t.danger.with_alpha(if pressed { 0.24 } else { 0.14 })),
-                c(t.danger),
-                c(t.danger.with_alpha(0.45)),
-            ),
+    } else {
+        s.border.radius = 0.0.into();
+        s.shadow = Shadow::default();
+    }
+    let p = pulse(app, id);
+    if p > 0.001 {
+        let target = if glass {
+            t.glass.accent_soft
+        } else {
+            t.hover
         };
-        button::Style {
-            background: Some(Background::Color(background)),
-            text_color: foreground,
-            border: Border {
-                color: border_color,
-                width: 1.0,
-                radius: 14.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
+        if let Some(Background::Color(bg)) = s.background {
+            s.background = Some(Background::Color(blend_color(bg, c(target), p * 0.55)));
         }
+        if glass {
+            s.border.color = blend_color(s.border.color, c(t.glass.accent), p * 0.5);
+        }
+    }
+    s
+}
+
+fn mobile_scroll_style(
+    t: Tokens,
+    mode: UiMode,
+) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    move |_, status| {
+        let disabled = match status {
+            scrollable::Status::Active {
+                is_vertical_scrollbar_disabled,
+                ..
+            }
+            | scrollable::Status::Hovered {
+                is_vertical_scrollbar_disabled,
+                ..
+            }
+            | scrollable::Status::Dragged {
+                is_vertical_scrollbar_disabled,
+                ..
+            } => is_vertical_scrollbar_disabled,
+        };
+        let hovered = matches!(
+            status,
+            scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. }
+        );
+        let scroller = if disabled {
+            Color::TRANSPARENT
+        } else if mode == UiMode::Glass {
+            c(t.glass.text_muted.with_alpha(if hovered { 0.62 } else { 0.34 }))
+        } else {
+            c(t.border_bright.with_alpha(if hovered { 0.68 } else { 0.38 }))
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: scrollable::Rail {
+                background: Some(Background::Color(Color::TRANSPARENT)),
+                border: Border::default(),
+                scroller: scrollable::Scroller {
+                    background: Background::Color(scroller),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: if mode == UiMode::Glass {
+                            999.0.into()
+                        } else {
+                            0.0.into()
+                        },
+                    },
+                },
+            },
+            horizontal_rail: scrollable::Rail {
+                background: None,
+                border: Border::default(),
+                scroller: scrollable::Scroller {
+                    background: Background::Color(Color::TRANSPARENT),
+                    border: Border::default(),
+                },
+            },
+            gap: None,
+            auto_scroll: scrollable::AutoScroll {
+                background: Background::Color(Color::TRANSPARENT),
+                border: Border::default(),
+                shadow: Shadow::default(),
+                icon: c(t.text_muted),
+            },
+        }
+    }
+}
+
+fn mscroll<'a>(
+    content: impl Into<Element<'a, Message>>,
+    t: Tokens,
+    mode: UiMode,
+) -> scrollable::Scrollable<'a, Message> {
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(3.0)
+                .scroller_width(3.0)
+                .margin(2.0),
+        ))
+        .style(mobile_scroll_style(t, mode))
+}
+
+fn mobile_slider_style(
+    t: Tokens,
+    mode: UiMode,
+) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |theme, status| {
+        let mut style = slider_style(t, mode)(theme, status);
+        if mode == UiMode::Glass {
+            style.rail.width = 5.0;
+            style.handle.shape = slider::HandleShape::Circle { radius: 8.0 };
+            style.handle.background = Background::Color(c(t.glass.text_bright));
+            style.handle.border_width = 2.0;
+            style.handle.border_color = c(t.glass.accent);
+        } else {
+            style.rail.width = 4.0;
+            style.handle.shape = slider::HandleShape::Rectangle {
+                width: 6,
+                border_radius: 0.0.into(),
+            };
+        }
+        style
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Buttons / controls sharing desktop styles
+// ---------------------------------------------------------------------------
+
+fn m_button<'a>(
+    app: &'a App,
+    id: &str,
+    variant: ButtonKind,
+    padding: iced::Padding,
+    width: Length,
+    height: Length,
+    on_press: Option<Message>,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let id_owned = id.to_string();
+    let app_tokens = t;
+    let app_mode = mode;
+    // Precompute pulse; closure needs style computed with tokens/mode only.
+    let pulse_value = pulse(app, id);
+    let glass = mode == UiMode::Glass;
+    button(content)
+        .padding(padding)
+        .width(width)
+        .height(height)
+        .on_press_maybe(on_press.map(|msg| tap(id_owned.clone(), msg)))
+        .style(move |theme, status| {
+            let p = pulse_value.max(if matches!(status, button::Status::Pressed) {
+                0.55
+            } else {
+                0.0
+            });
+            if matches!(status, button::Status::Disabled) {
+                let (bg, fg, border) = if glass {
+                    (
+                        app_tokens.glass.row.with_alpha(0.26),
+                        app_tokens.glass.text_muted.with_alpha(0.45),
+                        app_tokens.glass.border.with_alpha(0.45),
+                    )
+                } else {
+                    (app_tokens.panel, app_tokens.text_dim, app_tokens.border)
+                };
+                return button::Style {
+                    background: Some(Background::Color(c(bg))),
+                    text_color: c(fg),
+                    border: Border {
+                        color: c(border),
+                        width: 1.0,
+                        radius: if glass { 999.0.into() } else { 0.0.into() },
+                    },
+                    shadow: Shadow::default(),
+                    snap: true,
+                };
+            }
+            let mut style = btn_style(app_tokens, app_mode, variant, status);
+            if glass && matches!(variant, ButtonKind::Primary | ButtonKind::PillPrimary) {
+                style.shadow = Shadow {
+                    color: c(app_tokens.glass.accent_glow.with_alpha(0.55 + 0.35 * p)),
+                    offset: Vector::new(0.0, 5.0),
+                    blur_radius: 18.0 + 10.0 * p,
+                };
+            }
+            if p > 0.001 {
+                let hover_color = if glass {
+                    c(app_tokens.glass.row_hover)
+                } else {
+                    c(app_tokens.hover)
+                };
+                match style.background {
+                    Some(Background::Color(color)) => {
+                        style.background = Some(Background::Color(blend_color(
+                            color,
+                            hover_color,
+                            p * 0.45,
+                        )));
+                    }
+                    None => {
+                        style.background = Some(Background::Color(if glass {
+                            c(app_tokens.glass.row_hover.with_alpha(0.75 * p))
+                        } else {
+                            c(app_tokens.hover.with_alpha(0.75 * p))
+                        }));
+                    }
+                    other => style.background = other,
+                }
+                style.border.color = blend_color(style.border.color, c(app_tokens.accent), p * 0.6);
+                if glass {
+                    style.shadow = Shadow {
+                        color: c(app_tokens.glass.accent_glow.with_alpha(0.5 * p)),
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: 14.0 * p,
+                    };
+                }
+            }
+            let _ = theme;
+            style
+        })
+        .into()
+}
+
+fn button_text_color(app: &App, variant: ButtonKind, enabled: bool) -> Color {
+    let t = app.tokens;
+    let glass = glass_mode(app);
+    if !enabled {
+        return c(if glass {
+            t.glass.text_muted.with_alpha(0.55)
+        } else {
+            t.text_dim
+        });
+    }
+    match (glass, variant) {
+        (true, ButtonKind::Primary | ButtonKind::PillPrimary) => c(t.glass.accent_contrast),
+        (true, ButtonKind::Danger) => c(if t.dark {
+            Rgba::rgb(252, 165, 165)
+        } else {
+            t.danger
+        }),
+        (true, _) => c(t.glass.text),
+        (false, ButtonKind::Primary | ButtonKind::PillPrimary) => c(t.text_bright),
+        (false, ButtonKind::Danger) => c(Rgba::rgb(248, 113, 113)),
+        (false, _) => c(t.text_muted),
     }
 }
 
 fn action_button<'a>(
+    app: &'a App,
+    id: &str,
+    svg: Option<&'static [u8]>,
     label: impl Into<String>,
+    variant: ButtonKind,
+    width: Length,
+    enabled: bool,
     message: Option<Message>,
-    kind: BtnKind,
-    t: Tokens,
-    full_width: bool,
 ) -> Element<'a, Message> {
-    let enabled = message.is_some();
-    let color = if !enabled {
-        c(t.text_muted)
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let label = label.into();
+    let fg = button_text_color(app, variant, enabled);
+    let content: Element<'a, Message> = if let Some(svg) = svg {
+        row![
+            icon(svg, 15.0, fg),
+            text(label)
+                .size(if glass { 13.5 } else { 12.5 })
+                .font(ui_weight(mode, if matches!(variant, ButtonKind::Primary | ButtonKind::PillPrimary) {
+                    iced::font::Weight::Semibold
+                } else {
+                    iced::font::Weight::Medium
+                }))
+                .color(fg)
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .into()
     } else {
-        match kind {
-            BtnKind::Primary => c(t.glass.accent_contrast),
-            BtnKind::Danger => c(t.danger),
-            _ => c(t.text_bright),
-        }
-    };
-    let content = container(
-        text(label.into())
-            .size(14.5)
-            .font(sans_weight(iced::font::Weight::Semibold))
-            .color(color)
+        text(label)
+            .size(if glass { 13.5 } else { 12.5 })
+            .font(ui_weight(mode, if matches!(variant, ButtonKind::Primary | ButtonKind::PillPrimary) {
+                iced::font::Weight::Semibold
+            } else {
+                iced::font::Weight::Medium
+            }))
+            .color(fg)
             .wrapping(Wrapping::None)
-            .align_x(Alignment::Center)
-            .width(Fill),
+            .into()
+    };
+    let is_fill = !matches!(&width, Length::Shrink);
+    let content: Element<'a, Message> = if is_fill {
+        container(content)
+            .center_y(Length::Fixed(44.0))
+            .center_x(Fill)
+            .width(Fill)
+            .into()
+    } else {
+        container(content)
+            .center_y(Length::Fixed(44.0))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 14.0,
+                bottom: 0.0,
+                left: 14.0,
+            })
+            .into()
+    };
+    m_button(
+        app,
+        id,
+        variant,
+        iced::Padding::ZERO,
+        width,
+        Length::Fixed(44.0),
+        if enabled { message } else { None },
+        content,
     )
-    .padding([15, 14]);
-    let mut element = button(content).style(btn_style(t, kind)).padding(0);
-    if full_width {
-        element = element.width(Fill);
-    }
-    element.on_press_maybe(message).into()
 }
 
 fn icon_button<'a>(
+    app: &'a App,
+    id: &str,
     svg: &'static [u8],
-    message: Option<Message>,
-    t: Tokens,
-    size: f32,
-    kind: BtnKind,
+    icon_size: f32,
+    diameter: f32,
+    variant: ButtonKind,
+    enabled: bool,
     active: bool,
+    message: Option<Message>,
 ) -> Element<'a, Message> {
-    let color = if active {
-        accent(t)
-    } else {
-        match kind {
-            BtnKind::Primary => c(t.glass.accent_contrast),
-            BtnKind::Danger => c(t.danger),
-            _ => c(t.text_bright),
+    let t = app.tokens;
+    let glass = glass_mode(app);
+    let p = pulse(app, id);
+    let fg = if !enabled {
+        c(if glass {
+            t.glass.text_muted.with_alpha(0.45)
+        } else {
+            t.text_dim
+        })
+    } else if active {
+        match (glass, variant) {
+            (true, ButtonKind::Primary | ButtonKind::PillPrimary) => c(t.glass.accent_contrast),
+            _ => c(t.accent),
         }
+    } else {
+        button_text_color(app, variant, true)
     };
-    let inner = container(icon(svg, size, color))
-        .width(Length::Fixed(48.0))
-        .height(Length::Fixed(48.0))
-        .center_x(Length::Fixed(48.0))
-        .center_y(Length::Fixed(48.0));
-    button(inner)
-        .style(btn_style(t, kind))
-        .width(Length::Fixed(48.0))
-        .height(Length::Fixed(48.0))
-        .padding(0)
-        .on_press_maybe(message)
+    let size = icon_size + if glass && enabled { 1.5 * p } else { 0.0 };
+    let content = container(icon(svg, size, fg))
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill);
+    m_button(
+        app,
+        id,
+        variant,
+        iced::Padding::ZERO,
+        Length::Fixed(diameter),
+        Length::Fixed(diameter),
+        if enabled { message } else { None },
+        content.into(),
+    )
+}
+
+fn card_button<'a>(
+    app: &'a App,
+    id: &str,
+    active: bool,
+    padding: iced::Padding,
+    on_press: Option<Message>,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let p = pulse(app, id);
+    let id_owned = id.to_string();
+    button(content)
+        .padding(padding)
+        .width(Fill)
+        .on_press_maybe(on_press.map(|msg| tap(id_owned, msg)))
+        .style(move |_, status| {
+            let mut cs = row_card_style(t, mode, active);
+            if glass {
+                cs.border.radius = 18.0.into();
+                if active {
+                    cs.border.color = c(t.glass.accent.with_alpha(0.55));
+                    cs.shadow = Shadow {
+                        color: c(t.glass.accent_glow.with_alpha(0.55)),
+                        offset: Vector::new(0.0, 3.0),
+                        blur_radius: 18.0,
+                    };
+                }
+            } else {
+                cs.border.radius = 0.0.into();
+                cs.shadow = Shadow::default();
+            }
+            let press = p.max(if matches!(status, button::Status::Pressed) {
+                0.5
+            } else {
+                0.0
+            });
+            if press > 0.001 {
+                if let Some(Background::Color(bg)) = cs.background {
+                    let tint = if glass { c(t.glass.accent_soft) } else { c(t.hover) };
+                    cs.background = Some(Background::Color(blend_color(bg, tint, press * 0.5)));
+                }
+                if glass {
+                    cs.border.color = blend_color(cs.border.color, c(t.glass.accent), press * 0.5);
+                }
+            }
+            button::Style {
+                background: cs.background,
+                text_color: cs.text_color.unwrap_or_else(|| c(t.text)),
+                border: cs.border,
+                shadow: cs.shadow,
+                snap: true,
+            }
+        })
         .into()
 }
 
-fn card_style(t: Tokens) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(panel(t))),
+fn field_input_style(
+    t: Tokens,
+    mode: UiMode,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    let glass = mode == UiMode::Glass;
+    move |_, _| text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
         border: Border {
-            color: border(t),
-            width: 1.0,
-            radius: 18.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
         },
-        ..Default::default()
+        icon: c(if glass {
+            t.glass.text_muted
+        } else {
+            t.text_muted
+        }),
+        placeholder: c(if glass {
+            t.glass.text_muted
+        } else {
+            t.text_dim
+        }),
+        value: c(if glass {
+            t.glass.text
+        } else {
+            t.text_bright
+        }),
+        selection: c(if glass {
+            t.glass.accent_soft
+        } else {
+            t.selection_bg
+        }),
     }
 }
 
-fn header<'a>(app: &App, title: &'a str, subtitle: String) -> Element<'a, Message> {
+fn search_field<'a>(
+    app: &'a App,
+    id: &'static str,
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Option<Message>,
+) -> Element<'a, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
-    let logo = icon(icons::LOGO_MARK_SVG, 30.0, accent(t));
-    container(
-        column![
-            row![
-                logo,
-                text(title)
-                    .size(24.0)
-                    .font(ui_weight(mode, iced::font::Weight::Bold))
-                    .color(c(t.text_bright)),
-                space().width(Fill),
-                container(
-                    text(format!("v{APP_VERSION}"))
-                        .size(11.0)
-                        .font(sans())
-                        .color(c(t.text_muted))
-                )
-                .padding([4, 9])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c(t.input))),
-                    border: Border {
-                        color: border(t),
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    ..Default::default()
-                })
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .width(Fill),
-            text(subtitle)
-                .size(13.0)
-                .font(ui_regular(mode))
-                .color(c(t.text_muted))
-                .wrapping(Wrapping::Word),
-        ]
-        .spacing(6)
-        .width(Fill),
-    )
-    .padding(iced::Padding { top: 4.0, right: 4.0, bottom: 12.0, left: 4.0 })
-    .width(Fill)
-    .into()
-}
-
-fn cover_box<'a>(app: &'a App, track_id: Option<&str>, size: f32) -> Element<'a, Message> {
-    let t = app.tokens;
-    let radius = if size > 120.0 { 24.0 } else { 12.0 };
-    let handle = track_id.and_then(|id| app.thumbnails.get(id));
-    let inner: Element<'a, Message> = if let Some(handle) = handle {
-        image(handle.clone())
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .content_fit(ContentFit::Cover)
-            .border_radius(radius)
-            .into()
+    let glass = mode == UiMode::Glass;
+    let mut input = text_input(placeholder, value)
+        .id(id)
+        .on_input(on_input)
+        .padding(iced::Padding {
+            top: 11.0,
+            right: 8.0,
+            bottom: 11.0,
+            left: 4.0,
+        })
+        .size(if glass { 14.5 } else { 14.0 })
+        .font(ui_regular(mode))
+        .style(field_input_style(t, mode));
+    if let Some(message) = on_submit {
+        input = input.on_submit(message);
+    }
+    let icon_color = if glass {
+        t.glass.text_muted
     } else {
-        container(icon(icons::MUSIC, size * 0.42, accent(t)))
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .center_x(Length::Fixed(size))
-            .center_y(Length::Fixed(size))
-            .into()
+        t.text_muted
     };
+    let inner = row![
+        container(icon(icons::SEARCH, 16.0, c(icon_color))).padding(iced::Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 12.0
+        }),
+        container(input).width(Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Fill);
     container(inner)
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .clip(true)
+        .width(Fill)
+        .height(Length::Fixed(46.0))
         .style(move |_| container::Style {
-            background: Some(Background::Color(c(t.input))),
+            background: Some(Background::Color(c(if glass {
+                t.glass.input
+            } else {
+                t.input
+            }))),
             border: Border {
-                color: border(t),
+                color: c(if glass {
+                    t.glass.border
+                } else {
+                    t.border
+                }),
                 width: 1.0,
-                radius: radius.into(),
+                radius: if glass { 999.0.into() } else { 0.0.into() },
+            },
+            shadow: if glass {
+                Shadow {
+                    color: c(t.glass.highlight.with_alpha(0.12)),
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 0.0,
+                }
+            } else {
+                Shadow::default()
             },
             ..Default::default()
         })
         .into()
 }
 
+// ---------------------------------------------------------------------------
+// Ambient background
+// ---------------------------------------------------------------------------
+
+fn ambient_background<'a>(app: &'a App, now_playing: bool) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let effects = glass_effects(app);
+    let mut layers: Vec<Element<'a, Message>> = Vec::new();
+    layers.push(
+        container(space())
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(t.bg))),
+                ..Default::default()
+            })
+            .into(),
+    );
+    if glass && effects {
+        layers.push(
+            image(app.aurora_backdrop.clone())
+                .width(Fill)
+                .height(Fill)
+                .content_fit(ContentFit::Cover)
+                .opacity(if now_playing { 1.0 } else { 0.92 })
+                .into(),
+        );
+        let current_id = app.current.as_ref().map(|track| track.id.as_str());
+        let ambient = app
+            .cover
+            .as_ref()
+            .or_else(|| current_id.and_then(|id| app.thumbnails.get(id)));
+        if let Some(handle) = ambient {
+            layers.push(
+                image(handle.clone())
+                    .width(Fill)
+                    .height(Fill)
+                    .content_fit(ContentFit::Cover)
+                    .opacity(if now_playing { 0.34 } else { 0.18 })
+                    .into(),
+            );
+        }
+        let top = t.overlay_tint_top();
+        let mid = t.overlay_tint_mid();
+        let bottom = t.overlay_tint_bottom();
+        let (top_a, mid_a, bottom_a) = if now_playing {
+            (0.42, 0.30, 0.58)
+        } else {
+            (0.62, 0.48, 0.66)
+        };
+        layers.push(
+            container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Gradient(iced::Gradient::Linear(
+                        gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
+                            gradient::ColorStop {
+                                offset: 0.0,
+                                color: c(top.with_alpha(top_a)),
+                            },
+                            gradient::ColorStop {
+                                offset: 0.52,
+                                color: c(mid.with_alpha(mid_a)),
+                            },
+                            gradient::ColorStop {
+                                offset: 1.0,
+                                color: c(bottom.with_alpha(bottom_a)),
+                            },
+                        ]),
+                    ))),
+                    ..Default::default()
+                })
+                .into(),
+        );
+    } else if glass {
+        // Glass effects off: opaque matte theme surface.
+        layers.push(
+            container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Gradient(iced::Gradient::Linear(
+                        gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
+                            gradient::ColorStop {
+                                offset: 0.0,
+                                color: c(t.glass.surface_solid.mix(t.bg, 0.35)),
+                            },
+                            gradient::ColorStop {
+                                offset: 1.0,
+                                color: c(t.bg),
+                            },
+                        ]),
+                    ))),
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+    let theme_pulse = anim(app, "mobile:theme-pulse");
+    if theme_pulse > 0.001 {
+        layers.push(
+            container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(t.glass.accent_soft.with_alpha(
+                        if glass { 0.16 } else { 0.10 } * theme_pulse,
+                    )))),
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+    stack(layers).width(Fill).height(Fill).into()
+}
+
+// ---------------------------------------------------------------------------
+// Small visual pieces
+// ---------------------------------------------------------------------------
+
+fn equalizer_bars<'a>(
+    app: &'a App,
+    height: f32,
+    width: f32,
+    gap: f32,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let glass = glass_mode(app);
+    let color = c(if glass { t.glass.accent } else { t.border_bright });
+    let level = app.anim_value("mobile:playing").clamp(0.0, 1.0);
+    let phase = app.mobile_anim_time;
+    let radius: iced::border::Radius = if glass { 999.0.into() } else { 0.0.into() };
+    let mut bars: Vec<Element<'a, Message>> = Vec::new();
+    for index in 0..4 {
+        let wave = ((phase * (8.5 + index as f32 * 1.4) + index as f32 * 1.9).sin() * 0.5 + 0.5)
+            .clamp(0.0, 1.0);
+        let base = [0.55_f32, 0.95, 0.70, 0.85][index];
+        let h = if app.settings.animations_enabled && level > 0.02 {
+            (height * (0.18 + 0.82 * base * wave) * (0.35 + 0.65 * level)).max(2.5)
+        } else {
+            (height * (0.16 + 0.30 * base)).max(2.5)
+        };
+        bars.push(
+            container(space())
+                .width(Length::Fixed(width))
+                .height(Length::Fixed(h))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(color)),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius,
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+    container(
+        row(bars)
+            .spacing(gap)
+            .align_y(Alignment::End)
+            .height(Length::Fixed(height)),
+    )
+    .height(Length::Fixed(height))
+    .align_y(Alignment::End)
+    .into()
+}
+
+fn activity_dots<'a>(app: &'a App, size: f32) -> Element<'a, Message> {
+    let t = app.tokens;
+    let glass = glass_mode(app);
+    let color = c(t.accent);
+    let phase = app.mobile_anim_time;
+    let radius: iced::border::Radius = if glass { 999.0.into() } else { 0.0.into() };
+    let mut dots = Vec::new();
+    for i in 0..3 {
+        let wave = ((phase * 7.0 - i as f32 * 0.9).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+        let h = (size * (0.35 + 0.65 * wave)).max(2.0);
+        dots.push(
+            container(space())
+                .width(Length::Fixed((size * 0.22).max(2.0)))
+                .height(Length::Fixed(h))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(color_alpha(color, 0.55 + 0.45 * wave))),
+                    border: Border {
+                        radius,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+    row(dots)
+        .spacing(2.0)
+        .align_y(Alignment::Center)
+        .height(Length::Fixed(size))
+        .into()
+}
+
+fn activity_bar<'a>(app: &'a App, width: f32, height: f32) -> Element<'a, Message> {
+    let t = app.tokens;
+    let glass = glass_mode(app);
+    let phase = if app.settings.animations_enabled {
+        (app.mobile_anim_time * 0.75) % 1.0
+    } else {
+        0.35
+    };
+    let segment = (width * 0.32).max(24.0);
+    let left = ((width - segment) * phase).max(0.0);
+    let radius: iced::border::Radius = if glass { 999.0.into() } else { 0.0.into() };
+    let track_color = c(if glass {
+        t.glass.input
+    } else {
+        t.input
+    });
+    let fill = c(if glass { t.glass.accent } else { t.border_bright });
+    container(
+        row![
+            space().width(Length::Fixed(left)),
+            container(space())
+                .width(Length::Fixed(segment))
+                .height(Length::Fixed(height))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(fill)),
+                    border: Border {
+                        radius,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            space().width(Fill),
+        ]
+        .width(Fill)
+        .height(Length::Fixed(height)),
+    )
+    .width(Length::Fixed(width))
+    .height(Length::Fixed(height))
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(track_color)),
+        border: Border {
+            color: c(if glass {
+                t.glass.border
+            } else {
+                t.border
+            }),
+            width: 1.0,
+            radius,
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn art_tile<'a>(app: &'a App, track_id: Option<&str>, size: f32, radius: f32) -> Element<'a, Message> {
+    let t = app.tokens;
+    let glass = glass_mode(app);
+    let r = glass_pill(glass, radius);
+    let handle = track_id.and_then(|id| app.thumbnails.get(id));
+    let inner: Element<'a, Message> = if let Some(handle) = handle {
+        image(handle.clone())
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .content_fit(ContentFit::Cover)
+            .border_radius(r)
+            .into()
+    } else {
+        let (bg1, bg2, fg) = if glass {
+            (
+                t.glass.accent_soft.mix(t.glass.input, 0.35),
+                t.glass.input,
+                t.glass.accent,
+            )
+        } else {
+            (t.input, t.input.mix(t.accent, 0.10), t.text_muted)
+        };
+        container(icon(icons::MUSIC, size * 0.42, c(fg)))
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    gradient::Linear::new(0.65).add_stops([
+                        gradient::ColorStop {
+                            offset: 0.0,
+                            color: c(bg1),
+                        },
+                        gradient::ColorStop {
+                            offset: 1.0,
+                            color: c(bg2),
+                        },
+                    ]),
+                ))),
+                border: Border {
+                    radius: r.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+    };
+    container(
+        container(inner)
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .clip(true),
+    )
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c(if glass {
+            t.glass.input
+        } else {
+            t.input
+        }))),
+        border: Border {
+            color: c(if glass {
+                t.glass.border_strong
+            } else {
+                t.border
+            }),
+            width: 1.0,
+            radius: r.into(),
+        },
+        shadow: if glass {
+            Shadow {
+                color: c(t.glass.highlight.with_alpha(0.10)),
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 0.0,
+            }
+        } else {
+            Shadow::default()
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn status_badge<'a>(
+    app: &'a App,
+    label: String,
+    tone: BadgeTone,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let glass = glass_mode(app);
+    let (fg, bg, border) = match tone {
+        BadgeTone::Good => {
+            if glass {
+                (t.glass.accent, t.glass.accent_soft, t.glass.accent.with_alpha(0.35))
+            } else {
+                (Rgba::rgb(110, 231, 183), t.tag_bg, t.border_bright)
+            }
+        }
+        BadgeTone::Warn => {
+            let amber = Rgba::rgb(245, 158, 11);
+            (amber, amber.with_alpha(if glass { 0.14 } else { 0.12 }), amber.with_alpha(0.45))
+        }
+        BadgeTone::Bad => {
+            let red = t.danger;
+            (red, red.with_alpha(0.12), red.with_alpha(0.45))
+        }
+        BadgeTone::Muted => {
+            if glass {
+                (t.glass.text_muted, t.glass.row, t.glass.border)
+            } else {
+                (t.text_muted, t.panel, t.border)
+            }
+        }
+    };
+    container(
+        text(label)
+            .size(11.0)
+            .font(ui_weight(app.settings.ui_mode, iced::font::Weight::Semibold))
+            .color(c(fg)),
+    )
+    .padding(if glass { [4, 10] } else { [3, 8] })
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c(bg))),
+        border: Border {
+            color: c(border),
+            width: 1.0,
+            radius: if glass { 999.0.into() } else { 0.0.into() },
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+#[derive(Clone, Copy)]
+enum BadgeTone {
+    Good,
+    Warn,
+    Bad,
+    Muted,
+}
+
+fn header_card<'a>(
+    app: &'a App,
+    title: &str,
+    subtitle: String,
+    extra: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let title_color = if glass { g.text_bright } else { t.text_bright };
+    let muted = if glass { g.text_muted } else { t.text_muted };
+    let heading = if glass {
+        title.to_string()
+    } else {
+        format!("> {}", title.to_uppercase())
+    };
+    let logo_color = if glass { g.accent } else { t.border_bright };
+    let version_text = if glass {
+        format!("v{APP_VERSION}")
+    } else {
+        format!("[v{APP_VERSION}]")
+    };
+    let version = container(
+        text(version_text)
+            .size(10.5)
+            .font(ui_regular(mode))
+            .color(c(muted)),
+    )
+    .padding(if glass { [4, 9] } else { [3, 7] })
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c(if glass { g.row } else { t.panel }))),
+        border: Border {
+            color: c(if glass { g.border } else { t.border }),
+            width: 1.0,
+            radius: if glass { 999.0.into() } else { 0.0.into() },
+        },
+        shadow: if glass {
+            Shadow {
+                color: c(g.highlight.with_alpha(0.10)),
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 0.0,
+            }
+        } else {
+            Shadow::default()
+        },
+        ..Default::default()
+    });
+    let subtitle_text = if glass {
+        subtitle
+    } else {
+        format!("> {}", subtitle.to_uppercase())
+    };
+    let mut col = column![
+        row![
+            icon(icons::LOGO_MARK_SVG, if glass { 27.0 } else { 22.0 }, c(logo_color)),
+            text(heading)
+                .size(if glass { 24.0 } else { 18.0 })
+                .font(ui_weight(mode, iced::font::Weight::Bold))
+                .color(c(title_color))
+                .wrapping(Wrapping::None),
+            space().width(Fill),
+            version,
+        ]
+        .spacing(9)
+        .align_y(Alignment::Center)
+        .width(Fill),
+        text(subtitle_text)
+            .size(if glass { 12.5 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(muted))
+            .wrapping(Wrapping::Word),
+    ]
+    .spacing(5)
+    .width(Fill);
+    if let Some(extra) = extra {
+        col = col.push(container(extra).padding(iced::Padding {
+            top: 6.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
+    }
+    panel_surface(
+        app,
+        col.into(),
+        iced::Padding {
+            top: 11.0,
+            right: 13.0,
+            bottom: 12.0,
+            left: 13.0,
+        },
+        if glass { 22.0 } else { 0.0 },
+        true,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Root view and layers
+// ---------------------------------------------------------------------------
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let insets = app.safe_insets;
+    let total_h = app.window_size.height.max(640.0);
 
-    let content: Element<'_, Message> = if app.mobile_now_playing {
-        now_playing(app)
-    } else {
-        let mut body = column![route_view(app)].width(Fill).height(Fill);
-        if app.current.is_some() {
-            body = body.push(mini_player(app));
-        }
-        body = body.push(bottom_nav(app));
-        body.into()
-    };
+    let base = mobile_scene(app);
+    let mut layers: Vec<Element<'_, Message>> = vec![base];
 
-    let toast_banner: Option<Element<'_, Message>> = app.toasts.last().map(|toast| {
+    let now_t = anim(app, "mobile:nowplaying");
+    if app.mobile_now_playing || now_t > 0.004 {
+        let eased = crate::state::ease_out_cubic(now_t.clamp(0.0, 1.0));
+        let offset = (1.0 - eased) * 92.0;
+        let sheet = now_playing_layer(app, eased, offset, total_h);
+        layers.push(sheet);
+    }
+
+    if let Some(toast) = app.toasts.last() {
         let id = toast.id;
         let message = toast.message.clone();
-        button(
-            container(
+        let toast_card = container(
+            row![
+                icon(
+                    icons::SPARKLES,
+                    15.0,
+                    c(if glass_mode(app) {
+                        t.glass.accent
+                    } else {
+                        t.border_bright
+                    })
+                ),
                 text(message)
-                    .size(13.0)
-                    .font(sans())
-                    .color(c(t.text_bright))
-                    .wrapping(Wrapping::Word),
-            )
-            .padding([10, 12])
+                    .size(12.5)
+                    .font(ui_regular(app.settings.ui_mode))
+                    .color(c(if glass_mode(app) {
+                        t.glass.text_bright
+                    } else {
+                        t.text_bright
+                    }))
+                    .wrapping(Wrapping::Word)
+                    .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
             .width(Fill),
         )
-        .on_press(Message::DismissToast(id))
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(c(t.panel))),
-            text_color: c(t.text_bright),
-            border: Border {
-                color: accent(t),
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        })
-        .padding(0)
+        .padding(if glass_mode(app) { [10, 12] } else { [8, 10] })
         .width(Fill)
-        .into()
-    });
+        .style(move |_| {
+            let mut s = panel_style(t, app.settings.ui_mode, false);
+            if glass_mode(app) {
+                s.border.radius = 16.0.into();
+                s.border.color = c(t.glass.border_strong);
+                s.shadow = Shadow {
+                    color: c(t.glass.shadow),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 24.0,
+                };
+            }
+            s
+        });
+        let dismissable = button(toast_card)
+            .on_press(Message::DismissToast(id))
+            .padding(0)
+            .width(Fill)
+            .style(|_, _| button::Style {
+                background: None,
+                text_color: Color::WHITE,
+                border: Border::default(),
+                shadow: Shadow::default(),
+                snap: true,
+            });
+        layers.push(
+            column![
+                container(dismissable).padding(iced::Padding {
+                    top: insets.top + 8.0,
+                    right: insets.right + H_PAD,
+                    bottom: 0.0,
+                    left: insets.left + H_PAD,
+                }),
+                space().height(Fill),
+            ]
+            .width(Fill)
+            .height(Fill)
+            .into(),
+        );
+    }
 
-    let root_column = if let Some(banner) = toast_banner {
-        column![
-            container(banner).padding(iced::Padding { top: 8.0, right: 12.0, bottom: 0.0, left: 12.0 }).width(Fill),
-            content
-        ]
+    stack(layers).width(Fill).height(Fill).into()
+}
+
+fn mobile_scene(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let insets = app.safe_insets;
+    let route_progress = crate::state::ease_out_cubic(app.route_anim_progress());
+    let slide = if app.settings.animations_enabled {
+        (1.0 - route_progress) * 8.0
+    } else {
+        0.0
+    };
+    let page: Element<'_, Message> = container(mobile_route(app))
         .width(Fill)
         .height(Fill)
-    } else {
-        column![content].width(Fill).height(Fill)
-    };
+        .padding(iced::Padding {
+            top: slide,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .into();
 
-    container(root_column)
+    let mut body = column![].width(Fill).height(Fill);
+    body = body.push(container(page).width(Fill).height(Fill));
+    if app.current.is_some() {
+        body = body.push(mini_player(app));
+    }
+    body = body.push(bottom_nav(app));
+
+    let content = container(body)
         .width(Fill)
         .height(Fill)
         .padding(iced::Padding {
@@ -336,16 +1458,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
             right: insets.right,
             bottom: insets.bottom,
             left: insets.left,
-        })
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg(t))),
-            text_color: Some(c(t.text)),
-            ..Default::default()
-        })
-        .into()
+        });
+
+    stack(vec![
+        ambient_background(app, false),
+        container(content).width(Fill).height(Fill).into(),
+    ])
+    .width(Fill)
+    .height(Fill)
+    .into()
 }
 
-fn route_view(app: &App) -> Element<'_, Message> {
+fn mobile_route(app: &App) -> Element<'_, Message> {
     match &app.route {
         Route::Search => search_view(app),
         Route::Playlists => playlists_view(app),
@@ -354,9 +1478,17 @@ fn route_view(app: &App) -> Element<'_, Message> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Library
+// ---------------------------------------------------------------------------
+
 fn library_view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let screen_w = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let content_w = screen_w - H_PAD * 2.0;
     let filter = app.library_filter.trim().to_lowercase();
     let tracks: Vec<&crate::backend::models::track::Track> = app
         .tracks
@@ -369,449 +1501,1002 @@ fn library_view(app: &App) -> Element<'_, Message> {
         .collect();
 
     let scan_label = if app.device_audio_scanning {
-        "Scanning…"
-    } else {
+        if glass { "Scanning..." } else { "[ SCANNING... ]" }
+    } else if glass {
         "Import audio"
+    } else {
+        "[ + AUDIO ]"
     };
-    let controls = row![
+    let recover_label = if glass { "Recover" } else { "[ RECOVER ]" };
+    let actions = row![
         action_button(
+            app,
+            "library-import",
+            Some(icons::UPLOAD),
             scan_label,
-            if app.device_audio_scanning {
-                None
-            } else {
-                Some(Message::MobileScanDeviceAudio)
-            },
-            BtnKind::Primary,
-            t,
-            false,
+            mode_variant(glass, false, true),
+            Length::Shrink,
+            !app.device_audio_scanning,
+            Some(Message::MobileScanDeviceAudio),
         ),
         action_button(
-            "Recover files",
+            app,
+            "library-recover",
+            Some(icons::REFRESH_CW),
+            recover_label,
+            mode_variant(glass, false, false),
+            Length::Shrink,
+            true,
             Some(Message::RecoverRequested),
-            BtnKind::Secondary,
-            t,
-            false,
         ),
     ]
-    .spacing(10)
+    .spacing(8)
+    .align_y(Alignment::Center)
     .width(Fill);
 
-    let input = text_input("Filter library…", &app.library_filter)
-        .on_input(Message::LibraryFilterChanged)
-        .padding([13, 14])
-        .size(15.0)
-        .font(sans())
-        .style(input_style(t, mode, true, false));
+    let subtitle = if glass {
+        format!("{} · local-first collection", count_text(app.tracks.len(), "track", "tracks"))
+    } else {
+        format!("{} indexed", count_text(app.tracks.len(), "track", "tracks"))
+    };
+    let title = if glass { "Library" } else { "Music Library" };
+    let header = header_card(app, title, subtitle, Some(actions.into()));
+    let filter_field = search_field(
+        app,
+        "mobile-library-filter",
+        if glass { "Filter library..." } else { "> filter tracks..." },
+        &app.library_filter,
+        Message::LibraryFilterChanged,
+        None,
+    );
 
-    let mut list = column![].spacing(8).width(Fill);
+    let art = 48.0_f32;
+    let text_w = (content_w - ROW_PAD_H * 2.0 - art - 12.0 - 44.0 - 16.0).max(80.0);
+    let mut list = column![].spacing(7).width(Fill);
     if tracks.is_empty() {
+        let empty_icon = if glass { icons::LIBRARY } else { icons::SEARCH };
+        let empty_title = if app.tracks.is_empty() {
+            if glass { "Your library is empty" } else { "[ NO TRACKS INDEXED ]" }
+        } else if glass {
+            "No tracks match this filter"
+        } else {
+            "[ NO MATCHES ]"
+        };
+        let empty_sub = if app.tracks.is_empty() {
+            if glass {
+                "Import audio from your device or search YouTube to add music."
+            } else {
+                "> import audio or search youtube to populate the library"
+            }
+        } else if glass {
+            "Try a different filter query."
+        } else {
+            "> adjust filter query"
+        };
         list = list.push(
-            container(
+            panel_surface(
+                app,
                 column![
-                    icon(icons::LIBRARY, 34.0, c(t.text_muted)),
-                    text(if app.tracks.is_empty() {
-                        "Your library is empty"
-                    } else {
-                        "No tracks match this filter"
-                    })
-                    .size(16.0)
-                    .font(sans_weight(iced::font::Weight::Semibold))
-                    .color(c(t.text_bright)),
-                    text(if app.tracks.is_empty() {
-                        "Import audio from device storage or search and download tracks."
-                    } else {
-                        "Try a different filter."
-                    })
-                    .size(13.0)
-                    .font(sans())
-                    .color(c(t.text_muted))
-                    .align_x(Alignment::Center),
+                    container(icon(empty_icon, 26.0, c(if glass { g.accent } else { t.text_muted })))
+                        .padding(12)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c(if glass {
+                                g.accent_soft
+                            } else {
+                                t.input
+                            }))),
+                            border: Border {
+                                color: c(if glass { g.border_strong } else { t.border }),
+                                width: 1.0,
+                                radius: if glass { 18.0.into() } else { 0.0.into() },
+                            },
+                            ..Default::default()
+                        }),
+                    text(empty_title)
+                        .size(if glass { 16.0 } else { 13.0 })
+                        .font(ui_weight(mode, iced::font::Weight::Semibold))
+                        .color(c(if glass { g.text_bright } else { t.text_bright }))
+                        .align_x(Alignment::Center),
+                    text(empty_sub)
+                        .size(if glass { 12.5 } else { 11.0 })
+                        .font(ui_regular(mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted }))
+                        .align_x(Alignment::Center)
+                        .wrapping(Wrapping::Word),
                 ]
                 .spacing(8)
-                .align_x(Alignment::Center),
-            )
-            .padding(24)
-            .width(Fill)
-            .style(card_style(t)),
+                .align_x(Alignment::Center)
+                .width(Fill)
+                .into(),
+                iced::Padding {
+                    top: 22.0,
+                    right: 18.0,
+                    bottom: 22.0,
+                    left: 18.0,
+                },
+                if glass { 22.0 } else { 0.0 },
+                true,
+            ),
         );
     }
+
+    let mono = !glass;
     for track in tracks.into_iter().take(400) {
-        let is_current = app.current.as_ref().map(|current| current.id == track.id).unwrap_or(false);
-        let cover = cover_box(app, Some(&track.id), 48.0);
-        let title_color = if is_current { accent(t) } else { c(t.text_bright) };
-        let info = column![
-            truncate(
-                track.title.clone(),
-                15.0,
-                if is_current {
-                    t.accent
-                } else {
-                    t.text_bright
-                },
-                sans_weight(iced::font::Weight::Semibold),
-                210.0,
-            ),
-            truncate(track.author.clone(), 13.0, t.text_muted, sans(), 210.0),
+        let is_current = app
+            .current
+            .as_ref()
+            .map(|current| current.id == track.id)
+            .unwrap_or(false);
+        let title = display_title(track);
+        let title_fitted = fit_text(&title, text_w, if glass { 14.5 } else { 13.5 }, mono);
+        let meta_raw = if track.author.trim().is_empty() {
+            "Local audio".to_string()
+        } else {
+            format!("{} · {}", track.author, format_time(track.duration as f64))
+        };
+        let meta = fit_text(&meta_raw, text_w, 11.5, mono);
+        let title_color = if glass { g.text_bright } else { t.text_bright };
+        let muted_color = if glass { g.text_muted } else { t.text_muted };
+        let mut info = row![
+            art_tile(app, Some(&track.id), art, 12.0),
+            column![
+                text(title_fitted)
+                    .size(if glass { 14.5 } else { 13.5 })
+                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                    .color(c(title_color))
+                    .wrapping(Wrapping::None),
+                text(meta)
+                    .size(if glass { 11.5 } else { 11.0 })
+                    .font(ui_regular(mode))
+                    .color(c(muted_color))
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(2)
+            .width(Fill),
         ]
-        .spacing(2)
+        .spacing(11)
+        .align_y(Alignment::Center)
         .width(Fill);
-        let duration = text(format_time(track.duration as f64))
-            .size(12.0)
-            .font(sans())
-            .color(c(t.text_muted));
-        let _ = title_color;
-        let body = row![cover, info, duration]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .width(Fill);
-        let row_button: Element<'_, Message> =
-            button(container(body).padding([8, 10]).width(Fill))
-                .on_press(Message::PlayTrack(track.id.clone()))
-                .style(move |_, status| {
-                    let active = matches!(status, button::Status::Pressed | button::Status::Hovered);
-                    button::Style {
-                        background: Some(Background::Color(if is_current {
-                            c(t.accent.with_alpha(0.12))
-                        } else if active {
-                            c(t.hover)
-                        } else {
-                            Color::TRANSPARENT
-                        })),
-                        text_color: c(t.text),
-                        border: Border {
-                            color: if is_current {
-                                c(t.accent.with_alpha(0.35))
-                            } else {
-                                c(t.border.with_alpha(0.55))
-                            },
-                            width: 1.0,
-                            radius: 16.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                })
-                .padding(0)
-                .width(Fill)
-                .into();
-        list = list.push(row_button);
+        let trailing: Element<'_, Message> = if is_current {
+            equalizer_bars(app, 16.0, 2.5, 2.0)
+        } else {
+            text(format_time(track.duration as f64))
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(muted_color))
+                .into()
+        };
+        info = info.push(container(trailing).width(Length::Fixed(38.0)).align_x(Alignment::End));
+        let row_id = format!("library-row-{}", track.id);
+        let row_el = button(container(info).padding(iced::Padding {
+            top: 7.0,
+            right: ROW_PAD_H,
+            bottom: 7.0,
+            left: ROW_PAD_H,
+        }))
+        .padding(0)
+        .width(Fill)
+        .on_press(tap(row_id.clone(), Message::PlayTrack(track.id.clone())))
+        .style(|_, _| button::Style {
+            background: None,
+            text_color: Color::WHITE,
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        });
+        let row_style = row_style_for(app, &row_id, is_current);
+        let row_card: Element<'_, Message> = container(row_el)
+            .width(Fill)
+            .style(move |_| row_style)
+            .into();
+        list = list.push(row_card);
     }
 
-    let summary = format!("{} track(s) in library", app.tracks.len());
-    scrollable(
-        column![
-            header(app, "Library", summary),
-            controls,
-            input,
-            container(list).padding([4, 0]).width(Fill),
-            space().height(16),
-        ]
-        .spacing(12)
-        .width(Fill)
-        .padding(iced::Padding { top: 8.0, right: 14.0, bottom: 12.0, left: 14.0 }),
-    )
-    .height(Fill)
+    let scroll_content = column![
+        header,
+        filter_field,
+        list,
+        space().height(8),
+    ]
+    .spacing(10)
     .width(Fill)
-    .style(scroll_style(t, mode))
-    .into()
+    .padding(iced::Padding {
+        top: 6.0,
+        right: H_PAD,
+        bottom: 10.0,
+        left: H_PAD,
+    });
+
+    mscroll(scroll_content, t, mode)
+        .height(Fill)
+        .width(Fill)
+        .into()
 }
+
+// ---------------------------------------------------------------------------
+// Search & Download
+// ---------------------------------------------------------------------------
 
 fn search_view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let screen_w = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let content_w = screen_w - H_PAD * 2.0;
     let external = app.search_mode == SearchMode::External;
+    let can_search = !app.search_loading && !app.search_query.trim().is_empty();
 
-    let mode_row = row![
-        action_button(
-            "YouTube Music",
+    let music_label = if glass { "YouTube Music" } else { "[ MUSIC ]" };
+    let external_label = if glass {
+        if app.settings.plugins.yt_dlp {
+            "YouTube · yt-dlp"
+        } else {
+            "YouTube · off"
+        }
+    } else if app.settings.plugins.yt_dlp {
+        "[ EXTERNAL / YT-DLP ]"
+    } else {
+        "[ EXTERNAL / OFF ]"
+    };
+    let modes = row![
+        container(action_button(
+            app,
+            "search-mode-music",
+            if glass { None } else { Some(icons::SEARCH) },
+            music_label,
+            mode_variant(glass, !external, false),
+            Fill,
+            !app.search_loading,
             Some(Message::SearchModeChanged(SearchMode::Music)),
-            if !external { BtnKind::Primary } else { BtnKind::Secondary },
-            t,
-            true,
-        ),
-        action_button(
-            "YouTube",
+        ))
+        .width(FillPortion(1)),
+        container(action_button(
+            app,
+            "search-mode-external",
+            if glass { None } else { Some(icons::GLOBE) },
+            external_label,
+            mode_variant(glass, external, false),
+            Fill,
+            !app.search_loading,
             Some(Message::SearchModeChanged(SearchMode::External)),
-            if external { BtnKind::Primary } else { BtnKind::Secondary },
-            t,
+        ))
+        .width(FillPortion(1)),
+    ]
+    .spacing(8)
+    .width(Fill);
+
+    let subtitle = if glass {
+        "YouTube Music search and optional yt-dlp downloads.".to_string()
+    } else {
+        "query youtube music / external yt-dlp".to_string()
+    };
+    let title = if glass { "Search & Download" } else { "Search" };
+    let header_extra: Element<'_, Message> = column![
+        modes,
+        text(if glass {
+            "External mode uses the verified runtime yt-dlp dependency. Nothing downloads until you tap the download button."
+        } else {
+            "> external mode: verified runtime yt-dlp. nothing downloads without explicit action."
+        })
+        .size(if glass { 11.5 } else { 10.5 })
+        .font(ui_regular(mode))
+        .color(c(if glass { g.text_muted } else { t.text_muted }))
+        .wrapping(Wrapping::Word),
+    ]
+    .spacing(6)
+    .width(Fill)
+    .into();
+
+    let search_input = search_field(
+        app,
+        "mobile-search-input",
+        if external {
+            if glass { "Search YouTube..." } else { "> search youtube..." }
+        } else if glass {
+            "Search YouTube Music..."
+        } else {
+            "> search youtube music..."
+        },
+        &app.search_query,
+        Message::SearchQueryChanged,
+        Some(Message::SearchSubmit),
+    );
+    let mut search_row_items: Vec<Element<'_, Message>> = vec![container(search_input).width(Fill).into()];
+    if !app.search_query.is_empty() && !app.search_loading {
+        search_row_items.push(icon_button(
+            app,
+            "search-clear",
+            icons::X,
+            16.0,
+            44.0,
+            mode_variant(glass, false, false),
             true,
-        ),
+            false,
+            Some(Message::SearchClearQuery),
+        ));
+    }
+    let search_action: Element<'_, Message> = if app.search_loading {
+        container(activity_dots(app, 18.0))
+            .width(Length::Fixed(46.0))
+            .height(Length::Fixed(46.0))
+            .center_x(Length::Fixed(46.0))
+            .center_y(Length::Fixed(46.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(if glass {
+                    g.accent_soft
+                } else {
+                    t.input
+                }))),
+                border: Border {
+                    color: c(if glass { g.accent } else { t.border_bright }),
+                    width: 1.0,
+                    radius: if glass { 999.0.into() } else { 0.0.into() },
+                },
+                ..Default::default()
+            })
+            .into()
+    } else {
+        icon_button(
+            app,
+            "search-submit",
+            icons::SEARCH,
+            19.0,
+            46.0,
+            mode_variant(glass, false, true),
+            can_search,
+            false,
+            if can_search { Some(Message::SearchSubmit) } else { None },
+        )
+    };
+    search_row_items.push(search_action);
+    let search_row = row(search_row_items)
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Fill);
+
+    let mut content = column![
+        header_card(app, title, subtitle, Some(header_extra)),
+        search_row,
     ]
     .spacing(10)
     .width(Fill);
 
-    let input_row = row![
-        container(
-            text_input(if external { "Search YouTube…" } else { "Search YouTube Music…" }, &app.search_query)
-                .on_input(Message::SearchQueryChanged)
-                .on_submit(Message::SearchSubmit)
-                .padding([13, 14])
-                .size(15.0)
-                .font(sans())
-                .style(input_style(t, mode, true, false))
-        )
-        .width(FillPortion(3)),
-        container(action_button(
-            if app.search_loading { "Searching…" } else { "Search" },
-            if app.search_loading { None } else { Some(Message::SearchSubmit) },
-            BtnKind::Primary,
-            t,
-            true,
-        ))
-        .width(FillPortion(1)),
-    ]
-    .spacing(10)
-    .width(Fill)
-    .align_y(Alignment::Center);
-
-    let mut list = column![].spacing(8).width(Fill);
     if external && !app.settings.plugins.yt_dlp {
-        list = list.push(
-            container(
-                text("Enable the YouTube Downloader plugin in Settings, or install yt-dlp from Install dependencies.")
-                    .size(13.0)
-                    .font(sans())
-                    .color(c(t.text_muted)),
-            )
-            .padding(14)
-            .width(Fill)
-            .style(card_style(t)),
-        );
-    }
-    if let Some(error) = &app.search_error {
-        list = list.push(
-            container(text(error.clone()).size(13.0).font(sans()).color(c(t.danger)))
-                .padding(14)
-                .width(Fill)
-                .style(card_style(t)),
-        );
-    }
-    if let Some(notice) = &app.search_notice {
-        list = list.push(
-            container(text(notice.clone()).size(13.0).font(sans()).color(c(t.text_muted)))
-                .padding(14)
-                .width(Fill)
-                .style(card_style(t)),
-        );
-    }
-    if app.search_loading {
-        list = list.push(
-            container(text("Searching…").size(14.0).font(sans()).color(c(t.text_muted)))
-                .padding(20)
-                .center_x(Fill)
-                .width(Fill)
-                .style(card_style(t)),
-        );
-    }
-    if let Some(results) = &app.search_results {
-        if results.is_empty() && !app.search_loading {
-            list = list.push(
-                container(text("No results").size(14.0).font(sans()).color(c(t.text_muted)))
-                    .padding(20)
-                    .width(Fill)
-                    .style(card_style(t)),
-            );
-        }
-        for item in results.iter().take(50) {
-            let job = app.download_jobs.get(&item.id);
-            let downloading = job
-                .map(|job| job.status == crate::state::DownloadStatus::Downloading)
-                .unwrap_or(false);
-            let completed = job
-                .map(|job| job.status == crate::state::DownloadStatus::Completed)
-                .unwrap_or(false);
-            let label = if completed {
-                "Added"
-            } else if downloading {
-                "Downloading"
-            } else if app.downloading_id.as_deref() == Some(item.id.as_str()) {
-                "Working…"
-            } else {
-                "Download"
-            };
-            let can_press = !downloading && !completed && app.downloading_id.is_none();
-            let info = column![
-                text(item.title.clone())
-                    .size(15.0)
-                    .font(sans_weight(iced::font::Weight::Semibold))
-                    .color(c(t.text_bright))
-                    .wrapping(Wrapping::Word),
-                text(format!("{} · {}", item.author, format_time(item.duration as f64)))
-                    .size(12.5)
-                    .font(sans())
-                    .color(c(t.text_muted)),
+        let notice = container(
+            column![
+                text(if glass {
+                    "YouTube Downloader plugin is disabled."
+                } else {
+                    "[ PLUGIN DISABLED ]"
+                })
+                .size(if glass { 13.0 } else { 12.0 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(Rgba::rgb(253, 230, 138))),
+                text(if glass {
+                    "Enable the plugin or install the runtime yt-dlp dependency to search external sources."
+                } else {
+                    "> enable plugin or install yt-dlp dependency"
+                })
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(Rgba::rgb(254, 243, 199)))
+                .wrapping(Wrapping::Word),
+                row![
+                    action_button(
+                        app,
+                        "search-enable-ytdlp",
+                        None,
+                        if glass { "Enable plugin" } else { "[ ENABLE ]" },
+                        mode_variant(glass, false, true),
+                        Length::Shrink,
+                        true,
+                        Some(Message::TogglePlugin(PluginKind::YtDlp)),
+                    ),
+                    action_button(
+                        app,
+                        "search-install-deps",
+                        Some(icons::PACKAGE),
+                        if glass { "Install dependencies" } else { "[ DEPS ]" },
+                        mode_variant(glass, false, false),
+                        Length::Shrink,
+                        !app.deps_busy,
+                        Some(Message::MobileDepsRefresh),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(3)
-            .width(Fill);
-            let row_body = row![
-                container(icon(icons::MUSIC, 22.0, accent(t)))
-                    .width(42.0)
-                    .height(42.0)
-                    .center_x(Length::Fixed(42.0))
-                    .center_y(Length::Fixed(42.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(c(t.accent.with_alpha(0.12)))),
-                        border: Border {
-                            color: c(t.accent.with_alpha(0.3)),
-                            width: 1.0,
-                            radius: 10.0.into(),
-                        },
-                        ..Default::default()
-                    }),
-                info,
-                action_button(
-                    label,
-                    if can_press {
-                        Some(Message::DownloadSingle(item.id.clone()))
-                    } else {
-                        None
-                    },
-                    if completed { BtnKind::Secondary } else { BtnKind::Primary },
-                    t,
+            .spacing(6)
+            .width(Fill),
+        )
+        .padding(if glass { [12, 12] } else { [9, 10] })
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(crate::theme::rgba_hex(
+                "#451a03",
+                if glass { 0.22 } else { 0.16 },
+            )))),
+            border: Border {
+                color: c(crate::theme::hex("#78350f")),
+                width: 1.0,
+                radius: if glass { 16.0.into() } else { 0.0.into() },
+            },
+            ..Default::default()
+        });
+        content = content.push(notice);
+    }
+
+    if let Some(error) = &app.search_error {
+        let retry = !app.search_loading && !app.search_query.trim().is_empty();
+        let card = container(
+            column![
+                row![
+                    icon(icons::TRIANGLE_ALERT, 16.0, c(t.danger)),
+                    text("Search failed")
+                        .size(13.0)
+                        .font(ui_weight(mode, iced::font::Weight::Semibold))
+                        .color(c(t.danger)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+                text(error.clone())
+                    .size(12.0)
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text } else { t.text }))
+                    .wrapping(Wrapping::Word),
+                if retry {
+                    action_button(
+                        app,
+                        "search-retry",
+                        Some(icons::REFRESH_CW),
+                        if glass { "Retry" } else { "[ RETRY ]" },
+                        mode_variant(glass, false, false),
+                        Length::Shrink,
+                        true,
+                        Some(Message::SearchSubmit),
+                    )
+                } else {
+                    space().height(0).into()
+                },
+            ]
+            .spacing(7)
+            .width(Fill),
+        )
+        .padding(if glass { [11, 12] } else { [9, 10] })
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(t.danger.with_alpha(0.10)))),
+            border: Border {
+                color: c(t.danger.with_alpha(0.42)),
+                width: 1.0,
+                radius: if glass { 16.0.into() } else { 0.0.into() },
+            },
+            ..Default::default()
+        });
+        let card_el: Element<'_, Message> = card.into();
+        content = content.push(card_el);
+    }
+
+    if let Some(notice) = &app.search_notice {
+        let card = container(
+            row![
+                icon(icons::TRIANGLE_ALERT, 15.0, c(Rgba::rgb(253, 230, 138))),
+                text(notice.clone())
+                    .size(11.5)
+                    .font(ui_regular(mode))
+                    .color(c(Rgba::rgb(254, 243, 199)))
+                    .wrapping(Wrapping::Word)
+                    .width(Fill),
+                icon_button(
+                    app,
+                    "search-dismiss-notice",
+                    icons::X,
+                    13.0,
+                    34.0,
+                    ButtonKind::Ghost,
+                    true,
                     false,
+                    Some(Message::SearchDismissNotice),
                 ),
             ]
-            .spacing(10)
+            .spacing(7)
             .align_y(Alignment::Center)
-            .width(Fill);
-            list = list.push(
-                container(row_body)
-                    .padding(10)
-                    .width(Fill)
-                    .style(card_style(t)),
-            );
-        }
+            .width(Fill),
+        )
+        .padding(if glass { [8, 10] } else { [6, 8] })
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(crate::theme::rgba_hex("#451a03", 0.25)))),
+            border: Border {
+                color: c(crate::theme::hex("#78350f")),
+                width: 1.0,
+                radius: if glass { 14.0.into() } else { 0.0.into() },
+            },
+            ..Default::default()
+        });
+        let card_el: Element<'_, Message> = card.into();
+        content = content.push(card_el);
     }
 
-    scrollable(
-        column![
-            header(app, "Search & Download", "Find tracks on YouTube Music or YouTube.".to_string()),
-            mode_row,
-            input_row,
-            list,
-            space().height(16),
-        ]
-        .spacing(12)
+    if app.search_loading {
+        for index in 0..3 {
+            let row_el = shimmer_row(app, index, content_w);
+            content = content.push(row_el);
+        }
+    } else if let Some(results) = &app.search_results {
+        let count = results.len();
+        if count > 0 {
+            let res_header = row![
+                text(if glass { "Results" } else { "[ RESULTS ]" })
+                    .size(if glass { 14.0 } else { 12.0 })
+                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright })),
+                status_badge(
+                    app,
+                    count_text(count, "track", "tracks"),
+                    BadgeTone::Muted,
+                ),
+                space().width(Fill),
+                action_button(
+                    app,
+                    "search-clear-results",
+                    None,
+                    if glass { "Clear" } else { "[ CLEAR ]" },
+                    mode_variant(glass, false, false),
+                    Length::Shrink,
+                    true,
+                    Some(Message::SearchClearResults),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill);
+            let res_header_el: Element<'_, Message> = res_header.into();
+            content = content.push(res_header_el);
+        }
+        let art = 52.0_f32;
+        let action_w = 46.0_f32;
+        let info_w = (content_w - ROW_PAD_H * 2.0 - art - 12.0 - action_w - 10.0 - 8.0).max(80.0);
+        let mono = !glass;
+        for item in results.iter().take(60) {
+            let job = app.download_jobs.get(&item.id);
+            let status = job.map(|job| job.status);
+            let is_downloading = app.downloading_id.as_deref() == Some(item.id.as_str())
+                || status == Some(DownloadStatus::Downloading);
+            let completed = status == Some(DownloadStatus::Completed);
+            let failed = status == Some(DownloadStatus::Failed);
+            let busy_other = app.download_busy
+                && app.downloading_id.as_deref() != Some(item.id.as_str());
+            let content_w_text = info_w;
+            let title = fit_text(&item.title, content_w_text, if glass { 14.5 } else { 13.5 }, mono);
+            let meta = fit_text(
+                &format!("{} · {}", item.author, format_time(item.duration as f64)),
+                content_w_text,
+                11.5,
+                mono,
+            );
+            let mut info = column![
+                text(title)
+                    .size(if glass { 14.5 } else { 13.5 })
+                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright }))
+                    .wrapping(Wrapping::None),
+                text(meta)
+                    .size(if glass { 11.5 } else { 11.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted }))
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(2)
+            .width(Fill);
+            if is_downloading {
+                let bar_w = (content_w_text - 4.0).max(60.0);
+                info = info.push(container(activity_bar(app, bar_w, 3.0)).padding(iced::Padding {
+                    top: 5.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }));
+            }
+            let action: Element<'_, Message> = if is_downloading {
+                container(activity_dots(app, 17.0))
+                    .width(Length::Fixed(44.0))
+                    .height(Length::Fixed(44.0))
+                    .center_x(Fill)
+                    .center_y(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c(if glass {
+                            g.accent_soft
+                        } else {
+                            t.input
+                        }))),
+                        border: Border {
+                            color: c(if glass { g.accent.with_alpha(0.55) } else { t.border_bright }),
+                            width: 1.0,
+                            radius: if glass { 999.0.into() } else { 0.0.into() },
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+            } else if completed {
+                container(icon(
+                    icons::CHECK,
+                    19.0,
+                    c(if glass { g.accent } else { Rgba::rgb(110, 231, 183) }),
+                ))
+                .width(Length::Fixed(44.0))
+                .height(Length::Fixed(44.0))
+                .center_x(Length::Fixed(44.0))
+                .center_y(Length::Fixed(44.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(if glass {
+                        g.accent_soft
+                    } else {
+                        t.tag_bg
+                    }))),
+                    border: Border {
+                        color: c(if glass { g.accent.with_alpha(0.35) } else { t.border_bright }),
+                        width: 1.0,
+                        radius: if glass { 999.0.into() } else { 0.0.into() },
+                    },
+                    ..Default::default()
+                })
+                .into()
+            } else if failed {
+                icon_button(
+                    app,
+                    &format!("search-dl-{}", item.id),
+                    icons::TRIANGLE_ALERT,
+                    18.0,
+                    44.0,
+                    ButtonKind::Danger,
+                    !app.download_busy,
+                    false,
+                    if app.download_busy {
+                        None
+                    } else {
+                        Some(Message::DownloadSingle(item.id.clone()))
+                    },
+                )
+            } else {
+                icon_button(
+                    app,
+                    &format!("search-dl-{}", item.id),
+                    icons::DOWNLOAD,
+                    19.0,
+                    44.0,
+                    mode_variant(glass, false, true),
+                    !busy_other && app.downloading_id.is_none(),
+                    false,
+                    if busy_other || app.downloading_id.is_some() {
+                        None
+                    } else {
+                        Some(Message::DownloadSingle(item.id.clone()))
+                    },
+                )
+            };
+            let row_id = format!("search-result-{}", item.id);
+            let body = container(
+                row![
+                    art_tile(app, Some(&item.id), art, 12.0),
+                    info,
+                    action,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .padding(iced::Padding {
+                top: 8.0,
+                right: ROW_PAD_H,
+                bottom: 8.0,
+                left: ROW_PAD_H,
+            })
+            .width(Fill);
+            let style = row_style_for(app, &row_id, is_downloading);
+            let row_el: Element<'_, Message> = container(body)
+                .width(Fill)
+                .style(move |_: &Theme| style)
+                .into();
+            content = content.push(row_el);
+        }
+        if results.is_empty() {
+            content = content.push(empty_state(
+                app,
+                icons::SEARCH,
+                if glass { "No results yet" } else { "[ NO RESULTS ]" },
+                if glass {
+                    "Try a different search query."
+                } else {
+                    "> try a different query"
+                },
+            ));
+        }
+    } else {
+        content = content.push(empty_state(
+            app,
+            icons::SEARCH,
+            if glass { "Find something to play" } else { "[ AWAITING QUERY ]" },
+            if glass {
+                "Search YouTube Music, or enter a query in external mode to download with yt-dlp."
+            } else {
+                "> enter query to search youtube music or external yt-dlp sources"
+            },
+        ));
+    }
+
+    let scroll_content = column![content, space().height(10)]
         .width(Fill)
-        .padding(iced::Padding { top: 8.0, right: 14.0, bottom: 12.0, left: 14.0 }),
-    )
-    .height(Fill)
-    .width(Fill)
-    .style(scroll_style(t, mode))
-    .into()
+        .padding(iced::Padding {
+            top: 6.0,
+            right: H_PAD,
+            bottom: 10.0,
+            left: H_PAD,
+        });
+    mscroll(scroll_content, t, mode)
+        .height(Fill)
+        .width(Fill)
+        .into()
 }
+
+fn shimmer_row<'a>(app: &'a App, index: usize, content_w: f32) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let base = if glass { t.glass.row } else { t.panel };
+    let bright = if glass { t.glass.row_hover } else { t.hover };
+    let phase = app.mobile_anim_time;
+    let shimmer = (0.35 + 0.35 * ((phase * 3.2 + index as f32 * 0.9).sin() * 0.5 + 0.5)).clamp(0.0, 1.0);
+    let block_color = base.mix(bright, shimmer);
+    let art_size = 52.0;
+    let line_w = (content_w - ROW_PAD_H * 2.0 - art_size - 12.0 - 46.0 - 10.0).max(90.0);
+    let block = |w: f32, h: f32| -> Element<'a, Message> {
+        container(space())
+            .width(Length::Fixed(w))
+            .height(Length::Fixed(h))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(block_color))),
+                border: Border {
+                    radius: if glass { 999.0.into() } else { 0.0.into() },
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+    };
+    let body = container(
+        row![
+            container(space())
+                .width(Length::Fixed(art_size))
+                .height(Length::Fixed(art_size))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(block_color))),
+                    border: Border {
+                        radius: if glass { 12.0.into() } else { 0.0.into() },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            column![block(line_w * 0.72, 12.0), block(line_w * 0.45, 10.0)]
+                .spacing(8)
+                .width(Fill),
+            block(42.0, 42.0),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Fill),
+    )
+    .padding(iced::Padding {
+        top: 8.0,
+        right: ROW_PAD_H,
+        bottom: 8.0,
+        left: ROW_PAD_H,
+    })
+    .width(Fill);
+    let t2 = t;
+    let m2 = mode;
+    container(body)
+        .width(Fill)
+        .style(move |_| {
+            let mut s = row_card_style(t2, m2, false);
+            if m2 == UiMode::Glass {
+                s.border.radius = 18.0.into();
+            } else {
+                s.border.radius = 0.0.into();
+            }
+            s
+        })
+        .into()
+}
+
+fn empty_state<'a>(
+    app: &'a App,
+    svg: &'static [u8],
+    title: &str,
+    subtitle: &str,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    panel_surface(
+        app,
+        column![
+            container(icon(svg, 26.0, c(if glass { g.accent } else { t.text_muted })))
+                .padding(12)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(if glass {
+                        g.accent_soft
+                    } else {
+                        t.input
+                    }))),
+                    border: Border {
+                        color: c(if glass { g.border_strong } else { t.border }),
+                        width: 1.0,
+                        radius: if glass { 18.0.into() } else { 0.0.into() },
+                    },
+                    ..Default::default()
+                }),
+            text(title.to_string())
+                .size(if glass { 16.0 } else { 13.0 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(if glass { g.text_bright } else { t.text_bright }))
+                .align_x(Alignment::Center),
+            text(subtitle.to_string())
+                .size(if glass { 12.5 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .align_x(Alignment::Center)
+                .wrapping(Wrapping::Word),
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center)
+        .width(Fill)
+        .into(),
+        iced::Padding {
+            top: 22.0,
+            right: 18.0,
+            bottom: 22.0,
+            left: 18.0,
+        },
+        if glass { 22.0 } else { 0.0 },
+        true,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Playlists
+// ---------------------------------------------------------------------------
 
 fn playlists_view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
-    let mut list = column![].spacing(10).width(Fill);
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let screen_w = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let content_w = screen_w - H_PAD * 2.0;
+    let subtitle = if glass {
+        format!("{} · curated collections", count_text(app.playlists.len(), "playlist", "playlists"))
+    } else {
+        format!("{} stored", count_text(app.playlists.len(), "playlist", "playlists"))
+    };
+    let title = if glass { "Playlists" } else { "Playlist Vault" };
+    let header = header_card(app, title, subtitle, None);
+
+    let mut list = column![].spacing(9).width(Fill);
     if app.playlists.is_empty() {
-        list = list.push(
-            container(
-                column![
-                    icon(icons::LIST_MUSIC, 34.0, c(t.text_muted)),
-                    text("No playlists yet")
-                        .size(16.0)
-                        .font(sans_weight(iced::font::Weight::Semibold))
-                        .color(c(t.text_bright)),
-                    text("Create playlists from the desktop app or import a CSV playlist.")
-                        .size(13.0)
-                        .font(sans())
-                        .color(c(t.text_muted))
-                        .align_x(Alignment::Center),
-                ]
-                .spacing(8)
-                .align_x(Alignment::Center),
-            )
-            .padding(24)
-            .width(Fill)
-            .style(card_style(t)),
-        );
+        list = list.push(empty_state(
+            app,
+            icons::LIST_MUSIC,
+            if glass { "No playlists yet" } else { "[ NO PLAYLISTS ]" },
+            if glass {
+                "Import an Exportify CSV or create playlists on the desktop app."
+            } else {
+                "> import exportify csv or create playlists on desktop"
+            },
+        ));
     }
+    let mono = !glass;
     for playlist in &app.playlists {
         let selected = app.selected_playlist.as_deref() == Some(playlist.id.as_str());
         let count = playlist.track_ids.len();
-        let header_row = row![
-            container(icon(icons::LIST_MUSIC, 22.0, accent(t)))
+        let name = fit_text(&playlist.name, content_w - 150.0, 15.0, mono);
+        let cards_row = row![
+            container(icon(icons::LIST_MUSIC, 21.0, c(if glass { g.accent } else { t.border_bright })))
                 .width(42.0)
                 .height(42.0)
                 .center_x(Length::Fixed(42.0))
                 .center_y(Length::Fixed(42.0))
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(c(t.accent.with_alpha(0.12)))),
+                    background: Some(Background::Color(c(if glass {
+                        g.accent_soft
+                    } else {
+                        t.input
+                    }))),
                     border: Border {
-                        color: c(t.accent.with_alpha(0.3)),
+                        color: c(if glass { g.border_strong } else { t.border }),
                         width: 1.0,
-                        radius: 10.0.into(),
+                        radius: if glass { 12.0.into() } else { 0.0.into() },
                     },
                     ..Default::default()
                 }),
             column![
-                text(playlist.name.clone())
-                    .size(16.0)
-                    .font(sans_weight(iced::font::Weight::Semibold))
-                    .color(c(t.text_bright)),
-                text(format!("{count} track(s)"))
-                    .size(12.5)
-                    .font(sans())
-                    .color(c(t.text_muted)),
+                text(name)
+                    .size(if glass { 15.0 } else { 14.0 })
+                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright }))
+                    .wrapping(Wrapping::None),
+                text(count_text(count, "track", "tracks"))
+                    .size(if glass { 12.0 } else { 11.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted })),
             ]
             .spacing(2)
             .width(Fill),
             icon_button(
+                app,
+                &format!("playlist-play-{}", playlist.id),
                 icons::PLAY_FILLED,
-                Some(Message::PlayPlaylist(playlist.id.clone())),
-                t,
                 18.0,
-                BtnKind::Primary,
+                42.0,
+                mode_variant(glass, false, true),
+                count > 0,
                 false,
+                if count > 0 {
+                    Some(Message::PlayPlaylist(playlist.id.clone()))
+                } else {
+                    None
+                },
             ),
             icon_button(
+                app,
+                &format!("playlist-toggle-{}", playlist.id),
                 if selected { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN },
+                18.0,
+                42.0,
+                mode_variant(glass, selected, false),
+                true,
+                selected,
                 Some(Message::SelectPlaylist(if selected {
                     None
                 } else {
                     Some(playlist.id.clone())
                 })),
-                t,
-                18.0,
-                BtnKind::Secondary,
-                false,
             ),
         ]
-        .spacing(10)
+        .spacing(9)
         .align_y(Alignment::Center)
         .width(Fill);
-        let mut card = column![header_row].spacing(8).width(Fill);
+
+        let mut card = column![cards_row].spacing(8).width(Fill);
         if selected {
             if playlist.track_ids.is_empty() {
-                card = card.push(text("Empty playlist").size(13.0).font(sans()).color(c(t.text_muted)));
+                card = card.push(
+                    text(if glass { "This playlist is empty." } else { "> empty playlist" })
+                        .size(12.0)
+                        .font(ui_regular(mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted })),
+                );
             }
-            for (index, track_id) in playlist.track_ids.iter().take(100).enumerate() {
+            let track_text_w = (content_w - ROW_PAD_H * 2.0 - 40.0 - 12.0 - 12.0).max(90.0);
+            for (index, track_id) in playlist.track_ids.iter().take(120).enumerate() {
                 let Some(track) = app.tracks.iter().find(|track| &track.id == track_id) else {
                     continue;
                 };
                 let entry_id = playlist.entry_ids.get(index).cloned().unwrap_or_default();
-                let track_row = row![
-                    cover_box(app, Some(&track.id), 40.0),
-                    column![
-                        text(track.title.clone())
-                            .size(14.0)
-                            .font(sans_weight(iced::font::Weight::Medium))
-                            .color(c(t.text_bright))
-                            .wrapping(Wrapping::None),
-                        text(track.author.clone())
-                            .size(12.0)
-                            .font(sans())
-                            .color(c(t.text_muted))
-                            .wrapping(Wrapping::None),
-                    ]
-                    .spacing(1)
-                    .width(Fill),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center)
-                .width(Fill);
+                let is_current = app
+                    .current
+                    .as_ref()
+                    .map(|current| current.id == track.id)
+                    .unwrap_or(false);
+                let title = fit_text(&display_title(track), track_text_w, 13.5, mono);
+                let author = fit_text(
+                    &track.author,
+                    track_text_w,
+                    11.0,
+                    mono,
+                );
                 let message = if entry_id.is_empty() {
                     Message::PlayTrack(track.id.clone())
                 } else {
@@ -820,450 +2505,1217 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                         entry_id,
                     }
                 };
-                card = card.push(
-                    button(track_row)
-                        .on_press(message)
-                        .style(move |_, status| button::Style {
-                            background: Some(Background::Color(match status {
-                                button::Status::Pressed | button::Status::Hovered => c(t.hover),
-                                _ => Color::TRANSPARENT,
+                let row_inner = row![
+                    art_tile(app, Some(&track.id), 38.0, 10.0),
+                    column![
+                        text(title)
+                            .size(if glass { 13.5 } else { 12.5 })
+                            .font(ui_weight(mode, iced::font::Weight::Semibold))
+                            .color(c(if glass { g.text_bright } else { t.text_bright }))
+                            .wrapping(Wrapping::None),
+                        text(author)
+                            .size(if glass { 11.0 } else { 10.5 })
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_muted }))
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(1)
+                    .width(Fill),
+                    if is_current {
+                        equalizer_bars(app, 14.0, 2.5, 2.0)
+                    } else {
+                        text(format_time(track.duration as f64))
+                            .size(11.0)
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_muted }))
+                            .into()
+                    },
+                ]
+                .spacing(9)
+                .align_y(Alignment::Center)
+                .width(Fill);
+                let row_id = format!("playlist-entry-{}-{}", playlist.id, track.id);
+                let row_el = button(row_inner)
+                    .padding(iced::Padding {
+                        top: 5.0,
+                        right: 4.0,
+                        bottom: 5.0,
+                        left: 4.0,
+                    })
+                    .width(Fill)
+                    .on_press(tap(row_id.clone(), message))
+                    .style(move |_, status| {
+                        let pressed = matches!(status, button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(if pressed {
+                                c(if glass { g.row_hover } else { t.hover })
+                            } else {
+                                Color::TRANSPARENT
                             })),
                             text_color: c(t.text),
                             border: Border {
                                 color: Color::TRANSPARENT,
                                 width: 0.0,
-                                radius: 10.0.into(),
+                                radius: if glass { 10.0.into() } else { 0.0.into() },
                             },
                             shadow: Shadow::default(),
                             snap: true,
-                        })
-                        .padding([6, 4])
-                        .width(Fill),
-                );
+                        }
+                    });
+                card = card.push(row_el);
             }
         }
+        let card: Element<'_, Message> = card.into();
         list = list.push(
-            container(card)
-                .padding(12)
-                .width(Fill)
-                .style(card_style(t)),
+            panel_surface(
+                app,
+                card,
+                iced::Padding {
+                    top: 10.0,
+                    right: 12.0,
+                    bottom: 10.0,
+                    left: 12.0,
+                },
+                if glass { 20.0 } else { 0.0 },
+                false,
+            ),
         );
     }
 
-    scrollable(
-        column![
-            header(app, "Playlists", format!("{} playlist(s)", app.playlists.len())),
-            list,
-            space().height(16),
-        ]
-        .spacing(12)
+    let scroll_content = column![header, list, space().height(8)]
+        .spacing(10)
         .width(Fill)
-        .padding(iced::Padding { top: 8.0, right: 14.0, bottom: 12.0, left: 14.0 }),
-    )
-    .height(Fill)
+        .padding(iced::Padding {
+            top: 6.0,
+            right: H_PAD,
+            bottom: 10.0,
+            left: H_PAD,
+        });
+    mscroll(scroll_content, t, mode)
+        .height(Fill)
+        .width(Fill)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+fn meta_row<'a>(app: &'a App, label: &str, value: String) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    row![
+        text(label.to_string())
+            .size(if glass { 11.5 } else { 10.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text_muted } else { t.text_muted })),
+        space().width(Fill),
+        text(value)
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text } else { t.text_bright }))
+            .wrapping(Wrapping::None),
+    ]
+    .align_y(Alignment::Center)
     .width(Fill)
-    .style(scroll_style(t, mode))
     .into()
 }
 
 fn settings_view(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
     let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let screen_w = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let content_w = (screen_w - H_PAD * 2.0).max(280.0);
     let deps = &app.deps_status;
     let busy = app.deps_busy;
 
-    let status_color = match deps.phase {
-        DepPhase::Installed => t.accent,
-        DepPhase::UpdateAvailable => Rgba::rgb(245, 158, 11),
-        DepPhase::Error => t.danger,
-        _ => t.text_bright,
+    let subtitle = if glass {
+        "Appearance, playback, storage and runtime dependencies".to_string()
+    } else {
+        "appearance / playback / storage / runtime".to_string()
+    };
+    let title = if glass { "Settings" } else { "System Config" };
+    let header = header_card(app, title, subtitle, None);
+
+    // ---- Install dependencies (compact) ----
+    let (badge_label, badge_tone, status_color) = match deps.phase {
+        DepPhase::NotInstalled => ("Not installed", BadgeTone::Muted, if glass { g.text_muted } else { t.text_muted }),
+        DepPhase::Downloading => ("Downloading", BadgeTone::Good, if glass { g.accent } else { t.border_bright }),
+        DepPhase::Verifying => ("Verifying", BadgeTone::Good, if glass { g.accent } else { t.border_bright }),
+        DepPhase::Installed => ("Installed", BadgeTone::Good, if glass { g.accent } else { Rgba::rgb(110, 231, 183) }),
+        DepPhase::UpdateAvailable => ("Update available", BadgeTone::Warn, Rgba::rgb(245, 158, 11)),
+        DepPhase::Removing => ("Removing", BadgeTone::Muted, if glass { g.text_muted } else { t.text_muted }),
+        DepPhase::Error => ("Error", BadgeTone::Bad, t.danger),
     };
 
-    let mut dep_details = column![
-        text(deps.status_text())
-            .size(16.0)
-            .font(sans_weight(iced::font::Weight::Semibold))
-            .color(c(status_color))
-            .wrapping(Wrapping::Word),
+    let icon_tile = container(icon(
+        icons::PACKAGE,
+        21.0,
+        c(if glass { g.accent } else { t.border_bright }),
+    ))
+    .width(40.0)
+    .height(40.0)
+    .center_x(Length::Fixed(40.0))
+    .center_y(Length::Fixed(40.0))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c(if glass {
+            g.accent_soft
+        } else {
+            t.input
+        }))),
+        border: Border {
+            color: c(if glass { g.border_strong } else { t.border }),
+            width: 1.0,
+            radius: if glass { 12.0.into() } else { 0.0.into() },
+        },
+        ..Default::default()
+    });
+
+    let mut dep_col = column![
+        row![
+            icon_tile,
+            column![
+                text(if glass { "Install dependencies" } else { "> INSTALL DEPENDENCIES" })
+                    .size(if glass { 17.0 } else { 14.0 })
+                    .font(ui_weight(mode, iced::font::Weight::Bold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright })),
+                text("yt-dlp · pure Python runtime dependency")
+                    .size(if glass { 11.5 } else { 10.5 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted })),
+            ]
+            .spacing(2)
+            .width(Fill),
+            status_badge(app, badge_label.to_string(), badge_tone),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Fill),
     ]
-    .spacing(6)
+    .spacing(9)
     .width(Fill);
 
-    if let Some(version) = &deps.version {
-        dep_details = dep_details.push(
-            text(format!("Installed version: {version}"))
-                .size(13.0)
-                .font(sans())
-                .color(c(t.text_muted)),
-        );
-    }
-    if let Some(latest) = &deps.latest_version {
-        dep_details = dep_details.push(
-            text(format!("Latest official release: {latest}"))
-                .size(13.0)
-                .font(sans())
-                .color(c(t.text_muted)),
-        );
-    }
-    if deps.size_bytes > 0 {
-        dep_details = dep_details.push(
-            text(format!(
-                "Size: {:.2} MB",
-                deps.size_bytes as f64 / 1_048_576.0
-            ))
-            .size(13.0)
-            .font(sans())
-            .color(c(t.text_muted)),
-        );
-    }
-    if let Some(checksum) = &deps.checksum {
-        let short: String = checksum.chars().take(16).collect();
-        dep_details = dep_details.push(
-            text(format!("SHA-256: {short}…"))
-                .size(12.0)
-                .font(sans())
-                .color(c(t.text_muted)),
-        );
-    }
     if deps.phase == DepPhase::Downloading {
+        let progress_w = (content_w - 56.0).max(120.0);
         let ratio = match deps.total_bytes {
             Some(total) if total > 0 => (deps.received_bytes as f32 / total as f32).clamp(0.0, 1.0),
             _ => 0.0,
         };
-        dep_details = dep_details.push(
-            slider(0.0..=1.0, ratio, |_| Message::Noop)
-                .step(0.01_f32)
-                .style(slider_style(t, mode))
-                .width(Fill),
+        if deps.total_bytes.unwrap_or(0) > 0 {
+            let fill_w = (progress_w * ratio).max(2.0);
+            let bar: Element<'_, Message> = container(
+                row![
+                    container(space())
+                        .width(Length::Fixed(fill_w))
+                        .height(Length::Fixed(5.0))
+                        .style(move |_: &Theme| container::Style {
+                            background: Some(Background::Color(c(if glass {
+                                g.accent
+                            } else {
+                                t.border_bright
+                            }))),
+                            border: Border {
+                                radius: if glass { 999.0.into() } else { 0.0.into() },
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                    space().width(Fill),
+                ]
+                .width(Fill)
+                .height(Length::Fixed(5.0)),
+            )
+            .width(Length::Fixed(progress_w))
+            .height(Length::Fixed(5.0))
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(if glass {
+                    g.input
+                } else {
+                    t.input
+                }))),
+                border: Border {
+                    radius: if glass { 999.0.into() } else { 0.0.into() },
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into();
+            dep_col = dep_col.push(bar);
+        } else {
+            dep_col = dep_col.push(activity_bar(app, progress_w, 5.0));
+        }
+        dep_col = dep_col.push(meta_row(
+            app,
+            "Progress",
+            format!(
+                "{:.1} / {} MB",
+                deps.received_bytes as f64 / 1_048_576.0,
+                deps.total_bytes
+                    .map(|v| format!("{:.1}", v as f64 / 1_048_576.0))
+                    .unwrap_or_else(|| "?".to_string())
+            ),
+        ));
+    }
+    if deps.phase == DepPhase::Verifying || deps.phase == DepPhase::Removing {
+        let progress_w = (content_w - 56.0).max(120.0);
+        dep_col = dep_col.push(activity_bar(app, progress_w, 5.0));
+    }
+
+    let mut meta: Vec<Element<'_, Message>> = Vec::new();
+    if let Some(version) = &deps.version {
+        meta.push(meta_row(app, "Version", version.clone()));
+    }
+    if let Some(latest) = &deps.latest_version {
+        meta.push(meta_row(app, "Latest release", latest.clone()));
+    }
+    if deps.size_bytes > 0 {
+        meta.push(meta_row(
+            app,
+            "Installed size",
+            format!("{:.2} MB", deps.size_bytes as f64 / 1_048_576.0),
+        ));
+    }
+    if let Some(checksum) = &deps.checksum {
+        let short: String = checksum.chars().take(16).collect();
+        meta.push(meta_row(app, "SHA-256", format!("{short}...")));
+    }
+    if !meta.is_empty() {
+        dep_col = dep_col.push(
+            container(column(meta).spacing(5).width(Fill))
+                .padding(iced::Padding {
+                    top: 8.0,
+                    right: 10.0,
+                    bottom: 8.0,
+                    left: 10.0,
+                })
+                .width(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(if glass {
+                        g.input.with_alpha(0.62)
+                    } else {
+                        t.input
+                    }))),
+                    border: Border {
+                        color: c(if glass { g.border } else { t.border }),
+                        width: 1.0,
+                        radius: if glass { 12.0.into() } else { 0.0.into() },
+                    },
+                    ..Default::default()
+                }),
         );
     }
+
     if let Some(error) = &deps.error {
-        dep_details = dep_details.push(
+        let error_text = if error.chars().count() > 240 {
+            format!("{}...", error.chars().take(240).collect::<String>())
+        } else {
+            error.clone()
+        };
+        dep_col = dep_col.push(
             container(
-                text(error.clone())
-                    .size(12.5)
-                    .font(sans())
+                text(error_text)
+                    .size(if glass { 11.5 } else { 10.5 })
+                    .font(ui_regular(mode))
                     .color(c(t.danger))
                     .wrapping(Wrapping::Word),
             )
-            .padding(10)
+            .padding(if glass { [8, 10] } else { [6, 8] })
             .width(Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Color(c(t.danger.with_alpha(0.10)))),
                 border: Border {
-                    color: c(t.danger.with_alpha(0.35)),
+                    color: c(t.danger.with_alpha(0.38)),
                     width: 1.0,
-                    radius: 10.0.into(),
+                    radius: if glass { 12.0.into() } else { 0.0.into() },
                 },
                 ..Default::default()
             }),
         );
     }
 
+    let install_label = match deps.phase {
+        DepPhase::Installed => {
+            if glass {
+                "Check for updates"
+            } else {
+                "[ CHECK UPDATES ]"
+            }
+        }
+        DepPhase::UpdateAvailable => {
+            if glass {
+                "Update yt-dlp"
+            } else {
+                "[ UPDATE YT-DLP ]"
+            }
+        }
+        DepPhase::Downloading => {
+            if glass {
+                "Downloading..."
+            } else {
+                "[ DOWNLOADING... ]"
+            }
+        }
+        DepPhase::Verifying => {
+            if glass {
+                "Verifying..."
+            } else {
+                "[ VERIFYING... ]"
+            }
+        }
+        DepPhase::Removing => {
+            if glass {
+                "Removing..."
+            } else {
+                "[ REMOVING... ]"
+            }
+        }
+        _ => {
+            if glass {
+                "Install yt-dlp"
+            } else {
+                "[ INSTALL YT-DLP ]"
+            }
+        }
+    };
     let install_msg = if busy {
         None
     } else {
         match deps.phase {
             DepPhase::Installed => Some(Message::MobileDepsRefresh),
-            DepPhase::UpdateAvailable => Some(Message::MobileDepsInstall),
             _ => Some(Message::MobileDepsInstall),
         }
-    };
-    let install_label = match deps.phase {
-        DepPhase::Installed => "Check for updates",
-        DepPhase::UpdateAvailable => "Update yt-dlp",
-        DepPhase::Downloading => "Downloading…",
-        DepPhase::Verifying => "Verifying…",
-        DepPhase::Removing => "Removing…",
-        _ => "Install yt-dlp",
     };
     let remove_msg = if busy || !deps.installed {
         None
     } else {
         Some(Message::MobileDepsRemove)
     };
-    let dep_buttons = row![
+    let action_row = row![
         container(action_button(
+            app,
+            "deps-install",
+            if busy { None } else { Some(icons::DOWNLOAD) },
             install_label,
+            mode_variant(glass, false, true),
+            Fill,
+            !busy,
             install_msg,
-            BtnKind::Primary,
-            t,
-            true
         ))
         .width(FillPortion(2)),
         container(action_button(
-            "Remove",
+            app,
+            "deps-remove",
+            Some(icons::TRASH),
+            if glass { "Remove" } else { "[ REMOVE ]" },
+            ButtonKind::Danger,
+            Fill,
+            !busy && deps.installed,
             remove_msg,
-            BtnKind::Danger,
-            t,
-            true
         ))
         .width(FillPortion(1)),
     ]
-    .spacing(10)
+    .spacing(8)
+    .align_y(Alignment::Center)
     .width(Fill);
+    dep_col = dep_col.push(container(action_row).padding(iced::Padding {
+        top: 3.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    }));
 
-    let deps_card = container(
-        column![
-            row![
-                icon(icons::PACKAGE, 24.0, accent(t)),
-                text("Install dependencies")
-                    .size(18.0)
-                    .font(sans_weight(iced::font::Weight::Bold))
-                    .color(c(t.text_bright)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            text("yt-dlp (pure Python) is downloaded at runtime, verified with SHA-256 and loaded by the embedded Python interpreter. The base APK does not contain yt-dlp.")
-                .size(13.0)
-                .font(sans())
-                .color(c(t.text_muted))
+    let notes_t = anim(app, "mobile:notes");
+    let notes_open = app.mobile_notes_open || notes_t > 0.02;
+    let chevron = if app.mobile_notes_open {
+        icons::CHEVRON_UP
+    } else {
+        icons::CHEVRON_DOWN
+    };
+    let notes_toggle = action_button(
+        app,
+        "deps-notes-toggle",
+        Some(chevron),
+        if glass {
+            "Runtime notes & FFmpeg helper"
+        } else {
+            "[ RUNTIME NOTES / FFMPEG ]"
+        },
+        mode_variant(glass, false, false),
+        Fill,
+        true,
+        Some(Message::MobileToggleNotes),
+    );
+    dep_col = dep_col.push(notes_toggle);
+    if notes_open {
+        let notes = column![
+            text(format!("• {}", JS_RUNTIME_NOTE))
+                .size(if glass { 11.0 } else { 10.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
                 .wrapping(Wrapping::Word),
-            dep_details,
-            dep_buttons,
-            text(JS_RUNTIME_NOTE)
-                .size(12.0)
-                .font(sans())
-                .color(c(t.text_muted))
-                .wrapping(Wrapping::Word),
-            text(FFMPEG_NOTE)
-                .size(12.0)
-                .font(sans())
-                .color(c(t.text_muted))
+            text(format!("• {}", FFMPEG_NOTE))
+                .size(if glass { 11.0 } else { 10.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
                 .wrapping(Wrapping::Word),
             action_button(
-                "Install optional FFmpeg helper APK",
-                Some(Message::MobileInstallCompanionHelper),
-                BtnKind::Secondary,
-                t,
+                app,
+                "deps-companion",
+                Some(icons::PACKAGE),
+                if glass {
+                    "Install optional FFmpeg helper APK"
+                } else {
+                    "[ INSTALL FFMPEG HELPER APK ]"
+                },
+                mode_variant(glass, false, false),
+                Fill,
                 true,
+                Some(Message::MobileInstallCompanionHelper),
             ),
         ]
-        .spacing(10)
-        .width(Fill),
-    )
-    .padding(16)
-    .width(Fill)
-    .style(card_style(t));
-
-    let appearance = container(
-        column![
-            text("Appearance")
-                .size(16.0)
-                .font(sans_weight(iced::font::Weight::Semibold))
-                .color(c(t.text_bright)),
-            row![
-                action_button(
-                    "Liquid Glass",
-                    Some(Message::SetUiMode(UiMode::Glass)),
-                    if mode == UiMode::Glass { BtnKind::Primary } else { BtnKind::Secondary },
-                    t,
-                    true,
-                ),
-                action_button(
-                    "Audio Terminal",
-                    Some(Message::SetUiMode(UiMode::Terminal)),
-                    if mode == UiMode::Terminal { BtnKind::Primary } else { BtnKind::Secondary },
-                    t,
-                    true,
-                ),
-            ]
-            .spacing(10)
-            .width(Fill),
-            row![
-                action_button(
-                    if app.settings.glass_effects { "Glass effects: On" } else { "Glass effects: Off" },
-                    Some(Message::SetGlassEffects(!app.settings.glass_effects)),
-                    BtnKind::Secondary,
-                    t,
-                    true,
-                ),
-                action_button(
-                    if app.settings.animations_enabled { "Animations: On" } else { "Animations: Off" },
-                    Some(Message::SetAnimations(!app.settings.animations_enabled)),
-                    BtnKind::Secondary,
-                    t,
-                    true,
-                ),
-            ]
-            .spacing(10)
-            .width(Fill),
-        ]
-        .spacing(10)
-        .width(Fill),
-    )
-    .padding(16)
-    .width(Fill)
-    .style(card_style(t));
-
-    let themes: Vec<Element<'_, Message>> = ThemeId::ALL
-        .into_iter()
-        .map(|theme_id| {
-            let preset = theme_id.preset();
-            let active = app.settings.theme == theme_id;
-            let swatch_color = crate::theme::hex(preset.accent);
-            let label_color = if active { t.accent } else { t.text };
-            let swatch = container(space())
-                .width(18.0)
-                .height(18.0)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::from_rgb8(
-                        swatch_color.r,
-                        swatch_color.g,
-                        swatch_color.b,
-                    ))),
-                    border: Border {
-                        color: border(t),
-                        width: 1.0,
-                        radius: 5.0.into(),
-                    },
-                    ..Default::default()
-                });
-            button(
-                container(
-                    row![
-                        swatch,
-                        text(preset.name)
-                            .size(14.0)
-                            .font(sans_weight(iced::font::Weight::Medium))
-                            .color(c(label_color)),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .padding([12, 12])
+        .spacing(6)
+        .width(Fill);
+        dep_col = dep_col.push(
+            container(notes)
+                .padding(iced::Padding {
+                    top: 2.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
                 .width(Fill),
-            )
-            .on_press(Message::SetTheme(theme_id))
-            .style(btn_style(t, if active { BtnKind::Primary } else { BtnKind::Secondary }))
-            .padding(0)
+        );
+    }
+
+    let deps_card = panel_surface(
+        app,
+        dep_col.into(),
+        iced::Padding {
+            top: 13.0,
+            right: 13.0,
+            bottom: 12.0,
+            left: 13.0,
+        },
+        if glass { 22.0 } else { 0.0 },
+        true,
+    );
+
+    // ---- Appearance mini-preview cards ----
+    let appearance_card = {
+        let glass_active = mode == UiMode::Glass;
+        let glass_preview = mode_preview_card(app, UiMode::Glass, glass_active);
+        let terminal_preview = mode_preview_card(app, UiMode::Terminal, !glass_active);
+        let cards = row![
+            container(glass_preview).width(FillPortion(1)),
+            container(terminal_preview).width(FillPortion(1)),
+        ]
+        .spacing(9)
+        .width(Fill);
+        let effects_enabled = app.settings.glass_effects;
+        let animations_enabled = app.settings.animations_enabled;
+        let toggles = row![
+            action_button(
+                app,
+                "settings-glass-effects",
+                None,
+                if glass {
+                    if effects_enabled { "Glass effects: On" } else { "Glass effects: Off" }
+                } else if effects_enabled {
+                    "[ GLASS FX : ON ]"
+                } else {
+                    "[ GLASS FX : OFF ]"
+                },
+                mode_variant(glass, effects_enabled, false),
+                Fill,
+                true,
+                Some(Message::SetGlassEffects(!effects_enabled)),
+            ),
+            action_button(
+                app,
+                "settings-animations",
+                None,
+                if glass {
+                    if animations_enabled { "Animations: On" } else { "Animations: Off" }
+                } else if animations_enabled {
+                    "[ MOTION : ON ]"
+                } else {
+                    "[ MOTION : OFF ]"
+                },
+                mode_variant(glass, animations_enabled, false),
+                Fill,
+                true,
+                Some(Message::SetAnimations(!animations_enabled)),
+            ),
+        ]
+        .spacing(8)
+        .width(Fill);
+        let cards: Element<'_, Message> = cards.into();
+        let toggles: Element<'_, Message> = toggles.into();
+        panel_surface(
+            app,
+            column![
+                section_heading(app, "Appearance", "interface style"),
+                cards,
+                toggles,
+            ]
+            .spacing(10)
+            .width(Fill)
+            .into(),
+            iced::Padding {
+                top: 12.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+            if glass { 22.0 } else { 0.0 },
+            false,
+        )
+    };
+
+    // ---- Theme preview grid (2 columns) ----
+    let theme_card = {
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        let mut ids = ThemeId::ALL.to_vec();
+        ids.truncate(6);
+        for chunk in ids.chunks(2) {
+            let mut cells: Vec<Element<'_, Message>> = Vec::new();
+            for theme in chunk {
+                cells.push(container(theme_preview_card(app, *theme)).width(FillPortion(1)).into());
+            }
+            if cells.len() == 1 {
+                cells.push(space().width(FillPortion(1)).into());
+            }
+            rows.push(row(cells).spacing(9).width(Fill).into());
+        }
+        panel_surface(
+            app,
+            column![
+                section_heading(app, "Theme", "palette presets"),
+                column(rows).spacing(9).width(Fill),
+            ]
+            .spacing(10)
+            .width(Fill)
+            .into(),
+            iced::Padding {
+                top: 12.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+            if glass { 22.0 } else { 0.0 },
+            false,
+        )
+    };
+
+    // ---- Plugins & storage ----
+    let plugin_enabled = app.settings.plugins.yt_dlp;
+    let lyrics_enabled = app.settings.plugins.lyrics_overlay;
+    let plugin_card = {
+        let toggle_row = |label: &'static str, sub: &'static str, toggle_id: &'static str, enabled: bool, msg: Message| -> Element<'_, Message> {
+            row![
+                column![
+                    text(label)
+                        .size(if glass { 13.5 } else { 12.5 })
+                        .font(ui_weight(mode, iced::font::Weight::Semibold))
+                        .color(c(if glass { g.text_bright } else { t.text_bright })),
+                    text(sub)
+                        .size(if glass { 11.0 } else { 10.0 })
+                        .font(ui_regular(mode))
+                        .color(c(if glass { g.text_muted } else { t.text_muted })),
+                ]
+                .spacing(2)
+                .width(Fill),
+                anim_toggle_switch(app, toggle_id, enabled, msg),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
             .width(Fill)
             .into()
-        })
-        .collect();
-    let theme_card = container(
-        column![
-            text("Theme")
-                .size(16.0)
-                .font(sans_weight(iced::font::Weight::Semibold))
-                .color(c(t.text_bright)),
-            column(themes).spacing(8).width(Fill),
-        ]
-        .spacing(10)
-        .width(Fill),
-    )
-    .padding(16)
-    .width(Fill)
-    .style(card_style(t));
+        };
+        let data_path = fit_text(
+            &app.paths.data_dir.to_string_lossy(),
+            content_w - 70.0,
+            11.0,
+            true,
+        );
+        panel_surface(
+            app,
+            column![
+                section_heading(app, "Plugins & Storage", "modules / local data"),
+                toggle_row(
+                    "YouTube Downloader",
+                    "external yt-dlp search & downloads",
+                    "toggle-ytdlp",
+                    plugin_enabled,
+                    Message::TogglePlugin(PluginKind::YtDlp),
+                ),
+                toggle_row(
+                    "Lyrics lookup",
+                    "LRCLIB / Lyrics.ovh synced lyrics",
+                    "toggle-lyrics-overlay",
+                    lyrics_enabled,
+                    Message::TogglePlugin(PluginKind::LyricsOverlay),
+                ),
+                container(
+                    column![
+                        text(if glass { "App data" } else { "> APP DATA" })
+                            .size(if glass { 11.0 } else { 10.0 })
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_muted })),
+                        text(data_path)
+                            .size(if glass { 11.0 } else { 10.0 })
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_dim }))
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                )
+                .padding(iced::Padding {
+                    top: 8.0,
+                    right: 10.0,
+                    bottom: 8.0,
+                    left: 10.0,
+                })
+                .width(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(if glass {
+                        g.input.with_alpha(0.55)
+                    } else {
+                        t.input
+                    }))),
+                    border: Border {
+                        color: c(if glass { g.border } else { t.border }),
+                        width: 1.0,
+                        radius: if glass { 12.0.into() } else { 0.0.into() },
+                    },
+                    ..Default::default()
+                }),
+                action_button(
+                    app,
+                    "settings-recover",
+                    Some(icons::REFRESH_CW),
+                    if glass { "Recover managed media" } else { "[ RECOVER MANAGED MEDIA ]" },
+                    mode_variant(glass, false, false),
+                    Fill,
+                    true,
+                    Some(Message::RecoverRequested),
+                ),
+            ]
+            .spacing(11)
+            .width(Fill)
+            .into(),
+            iced::Padding {
+                top: 12.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+            if glass { 22.0 } else { 0.0 },
+            false,
+        )
+    };
 
-    let plugin_enabled = app.settings.plugins.yt_dlp;
-    let plugins_card = container(
-        column![
-            text("Plugins & Storage")
-                .size(16.0)
-                .font(sans_weight(iced::font::Weight::Semibold))
-                .color(c(t.text_bright)),
-            action_button(
-                if plugin_enabled {
-                    "YouTube Downloader: Enabled"
-                } else {
-                    "YouTube Downloader: Disabled"
-                },
-                Some(Message::TogglePlugin(PluginKind::YtDlp)),
-                if plugin_enabled { BtnKind::Primary } else { BtnKind::Secondary },
-                t,
-                true,
-            ),
-            action_button(
-                if app.settings.plugins.lyrics_overlay {
-                    "Lyrics lookup: Enabled"
-                } else {
-                    "Lyrics lookup: Disabled"
-                },
-                Some(Message::TogglePlugin(PluginKind::LyricsOverlay)),
-                BtnKind::Secondary,
-                t,
-                true,
-            ),
-            text("App data (private storage)")
-                .size(12.5)
-                .font(sans())
-                .color(c(t.text_muted)),
-            text(app.paths.data_dir.to_string_lossy().to_string())
-                .size(11.0)
-                .font(sans())
-                .color(c(t.text_muted))
-                .wrapping(Wrapping::WordOrGlyph),
-            action_button(
-                "Recover managed media files",
-                Some(Message::RecoverRequested),
-                BtnKind::Secondary,
-                t,
-                true,
-            ),
-        ]
-        .spacing(10)
-        .width(Fill),
-    )
-    .padding(16)
+    let scroll_content = column![
+        header,
+        deps_card,
+        appearance_card,
+        theme_card,
+        plugin_card,
+        space().height(10),
+    ]
+    .spacing(10)
     .width(Fill)
-    .style(card_style(t));
-
-    scrollable(
-        column![
-            header(
-                app,
-                "Settings",
-                "Mobile preferences and runtime dependencies.".to_string()
-            ),
-            deps_card,
-            appearance,
-            theme_card,
-            plugins_card,
-            space().height(16),
-        ]
-        .spacing(12)
+    .padding(iced::Padding {
+        top: 6.0,
+        right: H_PAD,
+        bottom: 10.0,
+        left: H_PAD,
+    });
+    mscroll(scroll_content, t, mode)
+        .height(Fill)
         .width(Fill)
-        .padding(iced::Padding { top: 8.0, right: 14.0, bottom: 12.0, left: 14.0 }),
-    )
-    .height(Fill)
+        .into()
+}
+
+fn section_heading<'a>(app: &'a App, title: &str, hint: &str) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let heading = if glass {
+        title.to_string()
+    } else {
+        format!("> {}", title.to_uppercase())
+    };
+    let hint_text = if glass {
+        hint.to_string()
+    } else {
+        format!("// {}", hint.to_uppercase())
+    };
+    row![
+        text(heading)
+            .size(if glass { 15.5 } else { 12.5 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { t.glass.text_bright } else { t.text_bright })),
+        space().width(Fill),
+        text(hint_text)
+            .size(if glass { 10.5 } else { 9.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text_muted } else { t.text_muted })),
+    ]
+    .align_y(Alignment::Center)
     .width(Fill)
-    .style(scroll_style(t, mode))
     .into()
 }
 
+fn mode_preview_card<'a>(app: &'a App, target: UiMode, active: bool) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let is_glass_target = target == UiMode::Glass;
+    let (title, subtitle) = if is_glass_target {
+        (
+            if glass { "Liquid Glass" } else { "LIQUID GLASS" },
+            if glass { "Translucent layered depth" } else { "glass // translucent depth" },
+        )
+    } else {
+        (
+            if glass { "Audio Terminal" } else { "AUDIO TERMINAL" },
+            if glass { "Monospace console clarity" } else { "console // monospace clarity" },
+        )
+    };
+    let preview: Element<'a, Message> = if is_glass_target {
+        let g = t.glass;
+        let bg_top = t.bg.mix(g.aurora_1, 0.55).mix(t.glass.accent_soft, 0.35);
+        let bg_bottom = t.bg.mix(g.aurora_2, 0.35);
+        let card_bg = g.surface_strong;
+        let pill_bg = g.accent;
+        let card = column![
+            row![
+                container(space())
+                    .width(46.0)
+                    .height(8.0)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c(g.text_bright.with_alpha(0.85)))),
+                        border: Border {
+                            radius: 999.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                space().width(Fill),
+                container(space())
+                    .width(20.0)
+                    .height(8.0)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c(pill_bg.with_alpha(0.85)))),
+                        border: Border {
+                            radius: 999.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            ]
+            .width(Fill),
+            container(
+                row![
+                    container(space())
+                        .width(22.0)
+                        .height(22.0)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c(pill_bg.with_alpha(0.75)))),
+                            border: Border {
+                                radius: 7.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                    column![
+                        container(space())
+                            .width(64.0)
+                            .height(6.0)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c(g.text.with_alpha(0.75)))),
+                                border: Border {
+                                    radius: 999.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                        container(space())
+                            .width(42.0)
+                            .height(5.0)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c(g.text_muted.with_alpha(0.65)))),
+                                border: Border {
+                                    radius: 999.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                    ]
+                    .spacing(4)
+                    .width(Fill),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .padding(7)
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(card_bg.with_alpha(0.78)))),
+                border: Border {
+                    color: c(g.border_strong),
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..Default::default()
+            }),
+        ]
+        .spacing(6)
+        .padding(8)
+        .width(Fill);
+        container(card)
+            .width(Fill)
+            .height(Length::Fixed(80.0))
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    gradient::Linear::new(0.9).add_stops([
+                        gradient::ColorStop {
+                            offset: 0.0,
+                            color: c(bg_top),
+                        },
+                        gradient::ColorStop {
+                            offset: 1.0,
+                            color: c(bg_bottom),
+                        },
+                    ]),
+                ))),
+                border: Border {
+                    color: c(g.border_strong),
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    } else {
+        let preview_bg = t.bg.mix(Rgba::rgb(0, 0, 0), 0.15);
+        let accent = if glass {
+            t.border_bright
+        } else {
+            t.border_bright
+        };
+        container(
+            column![
+                text("> aurora --play")
+                    .size(10.5)
+                    .font(ui_regular(UiMode::Terminal))
+                    .color(c(accent)),
+                text(" 01 track.mp3")
+                    .size(9.5)
+                    .font(ui_regular(UiMode::Terminal))
+                    .color(c(t.text_muted)),
+                row![
+                    container(space())
+                        .width(8.0)
+                        .height(8.0)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c(accent))),
+                            ..Default::default()
+                        }),
+                    text("READY")
+                        .size(8.5)
+                        .font(ui_regular(UiMode::Terminal))
+                        .color(c(accent.with_alpha(0.8))),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(4)
+            .padding(9)
+            .width(Fill),
+        )
+        .width(Fill)
+        .height(Length::Fixed(80.0))
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(preview_bg))),
+            border: Border {
+                color: c(t.border),
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+    };
+    let fg = if active {
+        if glass {
+            t.glass.accent
+        } else {
+            t.border_bright
+        }
+    } else if glass {
+        t.glass.text_bright
+    } else {
+        t.text_bright
+    };
+    let body = column![
+        preview,
+        row![
+            text(title)
+                .size(if glass { 13.0 } else { 11.5 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(fg)),
+            space().width(Fill),
+            if active {
+                icon(
+                    icons::CHECK,
+                    14.0,
+                    c(if glass { t.glass.accent } else { t.border_bright }),
+                )
+            } else {
+                Element::from(space().width(0))
+            },
+        ]
+        .align_y(Alignment::Center)
+        .width(Fill),
+        text(subtitle.to_string())
+            .size(if glass { 10.0 } else { 9.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+    ]
+    .spacing(5)
+    .width(Fill);
+    card_button(
+        app,
+        if is_glass_target {
+            "mode-preview-glass"
+        } else {
+            "mode-preview-terminal"
+        },
+        active,
+        iced::Padding {
+            top: 8.0,
+            right: 8.0,
+            bottom: 9.0,
+            left: 8.0,
+        },
+        Some(Message::SetUiMode(target)),
+        body.into(),
+    )
+}
+
+fn theme_preview_card<'a>(app: &'a App, theme: ThemeId) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let preset = theme.preset();
+    let selected = app.settings.theme == theme;
+    let bg = crate::theme::hex(preset.background);
+    let panel = crate::theme::hex(preset.swatches[1]);
+    let accent = crate::theme::hex(preset.accent);
+    let preview = container(
+        column![
+            row![
+                container(space())
+                    .width(28.0)
+                    .height(7.0)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c(accent))),
+                        border: Border {
+                            radius: if glass { 999.0.into() } else { 0.0.into() },
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                space().width(Fill),
+                row![
+                    container(space()).width(7.0).height(7.0).style(move |_| container::Style {
+                        background: Some(Background::Color(c(accent))),
+                        ..Default::default()
+                    }),
+                    container(space()).width(7.0).height(7.0).style(move |_| container::Style {
+                        background: Some(Background::Color(c(crate::theme::hex(preset.swatches[3])))),
+                        ..Default::default()
+                    }),
+                ]
+                .spacing(3),
+            ]
+            .width(Fill),
+            container(space())
+                .width(Fill)
+                .height(7.0)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(panel))),
+                    border: Border {
+                        color: c(accent.with_alpha(0.4)),
+                        width: 1.0,
+                        radius: if glass { 4.0.into() } else { 0.0.into() },
+                    },
+                    ..Default::default()
+                }),
+        ]
+        .spacing(5)
+        .padding(8)
+        .width(Fill),
+    )
+    .width(Fill)
+    .height(Length::Fixed(54.0))
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Background::Gradient(iced::Gradient::Linear(
+            gradient::Linear::new(0.9).add_stops([
+                gradient::ColorStop {
+                    offset: 0.0,
+                    color: c(bg.mix(accent, 0.25)),
+                },
+                gradient::ColorStop {
+                    offset: 1.0,
+                    color: c(bg),
+                },
+            ]),
+        ))),
+        border: Border {
+            color: c(accent.with_alpha(0.35)),
+            width: 1.0,
+            radius: if glass { 10.0.into() } else { 0.0.into() },
+        },
+        ..Default::default()
+    });
+    let body = column![
+        preview,
+        row![
+            text(if glass {
+                preset.name.to_string()
+            } else {
+                preset.name.to_uppercase()
+            })
+            .size(if glass { 12.5 } else { 11.0 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if selected {
+                if glass { t.glass.accent } else { t.border_bright }
+            } else if glass {
+                t.glass.text
+            } else {
+                t.text
+            })),
+            space().width(Fill),
+            if selected {
+                icon(
+                    icons::CHECK,
+                    13.0,
+                    c(if glass { t.glass.accent } else { t.border_bright }),
+                )
+            } else {
+                Element::from(space().width(0))
+            },
+        ]
+        .align_y(Alignment::Center)
+        .width(Fill),
+        text(preset.description.to_string())
+            .size(if glass { 9.8 } else { 9.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+    ]
+    .spacing(4)
+    .width(Fill);
+    card_button(
+        app,
+        &format!("theme-{:?}", theme).to_lowercase(),
+        selected,
+        iced::Padding {
+            top: 7.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        },
+        Some(Message::SetTheme(theme)),
+        body.into(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Floating mini-player + bottom navigation
+// ---------------------------------------------------------------------------
+
 fn mini_player(app: &App) -> Element<'_, Message> {
     let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let effects = glass_effects(app);
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let bar_w = (screen_w - 20.0).max(200.0);
+    let inner_w = (bar_w - 24.0).max(120.0);
     let track = app.current.as_ref();
     let track_id = track.map(|track| track.id.as_str());
     let title = track
-        .map(|track| track.title.clone())
+        .map(|track| fit_text(&display_title(track), inner_w - 54.0 - 104.0, 14.0, !glass))
         .unwrap_or_else(|| "Nothing playing".to_string());
     let artist = track
-        .map(|track| track.author.clone())
+        .map(|track| fit_text(&track.author, inner_w - 54.0 - 104.0, 11.5, !glass))
         .unwrap_or_default();
-    let cover = cover_box(app, track_id, 46.0);
-    let info = column![
-        truncate(title, 14.5, t.text_bright, sans_weight(iced::font::Weight::Semibold), 190.0),
-        truncate(artist, 12.5, t.text_muted, sans(), 190.0),
+    let art = art_tile(app, track_id, 46.0, 12.0);
+    let info_text = column![
+        text(title)
+            .size(if glass { 14.0 } else { 13.0 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { g.text_bright } else { t.text_bright }))
+            .wrapping(Wrapping::None),
+        row![
+            text(artist)
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .wrapping(Wrapping::None),
+            if app.playback.is_playing {
+                container(equalizer_bars(app, 11.0, 2.0, 1.8))
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 5.0,
+                    })
+                    .into()
+            } else {
+                Element::from(space().width(0))
+            },
+        ]
+        .spacing(0)
+        .align_y(Alignment::Center),
     ]
     .spacing(2)
     .width(Fill);
-    let open = button(row![cover, info].spacing(10).align_y(Alignment::Center).width(Fill))
-        .on_press(Message::MobileOpenNowPlaying)
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(Color::TRANSPARENT)),
-            text_color: c(t.text),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 0.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        })
-        .padding([6, 4])
-        .width(Fill);
+    let info_button = button(
+        container(row![art, info_text].spacing(10).align_y(Alignment::Center).width(Fill))
+            .padding(iced::Padding {
+                top: 2.0,
+                right: 2.0,
+                bottom: 2.0,
+                left: 2.0,
+            }),
+    )
+    .padding(0)
+    .width(Fill)
+    .on_press(tap("mini-open", Message::MobileOpenNowPlaying))
+    .style(|_, _| button::Style {
+        background: None,
+        text_color: Color::WHITE,
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: true,
+    });
     let play_icon = if app.playback.is_playing {
         icons::PAUSE_FILLED
     } else {
@@ -1271,148 +3723,31 @@ fn mini_player(app: &App) -> Element<'_, Message> {
     };
     let controls = row![
         icon_button(
+            app,
+            "mini-play",
             play_icon,
+            17.0,
+            44.0,
+            mode_variant(glass, false, true),
+            true,
+            false,
             Some(Message::PlayPause),
-            t,
-            18.0,
-            BtnKind::Primary,
-            false
         ),
         icon_button(
+            app,
+            "mini-next",
             icons::SKIP_FORWARD,
-            Some(Message::Next),
-            t,
             18.0,
-            BtnKind::Ghost,
-            false
+            42.0,
+            mode_variant(glass, false, false),
+            true,
+            false,
+            Some(Message::Next),
         ),
     ]
-    .spacing(6);
-    container(
-        row![open, controls]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .width(Fill),
-    )
-    .padding([8, 12])
-    .width(Fill)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(panel(t))),
-        border: Border {
-            color: border(t),
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..Default::default()
-    })
-    .into()
-}
+    .spacing(5)
+    .align_y(Alignment::Center);
 
-fn bottom_nav(app: &App) -> Element<'_, Message> {
-    let t = app.tokens;
-    let items: [(&'static [u8], &'static str, Route, bool); 4] = [
-        (
-            icons::LIBRARY,
-            "Library",
-            Route::Library,
-            matches!(app.route, Route::Home | Route::Library | Route::Track(_)),
-        ),
-        (
-            icons::SEARCH,
-            "Search",
-            Route::Search,
-            matches!(app.route, Route::Search),
-        ),
-        (
-            icons::LIST_MUSIC,
-            "Playlists",
-            Route::Playlists,
-            matches!(app.route, Route::Playlists),
-        ),
-        (
-            icons::SETTINGS,
-            "Settings",
-            Route::Settings,
-            matches!(
-                app.route,
-                Route::Settings | Route::Marketplace | Route::Developers
-            ),
-        ),
-    ];
-    let buttons: Vec<Element<'_, Message>> = items
-        .into_iter()
-        .map(|(svg, label, route, active)| {
-            let color = if active { accent(t) } else { c(t.text_muted) };
-            let content = column![
-                icon(svg, 22.0, color),
-                text(label)
-                    .size(11.0)
-                    .font(sans_weight(iced::font::Weight::Medium))
-                    .color(color),
-            ]
-            .spacing(4)
-            .align_x(Alignment::Center);
-            button(
-                container(content)
-                    .width(Fill)
-                    .height(Length::Fixed(60.0))
-                    .center_x(Fill)
-                    .center_y(Length::Fixed(60.0)),
-            )
-            .on_press(Message::Route(route))
-            .style(move |_, status| {
-                let pressed = matches!(status, button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(if active {
-                        c(t.accent.with_alpha(0.14))
-                    } else if pressed {
-                        c(t.hover)
-                    } else {
-                        Color::TRANSPARENT
-                    })),
-                    text_color: color,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 14.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    snap: true,
-                }
-            })
-            .padding(0)
-            .width(Fill)
-            .height(Length::Fixed(60.0))
-            .into()
-        })
-        .collect();
-
-    container(row(buttons).spacing(4).width(Fill))
-        .padding([6, 8])
-        .width(Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(c(t.panel))),
-            border: Border {
-                color: border(t),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..Default::default()
-        })
-        .into()
-}
-
-fn now_playing(app: &App) -> Element<'_, Message> {
-    let t = app.tokens;
-    let mode = app.settings.ui_mode;
-    let track = app.current.as_ref();
-    let track_id = track.map(|track| track.id.as_str());
-    let title = track
-        .map(|track| track.title.clone())
-        .unwrap_or_else(|| "Nothing playing".to_string());
-    let artist = track
-        .map(|track| track.author.clone())
-        .unwrap_or_default();
     let duration = if app.playback.duration > 0.0 {
         app.playback.duration
     } else {
@@ -1423,78 +3758,512 @@ fn now_playing(app: &App) -> Element<'_, Message> {
         .map(|value| value as f64)
         .unwrap_or(app.playback.position)
         .clamp(0.0, duration.max(0.0));
-    let cover_size = (app.window_size.width - 72.0).clamp(180.0, 340.0);
+    let ratio = if duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let fill_w = ((inner_w + 20.0) * ratio).max(0.0);
+    let progress = container(
+        row![
+            container(space())
+                .width(Length::Fixed(fill_w))
+                .height(Length::Fixed(2.5))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(if glass {
+                        g.accent
+                    } else {
+                        t.border_bright
+                    }))),
+                    border: Border {
+                        radius: if glass { 999.0.into() } else { 0.0.into() },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            space().width(Fill),
+        ]
+        .width(Fill)
+        .height(Length::Fixed(2.5)),
+    )
+    .width(Fill)
+    .height(Length::Fixed(2.5))
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c(if glass { g.input } else { t.input }))),
+        border: Border::default(),
+        ..Default::default()
+    });
 
-    let top_bar = row![
-        icon_button(
-            icons::ARROW_LEFT,
-            Some(Message::MobileCloseNowPlaying),
-            t,
-            22.0,
-            BtnKind::Ghost,
-            false,
-        ),
-        text("Now Playing")
-            .size(16.0)
-            .font(sans_weight(iced::font::Weight::Semibold))
-            .color(c(t.text_bright)),
-        space().width(Fill),
-        icon_button(
-            icons::AUDIO_LINES,
-            Some(if app.lyrics.open {
-                Message::CloseLyrics
-            } else {
-                Message::OpenLyrics
-            }),
-            t,
-            20.0,
-            if app.lyrics.open { BtnKind::Primary } else { BtnKind::Ghost },
-            app.lyrics.open,
-        ),
+    let shell = column![
+        row![info_button, controls]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        container(progress).padding(iced::Padding {
+            top: 7.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }),
     ]
-    .spacing(8)
+    .spacing(0)
+    .width(Fill);
+
+    let style_card = move |_: &Theme| {
+        if glass {
+            let top = t.overlay_tint_top();
+            let bottom = t.overlay_tint_bottom();
+            container::Style {
+                text_color: Some(c(g.text)),
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
+                        gradient::ColorStop {
+                            offset: 0.0,
+                            color: c(if effects {
+                                top.with_alpha(0.82)
+                            } else {
+                                g.surface_solid
+                            }),
+                        },
+                        gradient::ColorStop {
+                            offset: 1.0,
+                            color: c(if effects {
+                                bottom.with_alpha(0.88)
+                            } else {
+                                g.surface_solid.mix(t.bg, 0.25)
+                            }),
+                        },
+                    ]),
+                ))),
+                border: Border {
+                    color: c(if effects { t.overlay_rim() } else { g.border_strong }),
+                    width: 1.0,
+                    radius: 22.0.into(),
+                },
+                shadow: Shadow {
+                    color: c(g.shadow),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 24.0,
+                },
+                snap: true,
+            }
+        } else {
+            container::Style {
+                text_color: Some(c(t.text)),
+                background: Some(Background::Color(c(t.panel))),
+                border: Border {
+                    color: c(t.border),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        }
+    };
+
+    container(
+        container(shell)
+            .padding(iced::Padding {
+                top: 8.0,
+                right: 10.0,
+                bottom: 6.0,
+                left: 10.0,
+            })
+            .style(style_card),
+    )
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 10.0,
+        bottom: 6.0,
+        left: 10.0,
+    })
+    .width(Fill)
+    .into()
+}
+
+fn bottom_nav(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let effects = glass_effects(app);
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let bar_inner_w = (screen_w - 20.0 - 12.0).max(220.0);
+    let tab_w = bar_inner_w / 4.0;
+    let nav_pos = app.mobile_nav_pill.clamp(0.0, 3.0);
+    let indicator_x = nav_pos * tab_w;
+    let indicator: Element<'_, Message> = row![
+        space().width(Length::Fixed(indicator_x)),
+        container(space())
+            .width(Length::Fixed((tab_w - 4.0).max(24.0)))
+            .height(Length::Fixed(54.0))
+            .style(move |_| {
+                if glass {
+                    container::Style {
+                        background: Some(Background::Color(c(if effects {
+                            g.accent_soft
+                        } else {
+                            g.row_hover
+                        }))),
+                        border: Border {
+                            color: c(if effects {
+                                g.accent.with_alpha(0.35)
+                            } else {
+                                g.border_strong
+                            }),
+                            width: 1.0,
+                            radius: 18.0.into(),
+                        },
+                        shadow: Shadow {
+                            color: c(if effects {
+                                g.accent_glow.with_alpha(0.45)
+                            } else {
+                                g.highlight.with_alpha(0.10)
+                            }),
+                            offset: Vector::new(0.0, 2.0),
+                            blur_radius: if effects { 14.0 } else { 0.0 },
+                        },
+                        ..Default::default()
+                    }
+                } else {
+                    container::Style {
+                        background: Some(Background::Color(c(t.hover))),
+                        border: Border {
+                            color: c(t.border_bright),
+                            width: 1.0,
+                            radius: 0.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                }
+            }),
+    ]
+    .width(Fill)
+    .height(Fill)
+    .align_y(Alignment::Center)
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 2.0,
+        bottom: 0.0,
+        left: 2.0,
+    })
+    .into();
+
+    let items: [(&'static [u8], &'static str, &'static str, Route, bool); 4] = [
+        (
+            icons::LIBRARY,
+            "Library",
+            "LIBRARY",
+            Route::Library,
+            matches!(app.route, Route::Home | Route::Library | Route::Track(_)),
+        ),
+        (
+            icons::SEARCH,
+            "Search",
+            "SEARCH",
+            Route::Search,
+            matches!(app.route, Route::Search),
+        ),
+        (
+            icons::LIST_MUSIC,
+            "Playlists",
+            "PLAYLISTS",
+            Route::Playlists,
+            matches!(app.route, Route::Playlists),
+        ),
+        (
+            icons::SETTINGS,
+            "Settings",
+            "SETTINGS",
+            Route::Settings,
+            matches!(app.route, Route::Settings | Route::Marketplace | Route::Developers),
+        ),
+    ];
+    let buttons: Vec<Element<'_, Message>> = items
+        .into_iter()
+        .map(|(svg, label_glass, label_term, route, active)| {
+            let id = format!("nav-{}", label_glass.to_lowercase());
+            let p = pulse(app, &id);
+            let color = if active {
+                c(if glass { g.accent } else { t.border_bright })
+            } else if glass {
+                c(g.text_muted)
+            } else {
+                c(t.text_muted)
+            };
+            let label = if glass { label_glass } else { label_term };
+            let icon_size = 20.0 + if glass && active { 1.5 * p } else { 0.0 };
+            let content = column![
+                icon(svg, icon_size, color),
+                text(label)
+                    .size(if glass { 10.5 } else { 9.5 })
+                    .font(ui_weight(mode, if active {
+                        iced::font::Weight::Semibold
+                    } else {
+                        iced::font::Weight::Medium
+                    }))
+                    .color(color)
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(4)
+            .align_x(Alignment::Center);
+            let on_press = if active && route == Route::Library {
+                None
+            } else {
+                Some(tap(id.clone(), Message::Route(route)))
+            };
+            button(
+                container(content)
+                    .width(Fill)
+                    .height(Length::Fixed(54.0))
+                    .center_x(Fill)
+                    .center_y(Length::Fixed(54.0)),
+            )
+            .on_press_maybe(on_press)
+            .padding(0)
+            .width(Fill)
+            .height(Length::Fixed(54.0))
+            .style(move |_, status| {
+                let pressed = matches!(status, button::Status::Pressed);
+                button::Style {
+                    background: if pressed {
+                        Some(Background::Color(c(if glass {
+                            g.row_hover.with_alpha(0.45)
+                        } else {
+                            t.hover.with_alpha(0.55)
+                        })))
+                    } else {
+                        None
+                    },
+                    text_color: color,
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    snap: true,
+                }
+            })
+            .into()
+        })
+        .collect();
+
+    let nav_inner = stack(vec![
+        indicator,
+        row(buttons).spacing(0).width(Fill).height(Fill).into(),
+    ])
+    .width(Fill)
+    .height(Length::Fixed(54.0));
+
+    let style_bar = move |_: &Theme| {
+        if glass {
+            let top = t.overlay_tint_top();
+            let bottom = t.overlay_tint_bottom();
+            container::Style {
+                text_color: Some(c(g.text)),
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    gradient::Linear::new(std::f32::consts::FRAC_PI_2).add_stops([
+                        gradient::ColorStop {
+                            offset: 0.0,
+                            color: c(if effects {
+                                top.with_alpha(0.82)
+                            } else {
+                                g.surface_solid
+                            }),
+                        },
+                        gradient::ColorStop {
+                            offset: 1.0,
+                            color: c(if effects {
+                                bottom.with_alpha(0.90)
+                            } else {
+                                g.surface_solid.mix(t.bg, 0.30)
+                            }),
+                        },
+                    ]),
+                ))),
+                border: Border {
+                    color: c(if effects { t.overlay_rim() } else { g.border_strong }),
+                    width: 1.0,
+                    radius: 24.0.into(),
+                },
+                shadow: Shadow {
+                    color: c(g.shadow),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 26.0,
+                },
+                snap: true,
+            }
+        } else {
+            container::Style {
+                text_color: Some(c(t.text)),
+                background: Some(Background::Color(c(t.panel))),
+                border: Border {
+                    color: c(t.border),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        }
+    };
+
+    container(
+        container(nav_inner)
+            .padding(iced::Padding {
+                top: 4.0,
+                right: 6.0,
+                bottom: 4.0,
+                left: 6.0,
+            })
+            .style(style_bar),
+    )
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 10.0,
+        bottom: 6.0,
+        left: 10.0,
+    })
+    .width(Fill)
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Now Playing (full-screen sheet)
+// ---------------------------------------------------------------------------
+
+fn now_playing_layer(
+    app: &App,
+    ease: f32,
+    offset: f32,
+    total_h: f32,
+) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let insets = app.safe_insets;
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let screen_h = app.window_size.height.max(640.0);
+    let _ = total_h;
+    let track = app.current.as_ref();
+    let track_id = track.map(|track| track.id.as_str());
+    let title_raw = track
+        .map(display_title)
+        .unwrap_or_else(|| "Nothing playing".to_string());
+    let artist = track
+        .map(|track| track.author.clone())
+        .unwrap_or_default();
+    let album = track.and_then(|track| track.album.clone());
+    let duration = if app.playback.duration > 0.0 {
+        app.playback.duration
+    } else {
+        track.map(|track| track.duration as f64).unwrap_or(0.0)
+    };
+    let position = app
+        .pending_seek
+        .map(|value| value as f64)
+        .unwrap_or(app.playback.position)
+        .clamp(0.0, duration.max(0.0));
+    let art_size_base = (screen_w - 76.0).clamp(190.0, 330.0);
+    let art_size = art_size_base * (0.90 + 0.10 * ease);
+
+    let meta_w = (screen_w - 48.0).max(220.0);
+    let title_fit = fit_text(&title_raw, meta_w * 1.80, if glass { 22.0 } else { 19.0 }, !glass);
+    let artist_line = if let Some(album) = album.filter(|album| !album.trim().is_empty()) {
+        format!("{artist} · {album}")
+    } else if artist.trim().is_empty() {
+        "Local audio".to_string()
+    } else {
+        artist.clone()
+    };
+    let artist_fit = fit_text(&artist_line, meta_w, 14.0, !glass);
+
+    let header = row![
+        icon_button(
+            app,
+            "np-back",
+            icons::ARROW_LEFT,
+            21.0,
+            46.0,
+            mode_variant(glass, false, false),
+            true,
+            false,
+            Some(Message::MobileCloseNowPlaying),
+        ),
+        text(if glass { "Now Playing" } else { "> NOW PLAYING" })
+            .size(if glass { 16.0 } else { 13.0 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { t.glass.text_bright } else { t.text_bright }))
+            .width(Fill),
+        if app.playback.is_playing {
+            container(equalizer_bars(app, 18.0, 3.0, 2.5))
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 4.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .into()
+        } else {
+            Element::from(space().width(0))
+        },
+    ]
+    .spacing(10)
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let cover = container(cover_box(app, track_id, cover_size))
-        .width(Fill)
-        .center_x(Fill);
+    let artwork: Element<'_, Message> = now_playing_art(app, track_id, art_size);
 
     let titles = column![
-        text(title)
-            .size(22.0)
-            .font(sans_weight(iced::font::Weight::Bold))
-            .color(c(t.text_bright))
+        text(title_fit)
+            .size(if glass { 22.0 } else { 19.0 })
+            .font(ui_weight(mode, iced::font::Weight::Bold))
+            .color(c(if glass { t.glass.text_bright } else { t.text_bright }))
             .align_x(Alignment::Center)
             .wrapping(Wrapping::Word)
             .width(Fill),
-        text(artist)
-            .size(15.0)
-            .font(sans())
-            .color(c(t.text_muted))
+        text(artist_fit)
+            .size(if glass { 14.0 } else { 12.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text_muted } else { t.text_muted }))
             .align_x(Alignment::Center)
-            .wrapping(Wrapping::Word)
+            .wrapping(Wrapping::None)
             .width(Fill),
     ]
-    .spacing(4)
+    .spacing(3)
     .width(Fill);
 
-    let seek = slider(0.0..=duration.max(1.0) as f32, position as f32, Message::SeekChanged)
-        .step(0.5_f32)
-        .on_release(Message::SeekCommit)
-        .style(slider_style(t, mode))
-        .width(Fill);
+    let seek = slider(
+        0.0..=duration.max(1.0) as f32,
+        position as f32,
+        Message::SeekChanged,
+    )
+    .step(0.25_f32)
+    .on_release(Message::SeekCommit)
+    .style(mobile_slider_style(t, mode))
+    .width(Fill);
     let times = row![
         text(format_time(position))
-            .size(12.0)
-            .font(sans())
-            .color(c(t.text_muted)),
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text_muted } else { t.text_muted })),
         space().width(Fill),
         text(format_time(duration))
-            .size(12.0)
-            .font(sans())
-            .color(c(t.text_muted)),
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text_muted } else { t.text_muted })),
     ]
+    .width(Fill);
+    let seek_block = column![
+        container(seek).padding(iced::Padding {
+            top: 0.0,
+            right: -4.0,
+            bottom: 0.0,
+            left: -4.0,
+        }),
+        times,
+    ]
+    .spacing(2)
     .width(Fill);
 
     let play_icon = if app.playback.is_playing {
@@ -1504,182 +4273,703 @@ fn now_playing(app: &App) -> Element<'_, Message> {
     };
     let transport = row![
         icon_button(
+            app,
+            "np-shuffle",
             icons::SHUFFLE,
-            Some(Message::ToggleShuffle),
-            t,
             20.0,
-            if app.shuffle { BtnKind::Primary } else { BtnKind::Ghost },
+            44.0,
+            mode_variant(glass, app.shuffle, false),
+            true,
             app.shuffle,
+            Some(Message::ToggleShuffle),
         ),
         icon_button(
+            app,
+            "np-prev",
             icons::SKIP_BACK,
+            22.0,
+            48.0,
+            mode_variant(glass, false, false),
+            true,
+            false,
             Some(Message::Previous),
-            t,
-            22.0,
-            BtnKind::Ghost,
-            false,
         ),
-        icon_button(play_icon, Some(Message::PlayPause), t, 26.0, BtnKind::Primary, false),
         icon_button(
+            app,
+            "np-play",
+            play_icon,
+            24.0,
+            62.0,
+            mode_variant(glass, false, true),
+            true,
+            false,
+            Some(Message::PlayPause),
+        ),
+        icon_button(
+            app,
+            "np-next",
             icons::SKIP_FORWARD,
-            Some(Message::Next),
-            t,
             22.0,
-            BtnKind::Ghost,
+            48.0,
+            mode_variant(glass, false, false),
+            true,
             false,
+            Some(Message::Next),
         ),
         icon_button(
+            app,
+            "np-repeat",
             match app.repeat {
                 crate::state::RepeatMode::One => icons::REPEAT_ONE,
                 _ => icons::REPEAT,
             },
-            Some(Message::CycleRepeat),
-            t,
             20.0,
-            if app.repeat != crate::state::RepeatMode::Off {
-                BtnKind::Primary
-            } else {
-                BtnKind::Ghost
-            },
+            44.0,
+            mode_variant(glass, app.repeat != crate::state::RepeatMode::Off, false),
+            true,
             app.repeat != crate::state::RepeatMode::Off,
+            Some(Message::CycleRepeat),
         ),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Alignment::Center)
     .width(Fill);
 
     let volume = row![
-        icon(icons::VOLUME_2, 18.0, c(t.text_muted)),
-        slider(0.0..=1.0, app.volume, Message::VolumeChanged)
-            .step(0.01_f32)
-            .style(slider_style(t, mode))
-            .width(Fill),
+        icon(icons::VOLUME_2, 17.0, c(if glass { t.glass.text_muted } else { t.text_muted })),
+        container(
+            slider(0.0..=1.0, app.volume, Message::VolumeChanged)
+                .step(0.01_f32)
+                .style(mobile_slider_style(t, mode))
+                .width(Fill)
+        )
+        .width(Fill),
         text(format!("{}%", (app.volume * 100.0).round() as u32))
-            .size(12.0)
-            .font(sans())
-            .color(c(t.text_muted)),
+            .size(if glass { 11.0 } else { 10.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { t.glass.text_muted } else { t.text_muted })),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center)
     .width(Fill);
 
+    let lyrics_open = app.lyrics.open;
+    let queue_open = app.mobile_queue_open;
+    let actions = row![
+        container(action_button(
+            app,
+            "np-lyrics-toggle",
+            Some(icons::AUDIO_LINES),
+            if glass {
+                if lyrics_open { "Hide lyrics" } else { "Lyrics" }
+            } else {
+                "[ LYRICS ]"
+            },
+            mode_variant(glass, lyrics_open, false),
+            Fill,
+            true,
+            Some(if lyrics_open { Message::CloseLyrics } else { Message::OpenLyrics }),
+        ))
+        .width(FillPortion(1)),
+        container(action_button(
+            app,
+            "np-queue-toggle",
+            Some(icons::LIST_MUSIC),
+            if glass {
+                if queue_open { "Hide queue" } else { "Queue" }
+            } else {
+                "[ QUEUE ]"
+            },
+            mode_variant(glass, queue_open, false),
+            Fill,
+            true,
+            Some(Message::MobileToggleQueue),
+        ))
+        .width(FillPortion(1)),
+        container(action_button(
+            app,
+            "np-collapse",
+            Some(icons::CHEVRON_DOWN),
+            if glass { "Collapse" } else { "[ CLOSE ]" },
+            mode_variant(glass, false, false),
+            Fill,
+            true,
+            Some(Message::MobileCloseNowPlaying),
+        ))
+        .width(FillPortion(1)),
+    ]
+    .spacing(7)
+    .width(Fill);
+
     let mut body = column![
-        top_bar,
-        cover,
+        header,
+        container(artwork).width(Fill).center_x(Fill),
         titles,
-        column![seek, times].spacing(4).width(Fill),
+        seek_block,
         transport,
         volume,
+        actions,
     ]
-    .spacing(16)
+    .spacing(13)
     .width(Fill)
-    .align_x(Alignment::Center);
+    .align_x(Alignment::Center)
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 22.0,
+        bottom: 16.0,
+        left: 22.0,
+    });
 
-    if app.lyrics.open {
-        body = body.push(lyrics_panel(app));
-    } else {
-        body = body.push(
-            action_button(
-                "Show lyrics",
-                Some(Message::OpenLyrics),
-                BtnKind::Secondary,
-                t,
-                true,
-            ),
-        );
+    let queue_t = anim(app, "mobile:queue");
+    if queue_open || queue_t > 0.02 {
+        body = body.push(container(queue_panel(app, queue_t)).padding(iced::Padding {
+            top: (1.0 - queue_t) * 10.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
     }
-    body = body.push(action_button(
-        "Queue / close player",
-        Some(Message::MobileCloseNowPlaying),
-        BtnKind::Ghost,
-        t,
-        true,
-    ));
+    let lyrics_t = anim(app, "mobile:lyrics");
+    if lyrics_open || lyrics_t > 0.02 {
+        body = body.push(container(lyrics_panel(app, lyrics_t)).padding(iced::Padding {
+            top: (1.0 - lyrics_t) * 10.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }));
+    }
 
-    scrollable(
-        container(body)
-            .padding(iced::Padding { top: 8.0, right: 18.0, bottom: 20.0, left: 18.0 })
-            .width(Fill),
-    )
-    .height(Fill)
+    let scroll = mscroll(body, t, mode).height(Fill).width(Fill);
+
+    let safe_content = container(scroll)
+        .width(Fill)
+        .height(Fill)
+        .padding(iced::Padding {
+            top: insets.top + 6.0,
+            right: insets.right,
+            bottom: insets.bottom + 8.0,
+            left: insets.left,
+        });
+
+    let sheet = stack(vec![
+        ambient_background(app, true),
+        safe_content.into(),
+    ])
     .width(Fill)
-    .style(scroll_style(t, mode))
+    .height(Fill);
+
+    column![
+        space().height(Length::Fixed(offset.max(0.0))),
+        container(sheet)
+            .width(Fill)
+            .height(Fill)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(t.bg))),
+                border: Border {
+                    color: if glass {
+                        c(t.overlay_rim())
+                    } else {
+                        c(t.border_bright)
+                    },
+                    width: if offset > 0.5 { 1.0 } else { 0.0 },
+                    radius: if glass && offset > 0.5 {
+                        28.0.into()
+                    } else {
+                        0.0.into()
+                    },
+                },
+                shadow: if glass && offset > 0.5 {
+                    Shadow {
+                        color: c(t.glass.shadow),
+                        offset: Vector::new(0.0, -8.0),
+                        blur_radius: 30.0,
+                    }
+                } else {
+                    Shadow::default()
+                },
+                ..Default::default()
+            }),
+    ]
+    .width(Fill)
+    .height(Length::Fixed(screen_h.max(640.0)))
+    .clip(true)
     .into()
 }
 
-fn lyrics_panel(app: &App) -> Element<'_, Message> {
+fn now_playing_art<'a>(app: &'a App, track_id: Option<&str>, size: f32) -> Element<'a, Message> {
     let t = app.tokens;
-    let position = app.playback.position.max(0.0);
-    let mut content = column![].spacing(10).width(Fill);
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let effects = glass_effects(app);
+    let g = t.glass;
+    let r = if glass { 26.0 } else { 0.0 };
+    let handle = track_id.and_then(|id| app.thumbnails.get(id));
+    let ratio = match handle {
+        Some(iced::widget::image::Handle::Rgba { width, height, .. }) => {
+            (*width as f32 / (*height).max(1) as f32).clamp(0.5, 2.4)
+        }
+        _ => 1.0,
+    };
+    let (frame_w, frame_h) = if (ratio - 1.0).abs() <= 0.12 {
+        (size, size)
+    } else {
+        (size, (size / ratio).clamp(size * 0.52, size * 0.94))
+    };
+    let inner: Element<'a, Message> = if let Some(handle) = handle {
+        image(handle.clone())
+            .width(Length::Fixed(frame_w))
+            .height(Length::Fixed(frame_h))
+            .content_fit(ContentFit::Fill)
+            .border_radius(r)
+            .into()
+    } else {
+        container(icon(
+            icons::MUSIC,
+            size.min(frame_w) * 0.30,
+            c(if glass { g.accent } else { t.text_muted }),
+        ))
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill)
+        .into()
+    };
+    let frame_style = move |_: &Theme| {
+        if glass {
+            container::Style {
+                text_color: Some(c(g.text)),
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    gradient::Linear::new(0.9).add_stops([
+                        gradient::ColorStop {
+                            offset: 0.0,
+                            color: c(if effects {
+                                g.surface_strong
+                            } else {
+                                g.surface_solid
+                            }),
+                        },
+                        gradient::ColorStop {
+                            offset: 1.0,
+                            color: c(if effects {
+                                g.input.mix(t.glass.accent_soft, 0.35)
+                            } else {
+                                g.surface_solid
+                            }),
+                        },
+                    ]),
+                ))),
+                border: Border {
+                    color: c(if effects { t.overlay_rim() } else { g.border_strong }),
+                    width: 1.0,
+                    radius: r.into(),
+                },
+                shadow: Shadow {
+                    color: c(if effects {
+                        g.accent_glow.with_alpha(0.55)
+                    } else {
+                        g.shadow
+                    }),
+                    offset: Vector::new(0.0, 12.0),
+                    blur_radius: if effects { 42.0 } else { 20.0 },
+                },
+                snap: true,
+            }
+        } else {
+            container::Style {
+                text_color: Some(c(t.text)),
+                background: Some(Background::Color(c(t.input))),
+                border: Border {
+                    color: c(t.border_bright),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        }
+    };
+    container(
+        container(inner)
+            .width(Length::Fixed(frame_w))
+            .height(Length::Fixed(frame_h))
+            .clip(true),
+    )
+    .width(Length::Fixed(frame_w))
+    .height(Length::Fixed(frame_h))
+    .clip(true)
+    .style(frame_style)
+    .into()
+}
+
+fn queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let screen_w_seed = app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let text_w = (screen_w_seed - 44.0 - 2.0 * 14.0 - 2.0 * 12.0 - 40.0 - 12.0 - 36.0).max(80.0);
+    let mut list = column![].spacing(4).width(Fill);
+    if app.queue.is_empty() {
+        list = list.push(
+            text(if glass {
+                "Queue is empty. Play a track or add tracks from the library."
+            } else {
+                "> queue empty"
+            })
+            .size(if glass { 12.5 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+        );
+    }
+    let mono = !glass;
+    for entry in app.queue.iter().take(80) {
+        let Some(track) = app.tracks.iter().find(|track| track.id == entry.track_id) else {
+            continue;
+        };
+        let is_current = app.current_entry_id.as_deref() == Some(entry.entry_id.as_str());
+        let title = fit_text(&display_title(track), text_w, 13.0, mono);
+        let author = fit_text(&track.author, text_w, 10.5, mono);
+        let row_inner = row![
+            art_tile(app, Some(&track.id), 36.0, 9.0),
+            column![
+                text(title)
+                    .size(if glass { 13.0 } else { 12.0 })
+                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                    .color(c(if is_current {
+                        if glass { g.accent } else { t.border_bright }
+                    } else if glass {
+                        g.text_bright
+                    } else {
+                        t.text_bright
+                    }))
+                    .wrapping(Wrapping::None),
+                text(author)
+                    .size(if glass { 10.5 } else { 10.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted }))
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(1)
+            .width(Fill),
+            if is_current {
+                equalizer_bars(app, 13.0, 2.2, 1.8)
+            } else {
+                Element::from(space().width(0))
+            },
+            icon_button(
+                app,
+                &format!("queue-remove-{}", entry.entry_id),
+                icons::X,
+                13.0,
+                32.0,
+                mode_variant(glass, false, false),
+                true,
+                false,
+                Some(Message::QueueRemove(entry.entry_id.clone())),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Fill);
+        let row_id = format!("queue-row-{}", entry.entry_id);
+        let btn = button(container(row_inner).padding(iced::Padding {
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 4.0,
+        }))
+        .padding(0)
+        .width(Fill)
+        .on_press(tap(row_id, Message::PlayQueueEntry(entry.entry_id.clone())))
+        .style(move |_, status| {
+            let pressed = matches!(status, button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if is_current {
+                    c(if glass { g.accent_soft } else { t.hover })
+                } else if pressed {
+                    c(if glass { g.row_hover } else { t.hover })
+                } else {
+                    Color::TRANSPARENT
+                })),
+                text_color: c(t.text),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: if glass { 10.0.into() } else { 0.0.into() },
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        });
+        list = list.push(btn);
+    }
+    let header = row![
+        row![
+            icon(icons::LIST_MUSIC, 15.0, c(if glass { g.accent } else { t.border_bright })),
+            text(if glass { "Up Next" } else { "[ UP NEXT ]" })
+                .size(if glass { 13.5 } else { 11.5 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(if glass { g.text_bright } else { t.text_bright })),
+            status_badge(app, count_text(app.queue.len(), "track", "tracks"), BadgeTone::Muted),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+        space().width(Fill),
+        if !app.queue.is_empty() {
+            action_button(
+                app,
+                "queue-clear",
+                None,
+                if glass { "Clear" } else { "[ CLEAR ]" },
+                mode_variant(glass, false, false),
+                Length::Shrink,
+                true,
+                Some(Message::QueueClear),
+            )
+        } else {
+            Element::from(space().width(0))
+        },
+    ]
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let scroll_h = if app.queue.len() > 5 { 250.0 } else { 64.0 * app.queue.len() as f32 + 12.0 };
+    let body = column![
+        header,
+        mscroll(list, t, mode)
+            .height(Length::Fixed(scroll_h.clamp(70.0, 250.0)))
+            .width(Fill),
+    ]
+    .spacing(8)
+    .width(Fill);
+    let _ = t_anim;
+    panel_surface(
+        app,
+        body.into(),
+        iced::Padding {
+            top: 12.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 12.0,
+        },
+        if glass { 22.0 } else { 0.0 },
+        true,
+    )
+}
+
+fn lyrics_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let _ = t_anim;
+    let mut header_right: Element<'_, Message> = Element::from(space().width(0));
+    if let Some(result) = &app.lyrics.result {
+        header_right = text(fit_text(&result.source, 110.0, 10.0, true))
+            .size(10.0)
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .into();
+    }
+    let header = row![
+        icon(icons::AUDIO_LINES, 15.0, c(if glass { g.accent } else { t.border_bright })),
+        text(if glass { "Lyrics" } else { "[ LYRICS ]" })
+            .size(if glass { 13.5 } else { 11.5 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { g.text_bright } else { t.text_bright })),
+        space().width(Fill),
+        header_right,
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center)
+    .width(Fill);
+
+    let mut content = column![header].spacing(9).width(Fill);
     if app.lyrics.loading {
         content = content.push(
-            text("Loading lyrics…")
-                .size(14.0)
-                .font(sans())
-                .color(c(t.text_muted)),
+            row![
+                activity_dots(app, 16.0),
+                text(if glass {
+                    "Searching LRCLIB & fallback lyrics..."
+                } else {
+                    "> searching lrclib..."
+                })
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         );
     } else if let Some(error) = &app.lyrics.error {
         content = content.push(
             text(error.clone())
-                .size(13.0)
-                .font(sans())
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
                 .color(c(t.danger))
                 .wrapping(Wrapping::Word),
         );
+        content = content.push(action_button(
+            app,
+            "lyrics-retry",
+            Some(icons::REFRESH_CW),
+            if glass { "Retry lyrics" } else { "[ RETRY ]" },
+            mode_variant(glass, false, false),
+            Length::Shrink,
+            true,
+            Some(Message::LyricsRetry),
+        ));
     } else if let Some(parsed) = &app.lyrics.parsed {
-        let active = parsed
-            .lines
-            .iter()
-            .rposition(|line| line.time <= position + 0.25)
-            .unwrap_or(0);
+        let position = app.playback.position.max(0.0);
+        let active = crate::ui::lyrics_view::active_line_index(&parsed.lines, position);
+        let mut lines_col = column![].spacing(0).width(Fill);
         for (index, line) in parsed.lines.iter().enumerate() {
-            let is_active = index == active;
-            let text_value = if line.text.trim().is_empty() {
+            let is_active = index as i32 == active;
+            let sung = index as i32 <= active;
+            let line_text = if line.text.trim().is_empty() {
                 "♪".to_string()
             } else {
                 line.text.clone()
             };
-            content = content.push(
-                text(text_value)
-                    .size(if is_active { 19.0 } else { 15.5 })
-                    .font(if is_active {
-                        sans_weight(iced::font::Weight::Semibold)
+            let color = if is_active {
+                if glass { g.text_bright } else { t.border_bright }
+            } else if sung {
+                if glass { g.text } else { t.text }
+            } else if glass {
+                g.text_muted.with_alpha(0.78)
+            } else {
+                t.text_muted
+            };
+            let line_el = container(
+                text(line_text)
+                    .size(if is_active {
+                        if glass { 17.5 } else { 15.5 }
+                    } else if glass {
+                        15.0
                     } else {
-                        sans()
+                        13.5
                     })
-                    .color(if is_active {
-                        accent(t)
-                    } else {
-                        c(t.text_muted)
-                    })
+                    .font(ui_weight(
+                        mode,
+                        if is_active {
+                            iced::font::Weight::Semibold
+                        } else {
+                            iced::font::Weight::Normal
+                        },
+                    ))
+                    .color(c(color))
                     .align_x(Alignment::Center)
                     .wrapping(Wrapping::Word)
                     .width(Fill),
-            );
+            )
+            .padding(iced::Padding {
+                top: 8.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 10.0,
+            })
+            .width(Fill)
+            .style(move |_| {
+                if is_active {
+                    if glass {
+                        container::Style {
+                            background: Some(Background::Color(c(g.accent_soft.with_alpha(0.62)))),
+                            border: Border {
+                                color: c(g.accent.with_alpha(0.32)),
+                                width: 1.0,
+                                radius: 12.0.into(),
+                            },
+                            shadow: Shadow {
+                                color: c(g.accent_glow.with_alpha(0.28)),
+                                offset: Vector::new(0.0, 2.0),
+                                blur_radius: 14.0,
+                            },
+                            ..Default::default()
+                        }
+                    } else {
+                        container::Style {
+                            background: Some(Background::Color(c(t.hover))),
+                            border: Border {
+                                color: c(t.border_bright),
+                                width: 1.0,
+                                radius: 0.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    }
+                } else {
+                    container::Style::default()
+                }
+            });
+            lines_col = lines_col.push(line_el);
         }
+        content = content.push(
+            mscroll(lines_col, t, mode)
+                .id(iced::widget::Id::new("mobile-lyrics-scroll"))
+                .height(Length::Fixed(258.0))
+                .width(Fill),
+        );
+        content = content.push(
+            text(if glass {
+                "Synced line highlighting follows playback."
+            } else {
+                "> synced highlight follows playback"
+            })
+            .size(if glass { 10.5 } else { 9.5 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted })),
+        );
     } else if !app.lyrics.raw.trim().is_empty() {
         content = content.push(
-            text(app.lyrics.raw.clone())
-                .size(15.0)
-                .font(sans())
-                .color(c(t.text))
-                .align_x(Alignment::Center)
-                .wrapping(Wrapping::Word)
-                .width(Fill),
+            mscroll(
+                text(app.lyrics.raw.clone())
+                    .size(if glass { 14.0 } else { 12.5 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text } else { t.text }))
+                    .align_x(Alignment::Center)
+                    .wrapping(Wrapping::Word)
+                    .width(Fill),
+                t,
+                mode,
+            )
+            .height(Length::Fixed(240.0))
+            .width(Fill),
         );
     } else {
         content = content.push(
-            text("No lyrics loaded. Tap the lyrics button or retry.")
-                .size(13.0)
-                .font(sans())
-                .color(c(t.text_muted))
-                .align_x(Alignment::Center)
-                .width(Fill),
+            text(if glass {
+                "No lyrics loaded yet. Tap retry to fetch synced lyrics."
+            } else {
+                "> no lyrics loaded"
+            })
+            .size(if glass { 12.0 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
         );
+        content = content.push(action_button(
+            app,
+            "lyrics-retry",
+            Some(icons::REFRESH_CW),
+            if glass { "Fetch lyrics" } else { "[ FETCH ]" },
+            mode_variant(glass, false, false),
+            Length::Shrink,
+            true,
+            Some(Message::LyricsRetry),
+        ));
     }
-    container(content)
-        .padding(16)
-        .width(Fill)
-        .style(card_style(t))
-        .into()
+
+    panel_surface(
+        app,
+        content.into(),
+        iced::Padding {
+            top: 12.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 12.0,
+        },
+        if glass { 22.0 } else { 0.0 },
+        true,
+    )
 }

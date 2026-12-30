@@ -11,6 +11,7 @@ use jni::JavaVM;
 pub const BRIDGE_CLASS: &str = "app/auroramp/mobile/Bridge";
 
 static BRIDGE_CLASS_REF: std::sync::OnceLock<GlobalRef> = std::sync::OnceLock::new();
+static PYTHON_CALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Called from `MainActivity.onCreate` through Kotlin `external fun
 /// nativeInit()`. Runs on the Java UI thread with the app class loader, so
@@ -92,6 +93,14 @@ pub fn api_level() -> i32 {
         .unwrap_or(0)
 }
 
+pub fn is_resumed() -> bool {
+    with_env(|env| {
+        let ret = call_static(env, "isResumed", "()Z", &[])?;
+        ret.z()
+    })
+    .unwrap_or(true)
+}
+
 pub fn request_audio_permission() {
     call_void("requestAudioPermission", "()V", &[]);
 }
@@ -120,6 +129,7 @@ pub fn import_device_audio(uri: &str, destination: &str) -> Result<bool, String>
 /// Runs `aurora_bridge.py` inside Chaquopy's embedded Python interpreter.
 /// Returns the Python JSON envelope (`{"code", "stdout", "stderr"}`).
 pub fn py_run(archive_path: &str, args_json: &str) -> Result<String, String> {
+    let _guard = PYTHON_CALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     with_env(|env| {
         let archive = env.new_string(archive_path)?;
         let args = env.new_string(args_json)?;
@@ -139,6 +149,7 @@ pub fn py_run(archive_path: &str, args_json: &str) -> Result<String, String> {
 }
 
 pub fn py_version(archive_path: &str) -> Result<String, String> {
+    let _guard = PYTHON_CALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let value = with_env(|env| {
         let archive = env.new_string(archive_path)?;
         let args = [JValue::Object(&archive)];

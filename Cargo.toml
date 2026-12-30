@@ -48,7 +48,7 @@ souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "android-native-activity"] }
-iced_winit = { version = "0.14.1", default-features = false }
+iced_winit = { version = "0.14.1", default-features = false, features = ["unconditional-rendering"] }
 jni = "0.21"
 ndk-context = "0.1"
 libsqlite3-sys = { version = "0.30.1", features = ["bundled"] }

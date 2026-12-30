@@ -447,7 +447,15 @@ fn subscription(app: &App) -> Subscription<Message> {
     ];
     let playing_animation = app.playback.is_playing
         && (app.full_mode_open || app.lyrics.open || (app.settings.visualization_enabled && app.full_mode_open));
-    if playing_animation || app.animations_active() {
+    let mobile_animation = cfg!(target_os = "android")
+        && app.mobile_active
+        && (app.playback.is_playing
+            || app.device_audio_scanning
+            || app.deps_busy
+            || app.search_loading
+            || app.download_busy
+            || app.downloading_id.is_some());
+    if playing_animation || app.animations_active() || mobile_animation {
         subscriptions.push(iced::window::frames().map(|_| Message::Frame));
     }
     Subscription::batch(subscriptions)

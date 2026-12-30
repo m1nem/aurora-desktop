@@ -209,6 +209,11 @@ mod imp {
         };
         out.path = Some(archive.to_string_lossy().to_string());
         out.size_bytes = std::fs::metadata(&archive).map(|meta| meta.len()).unwrap_or(0);
+        if let Ok(bytes) = std::fs::read(&archive) {
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            out.checksum = Some(hex::encode(hasher.finalize()));
+        }
         match python_version(&archive.to_string_lossy()).await {
             Ok(version) => {
                 let version = version.trim().to_string();

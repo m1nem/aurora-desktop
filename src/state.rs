@@ -488,6 +488,11 @@ pub struct App {
     pub deps_busy: bool,
     pub deps_checking: bool,
     pub device_audio_scanning: bool,
+    pub mobile_active: bool,
+    pub mobile_nav_pill: f32,
+    pub mobile_queue_open: bool,
+    pub mobile_notes_open: bool,
+    pub mobile_anim_time: f32,
 }
 
 #[derive(Clone)]
@@ -716,6 +721,9 @@ pub enum Message {
     MobileDepsRemoveFinished(Result<DependencyStatus, String>),
     MobileScanDeviceAudio,
     MobileInstallCompanionHelper,
+    MobileTap { id: String, action: Box<Message> },
+    MobileToggleQueue,
+    MobileToggleNotes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -938,6 +946,11 @@ impl App {
             deps_busy: false,
             deps_checking: false,
             device_audio_scanning: false,
+            mobile_active: true,
+            mobile_nav_pill: 0.0,
+            mobile_queue_open: false,
+            mobile_notes_open: false,
+            mobile_anim_time: 0.0,
         };
 
         let mut boot_tasks = vec![
@@ -1776,6 +1789,7 @@ impl App {
             Message::Tick => {
                 #[cfg(target_os = "android")]
                 {
+                    self.mobile_active = crate::android_bridge::is_resumed();
                     let insets = crate::android_bridge::safe_insets();
                     self.safe_insets = SafeInsets {
                         top: insets[0],
@@ -2457,11 +2471,29 @@ impl App {
             }
             Message::SetUiMode(mode) => {
                 self.settings.set_ui_mode(mode);
-                self.apply_settings_change()
+                let task = self.apply_settings_change();
+                #[cfg(target_os = "android")]
+                {
+                    self.mobile_theme_pulse();
+                    Task::batch([task, Task::done(Message::Frame)])
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    task
+                }
             }
             Message::SetGlassEffects(enabled) => {
                 self.settings.glass_effects = enabled;
-                self.apply_settings_change()
+                let task = self.apply_settings_change();
+                #[cfg(target_os = "android")]
+                {
+                    self.mobile_theme_pulse();
+                    Task::batch([task, Task::done(Message::Frame)])
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    task
+                }
             }
             Message::SetAnimations(enabled) => {
                 self.settings.animations_enabled = enabled;
@@ -2527,7 +2559,16 @@ impl App {
             }
             Message::SetTheme(theme) => {
                 self.settings.apply_theme(theme);
-                self.apply_settings_change()
+                let task = self.apply_settings_change();
+                #[cfg(target_os = "android")]
+                {
+                    self.mobile_theme_pulse();
+                    Task::batch([task, Task::done(Message::Frame)])
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    task
+                }
             }
             Message::SetTitleBarMode(mode) => {
                 self.settings.title_bar_mode = mode;
@@ -2785,6 +2826,13 @@ impl App {
             Message::OpenLyrics => {
                 self.clear_hover_targets();
                 self.lyrics.open = true;
+                self.lyrics_scroll_y = 0.0;
+                self.lyrics_scroll_target = -1.0;
+                self.set_anim_target("mobile:lyrics", 1.0);
+                if self.mobile_queue_open {
+                    self.mobile_queue_open = false;
+                    self.set_anim_target("mobile:queue", 0.0);
+                }
                 self.sync_ui_anim_targets(false);
                 self.refresh_glass_snapshot();
                 self.ensure_lyrics_loaded(false)
@@ -2792,6 +2840,7 @@ impl App {
             Message::CloseLyrics => {
                 self.clear_hover_targets();
                 self.lyrics.open = false;
+                self.set_anim_target("mobile:lyrics", 0.0);
                 self.sync_ui_anim_targets(false);
                 Task::none()
             }
@@ -2867,6 +2916,15 @@ impl App {
             Message::Frame => {
                 self.advance_playback_clock();
                 self.advance_animations();
+                #[cfg(target_os = "android")]
+                let scroll_task = if self.mobile_now_playing && self.lyrics.open {
+                    self.update_mobile_lyrics_scroll()
+                } else if self.lyrics.open || self.full_mode_open {
+                    self.update_lyrics_scroll()
+                } else {
+                    Task::none()
+                };
+                #[cfg(not(target_os = "android"))]
                 let scroll_task = if self.lyrics.open || self.full_mode_open {
                     self.update_lyrics_scroll()
                 } else {
@@ -3059,7 +3117,9 @@ impl App {
                 self.downloading_id = None;
                 match result {
                     Ok(track) => {
-                        if self.download_selected.iter().any(|item| item.id == item_id) {
+                        if cfg!(target_os = "android")
+                            || self.download_selected.iter().any(|item| item.id == item_id)
+                        {
                             self.download_jobs.insert(
                                 item_id,
                                 DownloadJob {
@@ -3077,7 +3137,9 @@ impl App {
                         Task::batch(tasks)
                     }
                     Err(error) => {
-                        if self.download_selected.iter().any(|item| item.id == item_id) {
+                        if cfg!(target_os = "android")
+                            || self.download_selected.iter().any(|item| item.id == item_id)
+                        {
                             self.download_jobs.insert(
                                 item_id,
                                 DownloadJob {
@@ -3473,11 +3535,39 @@ impl App {
             }
             Message::MobileOpenNowPlaying => {
                 self.mobile_now_playing = true;
+                self.set_anim_target("mobile:nowplaying", 1.0);
                 Task::none()
             }
             Message::MobileCloseNowPlaying => {
                 self.mobile_now_playing = false;
+                self.mobile_queue_open = false;
+                self.set_anim_target("mobile:nowplaying", 0.0);
+                self.set_anim_target("mobile:queue", 0.0);
                 Task::none()
+            }
+            Message::MobileToggleQueue => {
+                self.mobile_queue_open = !self.mobile_queue_open;
+                let value = if self.mobile_queue_open { 1.0 } else { 0.0 };
+                self.set_anim_target("mobile:queue", value);
+                if self.mobile_queue_open {
+                    self.lyrics.open = false;
+                    self.set_anim_target("mobile:lyrics", 0.0);
+                }
+                Task::none()
+            }
+            Message::MobileToggleNotes => {
+                self.mobile_notes_open = !self.mobile_notes_open;
+                let value = if self.mobile_notes_open { 1.0 } else { 0.0 };
+                self.set_anim_target("mobile:notes", value);
+                Task::none()
+            }
+            Message::MobileTap { id, action } => {
+                if self.settings.animations_enabled {
+                    let key = format!("tap:{id}");
+                    self.anim_values.insert(key.clone(), 1.0);
+                    self.anim_targets.insert(key, 0.0);
+                }
+                Task::done(*action)
             }
             Message::MobileDepsRefresh => {
                 if self.deps_checking {
@@ -4318,6 +4408,36 @@ impl App {
             || (self.settings.animations_enabled && (self.lyrics_scroll_y - self.lyrics_scroll_target).abs() > 0.5)
     }
 
+    #[cfg(target_os = "android")]
+    fn update_mobile_lyrics_scroll(&mut self) -> Task<Message> {
+        let Some(parsed) = self.lyrics.parsed.as_ref() else {
+            return Task::none();
+        };
+        let active = crate::ui::lyrics_view::active_line_index(&parsed.lines, self.playback.position);
+        if active < 0 {
+            return Task::none();
+        }
+        let line_h = 33.0_f32;
+        let viewport_h = 258.0_f32;
+        let target = (active as f32 * line_h - viewport_h * 0.36 + line_h * 0.5).max(0.0);
+        let previous_target = self.lyrics_scroll_target;
+        let current = self.lyrics_scroll_y;
+        let next = smooth_dt(current, target, 1.0 / 60.0, 0.11);
+        self.lyrics_scroll_target = target;
+        self.lyrics_scroll_y = next;
+        if (previous_target - target).abs() > 0.5 || (next - current).abs() > 0.01 {
+            iced::widget::operation::scroll_to::<Message>(
+                iced::widget::Id::new("mobile-lyrics-scroll"),
+                iced::widget::operation::AbsoluteOffset {
+                    x: None,
+                    y: Some(next.max(0.0)),
+                },
+            )
+        } else {
+            Task::none()
+        }
+    }
+
     fn update_lyrics_scroll(&mut self) -> Task<Message> {
         let active = if let Some(parsed) = self.lyrics.parsed.as_ref() {
             crate::ui::lyrics_view::active_line_index(&parsed.lines, self.playback.position)
@@ -4453,6 +4573,21 @@ impl App {
             let value = self.anim_values.get(k).copied().unwrap_or(0.0);
             (target - value).abs() > 0.0015
         }) || (self.nav_pill_target() - self.nav_pill).abs() > 0.002
+            || {
+                #[cfg(target_os = "android")]
+                {
+                    (self.mobile_nav_target() - self.mobile_nav_pill).abs() > 0.002
+                        || {
+                            let target = self.playback.is_playing as u8 as f32;
+                            let value = self.anim_values.get("mobile:playing").copied().unwrap_or(target);
+                            (target - value).abs() > 0.002
+                        }
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    false
+                }
+            }
     }
 
     fn nav_pill_target(&self) -> f32 {
@@ -4470,7 +4605,18 @@ impl App {
         if !self.settings.animations_enabled {
             for (k, v) in self.anim_targets.clone() { self.anim_values.insert(k, v); }
             self.nav_pill = self.nav_pill_target();
+            #[cfg(target_os = "android")]
+            {
+                self.mobile_nav_pill = self.mobile_nav_target();
+                let playing = self.playback.is_playing as u8 as f32;
+                self.anim_values.insert("mobile:playing".into(), playing);
+                self.mobile_anim_time = 0.0;
+            }
             return;
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.mobile_anim_time = (self.mobile_anim_time + dt) % 10_000.0;
         }
         let keys: Vec<String> = self.anim_targets.keys().cloned().collect();
         for key in keys {
@@ -4481,6 +4627,33 @@ impl App {
         }
         let pill_target = self.nav_pill_target();
         self.nav_pill = converge_anim_tau(self.nav_pill, pill_target, dt, 0.065);
+        #[cfg(target_os = "android")]
+        {
+            let mobile_nav_target = self.mobile_nav_target();
+            self.mobile_nav_pill = converge_anim_tau(self.mobile_nav_pill, mobile_nav_target, dt, 0.065);
+            let playing_target = self.playback.is_playing as u8 as f32;
+            let playing_current = self.anim_values.get("mobile:playing").copied().unwrap_or(playing_target);
+            let playing_next = converge_anim(playing_current, playing_target, dt);
+            self.anim_values.insert("mobile:playing".into(), playing_next);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn mobile_nav_target(&self) -> f32 {
+        match self.route {
+            Route::Search => 1.0,
+            Route::Playlists => 2.0,
+            Route::Settings | Route::Marketplace | Route::Developers => 3.0,
+            Route::Home | Route::Library | Route::Track(_) => 0.0,
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn mobile_theme_pulse(&mut self) {
+        if self.settings.animations_enabled {
+            self.anim_values.insert("mobile:theme-pulse".into(), 1.0);
+            self.anim_targets.insert("mobile:theme-pulse".into(), 0.0);
+        }
     }
 
     fn compute_pending_version(&self) -> Option<String> {
@@ -4596,7 +4769,18 @@ impl App {
                     .ok()?;
                 let mut results = Vec::new();
                 for (id, url) in recent {
-                    let bytes = match client.get(&url).send().await {
+                    // yt-dlp search metadata includes signed query variants of
+                    // i.ytimg.com thumbnails that YouTube serves cropped/zoomed.
+                    // The unsigned URL is the full-frame high-resolution image.
+                    let fetch_url = if cfg!(target_os = "android")
+                        && (url.starts_with("https://i.ytimg.com/")
+                            || url.starts_with("https://img.youtube.com/"))
+                    {
+                        url.split('?').next().unwrap_or(url.as_str()).to_string()
+                    } else {
+                        url
+                    };
+                    let bytes = match client.get(&fetch_url).send().await {
                         Ok(resp) => match resp.error_for_status() {
                             Ok(resp) => resp.bytes().await.unwrap_or_default(),
                             Err(_) => continue,
@@ -4607,7 +4791,8 @@ impl App {
                         continue;
                     }
                     if let Ok(img) = image::load_from_memory(&bytes) {
-                        let img = img.thumbnail(128, 128).to_rgba8();
+                        let max_thumb = if cfg!(target_os = "android") { 512 } else { 128 };
+                        let img = img.thumbnail(max_thumb, max_thumb).to_rgba8();
                         let (w, h) = img.dimensions();
                         results.push((id, ImageHandle::from_rgba(w, h, img.into_raw())));
                     }
