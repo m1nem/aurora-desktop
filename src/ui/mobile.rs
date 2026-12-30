@@ -5705,7 +5705,7 @@ fn playlists_view(app: &App) -> Element<'_, Message> {
                     .wrapping(Wrapping::Word),
                 );
             }
-            let track_text_w = (content_w - 24.0 - 38.0 - 9.0 - 104.0 - 8.0).max(80.0);
+            let track_text_w = (content_w - 232.0).max(80.0);
             for (index, track_id) in playlist.track_ids.iter().take(120).enumerate() {
                 let Some(track) = app.tracks.iter().find(|track| &track.id == track_id) else {
                     continue;
