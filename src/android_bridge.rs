@@ -146,6 +146,11 @@ pub fn pick_document_content() -> Result<String, String> {
         .ok_or_else(|| "Android document picker unavailable".to_string())
 }
 
+pub fn pick_audio_documents() -> Result<String, String> {
+    call_string("pickAudioDocuments", "()Ljava/lang/String;", &[])
+        .ok_or_else(|| "Android audio picker unavailable".to_string())
+}
+
 pub fn create_document_content(
     default_name: &str,
     mime_type: &str,

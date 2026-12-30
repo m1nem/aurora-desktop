@@ -28,6 +28,7 @@ object Bridge {
     private const val LOCAL_NETWORK_PERMISSION_REQUEST_CODE = 1003
     private const val REQUEST_PICK_DOCUMENT = 2001
     private const val REQUEST_CREATE_DOCUMENT = 2002
+    private const val REQUEST_PICK_AUDIO = 2003
     private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 
     @Volatile private var contextRef: WeakReference<Context>? = null
@@ -45,6 +46,7 @@ object Bridge {
     @Volatile private var documentLatch: CountDownLatch? = null
     @Volatile private var documentUri: String? = null
     @Volatile private var documentError: String? = null
+    @Volatile private var audioPickUris: List<String> = emptyList()
     private val documentLock = Any()
 
     fun setContext(context: Context) {
@@ -105,6 +107,25 @@ object Bridge {
                     documentError = if (documentUri == null) "No document URI returned" else null
                 } else {
                     documentUri = null
+                    documentError = "cancelled"
+                }
+            }
+            documentLatch?.countDown()
+        } else if (requestCode == REQUEST_PICK_AUDIO) {
+            synchronized(documentLock) {
+                if (resultCode == Activity.RESULT_OK) {
+                    val uris = linkedSetOf<String>()
+                    val clip = data?.clipData
+                    if (clip != null) {
+                        for (i in 0 until clip.itemCount) {
+                            clip.getItemAt(i)?.uri?.toString()?.let { uris.add(it) }
+                        }
+                    }
+                    data?.data?.toString()?.let { uris.add(it) }
+                    audioPickUris = uris.toList()
+                    documentError = if (audioPickUris.isEmpty()) "No audio files selected" else null
+                } else {
+                    audioPickUris = emptyList()
                     documentError = "cancelled"
                 }
             }
@@ -184,6 +205,55 @@ object Bridge {
         } catch (_: Throwable) {
         }
         return uri.lastPathSegment
+    }
+
+    @JvmStatic
+    fun pickAudioDocuments(): String {
+        val activity = activity() ?: return JSONObject().put("error", "Android activity unavailable").toString()
+        val latch = CountDownLatch(1)
+        synchronized(documentLock) {
+            audioPickUris = emptyList()
+            documentError = null
+        }
+        documentLatch = latch
+        activity.runOnUiThread {
+            try {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "audio/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                        "audio/*", "audio/mpeg", "audio/mp4", "audio/x-m4a",
+                        "audio/wav", "audio/x-wav", "audio/ogg", "audio/flac", "audio/aac"
+                    ))
+                }
+                activity.startActivityForResult(intent, REQUEST_PICK_AUDIO)
+            } catch (t: Throwable) {
+                synchronized(documentLock) { documentError = t.message ?: "Could not open audio picker" }
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(120, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+        } finally {
+            documentLatch = null
+        }
+        val error = documentError
+        if (error != null) {
+            return JSONObject().put("error", error).toString()
+        }
+        val files = JSONArray()
+        for (uriText in audioPickUris) {
+            val uri = Uri.parse(uriText)
+            files.put(JSONObject()
+                .put("uri", uriText)
+                .put("name", queryDisplayName(uri) ?: uri.lastPathSegment ?: "audio"))
+        }
+        if (files.length() == 0) {
+            return JSONObject().put("error", "cancelled").toString()
+        }
+        return JSONObject().put("files", files).toString()
     }
 
     @JvmStatic
