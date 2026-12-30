@@ -25,6 +25,10 @@ import java.util.concurrent.TimeUnit
 object Bridge {
     private const val TAG = "AuroraBridge"
     private const val PERMISSION_REQUEST_CODE = 1002
+    private const val LOCAL_NETWORK_PERMISSION_REQUEST_CODE = 1003
+    private const val REQUEST_PICK_DOCUMENT = 2001
+    private const val REQUEST_CREATE_DOCUMENT = 2002
+    private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 
     @Volatile private var contextRef: WeakReference<Context>? = null
     @Volatile private var activityRef: WeakReference<Activity>? = null
@@ -37,6 +41,11 @@ object Bridge {
     private val mediaCommands = ConcurrentLinkedQueue<String>()
 
     @Volatile private var permissionLatch: CountDownLatch? = null
+    @Volatile private var localNetworkPermissionLatch: CountDownLatch? = null
+    @Volatile private var documentLatch: CountDownLatch? = null
+    @Volatile private var documentUri: String? = null
+    @Volatile private var documentError: String? = null
+    private val documentLock = Any()
 
     fun setContext(context: Context) {
         contextRef = WeakReference(context.applicationContext)
@@ -83,6 +92,193 @@ object Bridge {
     fun onPermissionResult(requestCode: Int, grantResults: IntArray) {
         if (requestCode == PERMISSION_REQUEST_CODE) {
             permissionLatch?.countDown()
+        } else if (requestCode == LOCAL_NETWORK_PERMISSION_REQUEST_CODE) {
+            localNetworkPermissionLatch?.countDown()
+        }
+    }
+
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_PICK_DOCUMENT || requestCode == REQUEST_CREATE_DOCUMENT) {
+            synchronized(documentLock) {
+                if (resultCode == Activity.RESULT_OK) {
+                    documentUri = data?.data?.toString()
+                    documentError = if (documentUri == null) "No document URI returned" else null
+                } else {
+                    documentUri = null
+                    documentError = "cancelled"
+                }
+            }
+            documentLatch?.countDown()
+        }
+    }
+
+    private fun hasLocalNetworkPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 36) return true
+        val context = context() ?: return false
+        return context.checkSelfPermission(LOCAL_NETWORK_PERMISSION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @JvmStatic
+    fun requestLocalNetworkPermission(): Boolean {
+        if (hasLocalNetworkPermission()) return true
+        val activity = activity() ?: return false
+        val latch = CountDownLatch(1)
+        localNetworkPermissionLatch = latch
+        activity.runOnUiThread {
+            if (hasLocalNetworkPermission()) {
+                latch.countDown()
+            } else {
+                activity.requestPermissions(arrayOf(LOCAL_NETWORK_PERMISSION), LOCAL_NETWORK_PERMISSION_REQUEST_CODE)
+            }
+        }
+        return try {
+            latch.await(90, TimeUnit.SECONDS) && hasLocalNetworkPermission()
+        } catch (_: InterruptedException) {
+            false
+        } finally {
+            localNetworkPermissionLatch = null
+        }
+    }
+
+    @JvmStatic
+    fun hasLocalNetworkPermissionValue(): Boolean = hasLocalNetworkPermission()
+
+    @JvmStatic
+    fun shareText(text: String): Boolean {
+        val activity = activity() ?: return false
+        return try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            activity.startActivity(Intent.createChooser(send, "Share track"))
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Share failed", t)
+            false
+        }
+    }
+
+    @JvmStatic
+    fun copyText(text: String): Boolean {
+        val context = context() ?: return false
+        return try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("AuroraMP", text))
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Clipboard copy failed", t)
+            false
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        val context = context() ?: return null
+        try {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return cursor.getString(idx)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return uri.lastPathSegment
+    }
+
+    @JvmStatic
+    fun pickDocumentContent(): String {
+        val activity = activity() ?: return JSONObject().put("error", "Android activity unavailable").toString()
+        val latch = CountDownLatch(1)
+        synchronized(documentLock) {
+            documentUri = null
+            documentError = null
+        }
+        documentLatch = latch
+        activity.runOnUiThread {
+            try {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/csv", "text/comma-separated-values", "text/plain", "application/csv"))
+                }
+                activity.startActivityForResult(intent, REQUEST_PICK_DOCUMENT)
+            } catch (t: Throwable) {
+                synchronized(documentLock) { documentError = t.message ?: "Could not open file picker" }
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(120, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+        } finally {
+            documentLatch = null
+        }
+        val uriText = documentUri
+        val error = documentError
+        if (uriText == null) {
+            return JSONObject().put("error", error ?: "File selection timed out").toString()
+        }
+        return try {
+            val context = context() ?: return JSONObject().put("error", "Android context unavailable").toString()
+            val uri = Uri.parse(uriText)
+            val content = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: return JSONObject().put("error", "Could not open selected file").toString()
+            JSONObject()
+                .put("name", queryDisplayName(uri) ?: "Imported Playlist.csv")
+                .put("content", content)
+                .toString()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Reading document failed", t)
+            JSONObject().put("error", "Could not read selected file: ${t.message}").toString()
+        }
+    }
+
+    @JvmStatic
+    fun createDocumentContent(defaultName: String, mimeType: String, content: String): String {
+        val activity = activity() ?: return JSONObject().put("error", "Android activity unavailable").toString()
+        val latch = CountDownLatch(1)
+        synchronized(documentLock) {
+            documentUri = null
+            documentError = null
+        }
+        documentLatch = latch
+        activity.runOnUiThread {
+            try {
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = mimeType
+                    putExtra(Intent.EXTRA_TITLE, defaultName)
+                }
+                activity.startActivityForResult(intent, REQUEST_CREATE_DOCUMENT)
+            } catch (t: Throwable) {
+                synchronized(documentLock) { documentError = t.message ?: "Could not open save picker" }
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(120, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+        } finally {
+            documentLatch = null
+        }
+        val uriText = documentUri
+        val error = documentError
+        if (uriText == null) {
+            return JSONObject().put("error", error ?: "Save cancelled").toString()
+        }
+        return try {
+            val context = context() ?: return JSONObject().put("error", "Android context unavailable").toString()
+            val uri = Uri.parse(uriText)
+            context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                output.write(content.toByteArray(Charsets.UTF_8))
+            } ?: return JSONObject().put("error", "Could not open destination file").toString()
+            JSONObject()
+                .put("name", queryDisplayName(uri) ?: defaultName)
+                .toString()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Writing document failed", t)
+            JSONObject().put("error", "Could not write file: ${t.message}").toString()
         }
     }
 

@@ -1,6 +1,7 @@
 package app.auroramp.mobile
 
 import android.app.NativeActivity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -97,5 +98,10 @@ class MainActivity : NativeActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         Bridge.onPermissionResult(requestCode, grantResults)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        Bridge.onActivityResult(requestCode, resultCode, data)
     }
 }

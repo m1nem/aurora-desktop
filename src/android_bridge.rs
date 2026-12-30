@@ -105,6 +105,75 @@ pub fn request_audio_permission() {
     call_void("requestAudioPermission", "()V", &[]);
 }
 
+pub fn request_local_network_permission() -> bool {
+    with_env(|env| {
+        let ret = call_static(env, "requestLocalNetworkPermission", "()Z", &[])?;
+        ret.z()
+    })
+    .unwrap_or(false)
+}
+
+pub fn has_local_network_permission() -> bool {
+    with_env(|env| {
+        let ret = call_static(env, "hasLocalNetworkPermissionValue", "()Z", &[])?;
+        ret.z()
+    })
+    .unwrap_or(false)
+}
+
+pub fn share_text(text: &str) -> bool {
+    with_env(|env| {
+        let value = env.new_string(text)?;
+        let args = [JValue::Object(&value)];
+        let ret = call_static(env, "shareText", "(Ljava/lang/String;)Z", &args)?;
+        ret.z()
+    })
+    .unwrap_or(false)
+}
+
+pub fn copy_text(text: &str) -> bool {
+    with_env(|env| {
+        let value = env.new_string(text)?;
+        let args = [JValue::Object(&value)];
+        let ret = call_static(env, "copyText", "(Ljava/lang/String;)Z", &args)?;
+        ret.z()
+    })
+    .unwrap_or(false)
+}
+
+pub fn pick_document_content() -> Result<String, String> {
+    call_string("pickDocumentContent", "()Ljava/lang/String;", &[])
+        .ok_or_else(|| "Android document picker unavailable".to_string())
+}
+
+pub fn create_document_content(
+    default_name: &str,
+    mime_type: &str,
+    content: &str,
+) -> Result<String, String> {
+    with_env(|env| {
+        let name = env.new_string(default_name)?;
+        let mime = env.new_string(mime_type)?;
+        let body = env.new_string(content)?;
+        let args = [
+            JValue::Object(&name),
+            JValue::Object(&mime),
+            JValue::Object(&body),
+        ];
+        let ret = call_static(
+            env,
+            "createDocumentContent",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &args,
+        )?;
+        let obj: JObject = ret.try_into()?;
+        let jstr = JString::from(obj);
+        let value: String = env.get_string(&jstr)?.into();
+        Ok(value)
+    })
+    .ok_or_else(|| "Android document saver unavailable".to_string())
+}
+
 pub fn scan_device_audio() -> Result<String, String> {
     call_string("scanDeviceAudio", "()Ljava/lang/String;", &[])
         .ok_or_else(|| "Android MediaStore bridge unavailable".to_string())

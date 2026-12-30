@@ -105,17 +105,17 @@ pub fn is_allowed_lan_ip(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => {
             v4.is_loopback() || v4.is_private() || v4.is_link_local()
         }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_allowed_lan_ip(IpAddr::V4(mapped));
+        IpAddr::V6(v6) => match IpAddr::V6(v6).to_canonical() {
+            IpAddr::V4(mapped) => is_allowed_lan_ip(IpAddr::V4(mapped)),
+            IpAddr::V6(v6) => {
+                if v6.is_loopback() {
+                    return true;
+                }
+                let first = v6.segments()[0];
+                // IPv6 ULA fc00::/7 and link-local fe80::/10.
+                (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
             }
-            if v6.is_loopback() {
-                return true;
-            }
-            let first = v6.segments()[0];
-            // IPv6 ULA fc00::/7 and link-local fe80::/10.
-            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
+        },
     }
 }
 
@@ -576,6 +576,7 @@ async fn handle_connection(
     };
     let token = request_token(&request).unwrap_or_default();
     if !handle.token_matches(&token) {
+        log::warn!("LAN remote rejected unauthorized request from {peer} to {}", request.path);
         write_response(&mut stream, 401, "application/json", b"{\"error\":\"unauthorized\"}").await;
         return Ok(());
     }
@@ -684,7 +685,58 @@ fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
-        .map_err(|error| error.to_string())
+        .map_err(|error| format!("Could not initialize HTTP client: {error}"))
+}
+
+fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut source = error.source();
+    while let Some(err) = source {
+        let text = err.to_string();
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && !parts.iter().any(|part| part == trimmed) {
+            parts.push(trimmed.to_string());
+        }
+        source = err.source();
+    }
+    parts.join(" -> ")
+}
+
+fn describe_request_error(error: &reqwest::Error) -> String {
+    let detail = error_chain(error);
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("operation not permitted")
+        || lower.contains("permission denied")
+        || lower.contains("eacces")
+        || lower.contains("eperm")
+    {
+        return "Local network permission denied — allow Local Network access for AuroraMP in Android Settings, then retry.".to_string();
+    }
+    if error.is_timeout() {
+        return "Timed out — check the PC firewall and router AP isolation on this Wi-Fi network.".to_string();
+    }
+    if error.is_connect() {
+        if lower.contains("connection refused") {
+            return "Connection refused — make sure AuroraMP on the PC has LAN Remote Control enabled and port 47821 is allowed by the firewall.".to_string();
+        }
+        return if detail.is_empty() {
+            "Connection failed — check IP:PORT, PC firewall, and router AP isolation.".to_string()
+        } else {
+            format!("Connection failed — check IP:PORT, firewall, and AP isolation ({detail}).")
+        };
+    }
+    if error.is_decode() || error.is_body() {
+        return if detail.is_empty() {
+            "Invalid response from the PC.".to_string()
+        } else {
+            format!("Invalid response from the PC ({detail}).")
+        };
+    }
+    if detail.is_empty() {
+        "PC unreachable.".to_string()
+    } else {
+        format!("PC unreachable ({detail}).")
+    }
 }
 
 pub async fn ping(address: &str, pin: &str) -> Result<(), String> {
@@ -694,7 +746,11 @@ pub async fn ping(address: &str, pin: &str) -> Result<(), String> {
         .get(&url)
         .send()
         .await
-        .map_err(|error| format!("Unreachable PC: {error}"))?;
+        .map_err(|error| {
+            let message = describe_request_error(&error);
+            log::warn!("LAN remote ping to {base} failed: {message}");
+            message
+        })?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err("Pairing PIN rejected by PC.".to_string());
     }
@@ -716,7 +772,11 @@ pub async fn fetch_state(address: &str, pin: &str) -> Result<RemoteSnapshot, Str
         .get(&url)
         .send()
         .await
-        .map_err(|error| format!("PC unreachable: {error}"))?;
+        .map_err(|error| {
+            let message = describe_request_error(&error);
+            log::warn!("LAN remote state fetch from {base} failed: {message}");
+            message
+        })?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err("Pairing PIN rejected by PC.".to_string());
     }
@@ -736,7 +796,11 @@ pub async fn fetch_artwork(address: &str, pin: &str) -> Result<Vec<u8>, String> 
         .get(&url)
         .send()
         .await
-        .map_err(|error| format!("Artwork fetch failed: {error}"))?;
+        .map_err(|error| {
+            let message = describe_request_error(&error);
+            log::warn!("LAN remote artwork fetch from {base} failed: {message}");
+            message
+        })?;
     if !response.status().is_success() {
         return Err(format!("Artwork HTTP {}", response.status()));
     }
@@ -761,7 +825,11 @@ pub async fn send_command(
         .json(&payload)
         .send()
         .await
-        .map_err(|error| format!("Remote command failed: {error}"))?;
+        .map_err(|error| {
+            let message = describe_request_error(&error);
+            log::warn!("LAN remote command {command} to {base} failed: {message}");
+            message
+        })?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err("Pairing PIN rejected by PC.".to_string());
     }
@@ -830,6 +898,8 @@ mod tests {
             "2606:4700:4700::1111",
             "2001:4860:4860::8888",
             "fec0::1",
+            "::ffff:8.8.8.8",
+            "::ffff:1.1.1.1",
         ] {
             assert!(!is_allowed_lan_ip(ip(public)), "must reject {public}");
         }
@@ -846,7 +916,9 @@ mod tests {
             "fe80::1",
             "fd00::1",
             "fc00::abcd",
+            "::ffff:192.168.18.47",
             "::ffff:192.168.1.12",
+            "::ffff:10.0.0.8",
             "::ffff:127.0.0.1",
         ] {
             assert!(is_allowed_lan_ip(ip(allowed)), "must accept {allowed}");

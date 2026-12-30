@@ -4053,7 +4053,20 @@ impl App {
                 Task::batch([
                     save,
                     Task::perform(
-                        async move { remote::ping(&ping_addr, &ping_pin).await },
+                        async move {
+                            #[cfg(target_os = "android")]
+                            {
+                                let granted = tokio::task::spawn_blocking(|| {
+                                    crate::android_bridge::request_local_network_permission()
+                                })
+                                .await
+                                .unwrap_or(false);
+                                if !granted {
+                                    return Err("Local network permission denied. Allow AuroraMP to access devices on the local network in Android Settings, then retry.".to_string());
+                                }
+                            }
+                            remote::ping(&ping_addr, &ping_pin).await
+                        },
                         move |result| Message::RemoteConnectFinished {
                             address: addr_ret.clone(),
                             pin: pin_ret.clone(),
@@ -4122,6 +4135,9 @@ impl App {
             Message::RemoteStateLoaded(result) => {
                 self.remote_client.poll_in_flight = false;
                 let now = Instant::now();
+                if let Err(error) = &result {
+                    log::warn!("LAN remote state poll failed: {error}");
+                }
                 match result {
                     Ok(snapshot) => {
                         if let Some((seek, since)) = self.remote_client.pending_seek {
@@ -4268,6 +4284,7 @@ impl App {
             }
             Message::RemoteCommandFinished(result) => {
                 if let Err(error) = result {
+                    log::warn!("LAN remote command failed: {error}");
                     self.remote_client.error = Some(error);
                 }
                 Task::none()
