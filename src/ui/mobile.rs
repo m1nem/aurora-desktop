@@ -1544,6 +1544,45 @@ fn remote_view(app: &App) -> Element<'_, Message> {
 
     let mut content = column![header].spacing(10).width(Fill);
 
+    if let Some(notice) = &client.notice {
+        let accent = if glass { g.accent } else { t.border_bright };
+        let notice_banner: Element<'_, Message> = container(
+            row![
+                icon(icons::CHECK, 15.0, c(accent)),
+                text(notice.clone())
+                    .size(if glass { 12.0 } else { 11.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_bright } else { t.text_bright }))
+                    .wrapping(Wrapping::Word)
+                    .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        )
+        .padding(if glass { [9, 10] } else { [7, 8] })
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(if glass {
+                g.accent_soft.with_alpha(0.75)
+            } else {
+                t.input
+            }))),
+            border: Border {
+                color: c(if glass {
+                    g.accent.with_alpha(0.45)
+                } else {
+                    t.border_bright
+                }),
+                width: 1.0,
+                radius: if glass { 14.0.into() } else { 0.0.into() },
+            },
+            ..Default::default()
+        })
+        .into();
+        content = content.push(notice_banner);
+    }
+
     if let Some(error) = &client.error {
         let danger = t.danger;
         let error_banner: Element<'_, Message> = container(
@@ -1589,7 +1628,7 @@ fn remote_view(app: &App) -> Element<'_, Message> {
             "remote-pin-input",
             if glass { "Pairing PIN" } else { "> PAIRING PIN" },
             &app.settings.remote_pc_token,
-            icons::PACKAGE,
+            icons::LOCK,
             Message::RemotePinChanged,
         );
         let connect_row = row![

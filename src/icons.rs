@@ -47,6 +47,7 @@ pub const HEART: &[u8] = include_bytes!("assets/icons/lucide/heart.svg");
 pub const CHEVRON_UP: &[u8] = include_bytes!("assets/icons/lucide/chevron-up.svg");
 pub const CHEVRON_DOWN: &[u8] = include_bytes!("assets/icons/lucide/chevron-down.svg");
 pub const GRIP_VERTICAL: &[u8] = include_bytes!("assets/icons/lucide/grip-vertical.svg");
+pub const LOCK: &[u8] = include_bytes!("assets/icons/lucide/lock.svg");
 
 pub fn by_name(name: &str) -> Option<&'static [u8]> {
     Some(match name {

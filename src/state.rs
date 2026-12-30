@@ -326,6 +326,7 @@ pub struct RemoteClientState {
     pub discovered: Vec<DiscoveredPc>,
     pub discovering: bool,
     pub error: Option<String>,
+    pub notice: Option<String>,
     pub snapshot: Option<RemoteSnapshot>,
     pub snapshot_at: Option<Instant>,
     pub artwork: Option<ImageHandle>,
@@ -4043,6 +4044,7 @@ impl App {
                 }
                 self.remote_client.connecting = true;
                 self.remote_client.error = None;
+                self.remote_client.notice = None;
                 self.settings.remote_pc_address = address.clone();
                 self.settings.remote_pc_token = pin.clone();
                 let save = self.spawn_settings_save();
@@ -4087,6 +4089,7 @@ impl App {
                         self.remote_client.active_address = remote::normalize_base_url(&address);
                         self.remote_client.active_pin = pin;
                         self.remote_client.error = None;
+                        self.remote_client.notice = Some(format!("Connected to PC at {address}"));
                         self.remote_client.snapshot = None;
                         self.remote_client.snapshot_at = None;
                         self.remote_client.artwork = None;
@@ -4100,7 +4103,6 @@ impl App {
                         self.remote_client.last_poll = Some(Instant::now());
                         let active = self.remote_client.active_address.clone();
                         let active_pin = self.remote_client.active_pin.clone();
-                        self.push_toast(format!("Connected to PC at {address}"));
                         Task::perform(
                             async move { remote::fetch_state(&active, &active_pin).await },
                             Message::RemoteStateLoaded,
@@ -4108,6 +4110,7 @@ impl App {
                     }
                     Err(error) => {
                         self.remote_client.connected = false;
+                        self.remote_client.notice = None;
                         self.remote_client.error = Some(error);
                         Task::none()
                     }
@@ -4125,11 +4128,11 @@ impl App {
                 self.remote_client.romanized_for = None;
                 self.remote_client.poll_in_flight = false;
                 self.remote_client.error = None;
+                self.remote_client.notice = Some("Disconnected from PC. Local playback selected.".to_string());
                 self.remote_client.pending_seek = None;
                 self.remote_client.pending_volume = None;
                 self.mobile_lyrics_scroll_anim = None;
                 self.mobile_lyrics_line = None;
-                self.push_toast("Disconnected from PC. Local playback selected.".to_string());
                 Task::none()
             }
             Message::RemoteStateLoaded(result) => {
