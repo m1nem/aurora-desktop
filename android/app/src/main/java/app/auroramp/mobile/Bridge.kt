@@ -141,9 +141,34 @@ object Bridge {
         return context.checkSelfPermission(LOCAL_NETWORK_PERMISSION) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun localNetworkPermissionWasAsked(): Boolean {
+        val ctx = context() ?: return false
+        return try {
+            ctx.getSharedPreferences("aurora_prefs", Context.MODE_PRIVATE)
+                .getBoolean("local_network_permission_asked", false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun markLocalNetworkPermissionAsked() {
+        val ctx = context() ?: return
+        try {
+            ctx.getSharedPreferences("aurora_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("local_network_permission_asked", true)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     @JvmStatic
     fun requestLocalNetworkPermission(): Boolean {
         if (hasLocalNetworkPermission()) return true
+        // Never spam the permission dialog after a previous denial; the user
+        // can grant Local Network in Android Settings and retry.
+        if (localNetworkPermissionWasAsked()) return false
+        markLocalNetworkPermissionAsked()
         val activity = activity() ?: return false
         val latch = CountDownLatch(1)
         localNetworkPermissionLatch = latch

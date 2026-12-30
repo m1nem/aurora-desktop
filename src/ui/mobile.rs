@@ -1502,12 +1502,7 @@ fn remote_connected_view(app: &App) -> Element<'_, Message> {
         .remote_position_secs()
         .clamp(0.0, snapshot.duration_ms.max(1) as f64 / 1000.0);
     let duration_secs = snapshot.duration_ms as f64 / 1000.0;
-    let address = client
-        .active_address
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/')
-        .to_string();
+    let address = app.remote_display_name();
     let address_fit = fit_text(&address, screen_w - 180.0, if glass { 12.0 } else { 11.0 }, !glass);
     let live_dot = container(space())
         .width(Length::Fixed(8.0))
@@ -1894,7 +1889,12 @@ fn remote_connected_view(app: &App) -> Element<'_, Message> {
     }
     if let Some(upload) = &app.remote_upload {
         layout = layout.push(
-            text(format!("Sending '{}' to PC… {}%", upload.title, upload.percent()))
+            text(format!(
+                "Sending '{}' to {}… {}%",
+                upload.title,
+                app.remote_display_name(),
+                upload.percent()
+            ))
                 .size(if glass { 11.0 } else { 10.0 })
                 .font(ui_regular(mode))
                 .color(c(if glass { g.accent } else { t.border_bright }))
@@ -1977,9 +1977,9 @@ fn remote_view(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .width(Fill),
             text(if glass {
-                "Local-network remote control · PIN protected"
+                "Local-network remote control · no PIN · auto-discovery"
             } else {
-                "> LAN remote · pairing PIN required"
+                "> LAN remote · no PIN · local network only"
             })
             .size(if glass { 11.0 } else { 10.0 })
             .font(ui_regular(mode))
@@ -2079,14 +2079,149 @@ fn remote_view(app: &App) -> Element<'_, Message> {
             icons::GLOBE,
             Message::RemoteAddressChanged,
         );
-        let pin_field = remote_input_field(
+
+        // Discovered PCs are shown first so connecting is a single tap and
+        // never asks for a pairing PIN.
+        let mut discovered_col = column![
+            row![
+                text(if glass { "Nearby PCs" } else { "> NEARBY PCS" })
+                    .size(if glass { 14.0 } else { 11.5 })
+                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright })),
+                space().width(Fill),
+                action_button(
+                    app,
+                    "remote-scan-top",
+                    if client.discovering { None } else { Some(icons::REFRESH_CW) },
+                    if client.discovering {
+                        if glass { "Scanning..." } else { "[ ... ]" }
+                    } else if glass {
+                        "Refresh"
+                    } else {
+                        "[ REFRESH ]"
+                    },
+                    mode_variant(glass, false, false),
+                    Length::Shrink,
+                    !client.discovering && !client.connecting,
+                    Some(Message::RemoteDiscover),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        ]
+        .spacing(7)
+        .width(Fill);
+        if client.discovering {
+            discovered_col = discovered_col.push(activity_bar(app, content_w - 26.0, 3.0));
+        }
+        if client.discovered.is_empty() {
+            discovered_col = discovered_col.push(
+                text(if client.discovering {
+                    if glass {
+                        "Scanning the local network for AuroraMP PCs..."
+                    } else {
+                        "> scanning local network..."
+                    }
+                } else if glass {
+                    "No AuroraMP PC found yet. Tap Refresh, or enter IP:PORT below."
+                } else {
+                    "> no pc found · tap refresh or enter ip:port"
+                })
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .wrapping(Wrapping::Word),
+            );
+        }
+        for pc in &client.discovered {
+            let hostname = if pc.hostname.trim().is_empty() {
+                pc.name.clone()
+            } else {
+                pc.hostname.clone()
+            };
+            let label = fit_text(&hostname, content_w - 170.0, 14.0, !glass);
+            let addr = fit_text(
+                &format!("{}:{}", pc.address, pc.port),
+                content_w - 170.0,
+                11.0,
+                true,
+            );
+            let target = format!("{}:{}", pc.address, pc.port);
+            discovered_col = discovered_col.push(
+                container(
+                    row![
+                        container(icon(icons::GLOBE, 18.0, c(if glass { g.accent } else { t.border_bright })))
+                            .width(36.0)
+                            .height(36.0)
+                            .center_x(Length::Fixed(36.0))
+                            .center_y(Length::Fixed(36.0)),
+                        column![
+                            text(label)
+                                .size(if glass { 14.0 } else { 12.5 })
+                                .font(ui_weight(mode, iced::font::Weight::Bold))
+                                .color(c(if glass { g.text_bright } else { t.text_bright }))
+                                .wrapping(Wrapping::None),
+                            text(addr)
+                                .size(if glass { 11.0 } else { 10.0 })
+                                .font(ui_regular(mode))
+                                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                                .wrapping(Wrapping::None),
+                        ]
+                        .spacing(1)
+                        .width(Fill),
+                        action_button(
+                            app,
+                            &format!("remote-connect-discovered-{}", target),
+                            Some(icons::GLOBE),
+                            if client.connecting {
+                                if glass { "Connecting..." } else { "[ ... ]" }
+                            } else if glass {
+                                "Connect"
+                            } else {
+                                "[ CONNECT ]"
+                            },
+                            mode_variant(glass, false, true),
+                            Length::Shrink,
+                            !client.connecting,
+                            if client.connecting {
+                                None
+                            } else {
+                                Some(Message::RemoteConnect {
+                                    address: target,
+                                    hostname: Some(pc.hostname.clone()),
+                                })
+                            },
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Fill),
+                )
+                .padding([7, 9])
+                .width(Fill)
+                .style(move |_| {
+                    let mut s = row_card_style(t, mode, false);
+                    if glass {
+                        s.border.radius = 14.0.into();
+                    }
+                    s
+                }),
+            );
+        }
+        content = content.push(panel_surface(
             app,
-            "remote-pin-input",
-            if glass { "Pairing PIN" } else { "> PAIRING PIN" },
-            &app.settings.remote_pc_token,
-            icons::LOCK,
-            Message::RemotePinChanged,
-        );
+            discovered_col.into(),
+            iced::Padding {
+                top: 11.0,
+                right: 12.0,
+                bottom: 11.0,
+                left: 12.0,
+            },
+            if glass { 20.0 } else { 0.0 },
+            false,
+        ));
+
         let connect_row = row![
             container(action_button(
                 app,
@@ -2124,7 +2259,7 @@ fn remote_view(app: &App) -> Element<'_, Message> {
                 } else {
                     Some(Message::RemoteConnect {
                         address: app.settings.remote_pc_address.clone(),
-                        pin: app.settings.remote_pc_token.clone(),
+                        hostname: None,
                     })
                 },
             ))
@@ -2134,17 +2269,16 @@ fn remote_view(app: &App) -> Element<'_, Message> {
         .width(Fill);
 
         let mut connect_col = column![
-            text(if glass { "Connect to PC" } else { "> CONNECT TO PC" })
+            text(if glass { "Connect by address" } else { "> CONNECT BY ADDRESS" })
                 .size(if glass { 15.5 } else { 12.5 })
                 .font(ui_weight(mode, iced::font::Weight::Semibold))
                 .color(c(if glass { g.text_bright } else { t.text_bright })),
             address_field,
-            pin_field,
             connect_row,
             text(if glass {
-                "On the PC, open Settings → LAN Remote Control, enable it, then enter the displayed IP:PORT and 6-digit PIN here."
+                "Enable LAN Remote in Settings on the PC. No PIN is needed on your local network; fall back to manual IP:PORT if broadcasts are blocked."
             } else {
-                "> enable LAN Remote on PC settings, then enter IP:PORT + 6-digit PIN"
+                "> enable LAN Remote on PC settings · no PIN · manual IP:PORT fallback"
             })
             .size(if glass { 11.0 } else { 10.0 })
             .font(ui_regular(mode))
@@ -2153,20 +2287,24 @@ fn remote_view(app: &App) -> Element<'_, Message> {
         ]
         .spacing(9)
         .width(Fill);
-        if app.settings.remote_pc_address.trim().len() > 0
-            && app.settings.remote_pc_token.trim().len() > 0
-        {
+        if !app.settings.remote_pc_address.trim().is_empty() {
+            let saved_host = app.settings.remote_pc_hostname.trim();
+            let saved_label = if saved_host.is_empty() {
+                app.settings.remote_pc_address.clone()
+            } else {
+                format!("{saved_host} · {}", app.settings.remote_pc_address)
+            };
             connect_col = connect_col.push(
                 row![
                     text(if glass {
                         format!(
                             "Saved PC: {}",
-                            fit_text(&app.settings.remote_pc_address, content_w - 150.0, 11.0, true)
+                            fit_text(&saved_label, content_w - 150.0, 11.0, true)
                         )
                     } else {
                         format!(
                             "> SAVED: {}",
-                            fit_text(&app.settings.remote_pc_address, content_w - 150.0, 10.0, true)
+                            fit_text(&saved_label, content_w - 150.0, 10.0, true)
                         )
                     })
                     .size(if glass { 11.0 } else { 10.0 })
@@ -2183,7 +2321,11 @@ fn remote_view(app: &App) -> Element<'_, Message> {
                         !client.connecting,
                         Some(Message::RemoteConnect {
                             address: app.settings.remote_pc_address.clone(),
-                            pin: app.settings.remote_pc_token.clone(),
+                            hostname: if saved_host.is_empty() {
+                                None
+                            } else {
+                                Some(saved_host.to_string())
+                            },
                         }),
                     ),
                 ]
@@ -2204,84 +2346,6 @@ fn remote_view(app: &App) -> Element<'_, Message> {
             if glass { 22.0 } else { 0.0 },
             true,
         ));
-
-        if client.discovering {
-            content = content.push(activity_bar(app, content_w - 26.0, 4.0));
-        }
-        if !client.discovered.is_empty() {
-            let mut discovered_col = column![
-                text(if glass { "Discovered PCs" } else { "> DISCOVERED PCS" })
-                    .size(if glass { 14.0 } else { 11.5 })
-                    .font(ui_weight(mode, iced::font::Weight::Semibold))
-                    .color(c(if glass { g.text_bright } else { t.text_bright })),
-            ]
-            .spacing(7)
-            .width(Fill);
-            for pc in &client.discovered {
-                let label = fit_text(&pc.name, content_w - 190.0, 13.5, !glass);
-                let addr = fit_text(&format!("{}:{}", pc.address, pc.port), content_w - 190.0, 11.0, true);
-                let target = format!("{}:{}", pc.address, pc.port);
-                discovered_col = discovered_col.push(
-                    container(
-                        row![
-                            container(icon(icons::GLOBE, 18.0, c(if glass { g.accent } else { t.border_bright })))
-                                .width(36.0)
-                                .height(36.0)
-                                .center_x(Length::Fixed(36.0))
-                                .center_y(Length::Fixed(36.0)),
-                            column![
-                                text(label)
-                                    .size(if glass { 13.5 } else { 12.0 })
-                                    .font(ui_weight(mode, iced::font::Weight::Semibold))
-                                    .color(c(if glass { g.text_bright } else { t.text_bright }))
-                                    .wrapping(Wrapping::None),
-                                text(addr)
-                                    .size(if glass { 11.0 } else { 10.0 })
-                                    .font(ui_regular(mode))
-                                    .color(c(if glass { g.text_muted } else { t.text_muted }))
-                                    .wrapping(Wrapping::None),
-                            ]
-                            .spacing(1)
-                            .width(Fill),
-                            action_button(
-                                app,
-                                &format!("remote-use-{}", target),
-                                None,
-                                if glass { "Use" } else { "[ USE ]" },
-                                mode_variant(glass, false, false),
-                                Length::Shrink,
-                                true,
-                                Some(Message::RemoteAddressChanged(target)),
-                            ),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .width(Fill),
-                    )
-                    .padding([7, 9])
-                    .width(Fill)
-                    .style(move |_| {
-                        let mut s = row_card_style(t, mode, false);
-                        if glass {
-                            s.border.radius = 14.0.into();
-                        }
-                        s
-                    }),
-                );
-            }
-            content = content.push(panel_surface(
-                app,
-                discovered_col.into(),
-                iced::Padding {
-                    top: 11.0,
-                    right: 12.0,
-                    bottom: 11.0,
-                    left: 12.0,
-                },
-                if glass { 20.0 } else { 0.0 },
-                false,
-            ));
-        }
     } else if let Some(snapshot) = client.snapshot.as_ref() {
         let track = snapshot.track.as_ref();
         let position = app.remote_position_secs().clamp(0.0, snapshot.duration_ms as f64 / 1000.0);
@@ -7729,19 +7793,13 @@ fn remote_device_pill(app: &App) -> Element<'_, Message> {
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
     let g = t.glass;
-    let address = app
-        .remote_client
-        .active_address
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/')
-        .to_string();
+    let host = app.remote_display_name();
     let status_text = if let Some(upload) = &app.remote_upload {
-        format!("Sending to PC… {}%", upload.percent())
+        format!("Sending to {}… {}%", fit_text(&host, 110.0, 11.0, !glass), upload.percent())
     } else if let Some(status) = &app.remote_status {
         fit_text(status, 190.0, 11.0, !glass)
     } else {
-        format!("Playing on PC · {}", fit_text(&address, 130.0, 11.5, !glass))
+        format!("Playing on {}", fit_text(&host, 150.0, 11.5, !glass))
     };
     let shell = row![
         icon(
@@ -7829,7 +7887,7 @@ fn remote_mini_player(app: &App) -> Element<'_, Message> {
             .font(ui_weight(mode, iced::font::Weight::Semibold))
             .color(c(if glass { g.text_bright } else { t.text_bright }))
             .wrapping(Wrapping::None),
-        text(format!("PC · {artist}"))
+        text(format!("{} · {}", app.remote_display_name(), artist))
             .size(if glass { 11.0 } else { 10.0 })
             .font(ui_regular(mode))
             .color(c(if glass { g.text_muted } else { t.text_muted }))
