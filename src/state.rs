@@ -30,7 +30,8 @@ use crate::backend::networking::lyrics_parse::{ParsedLyrics, parse_lyrics};
 use crate::backend::networking::romanization::{Detection, RomanizedLyrics, detect, romanize_lines};
 use crate::backend::networking::ytmusic;
 use crate::backend::remote::{
-    self, RemoteCommand, RemoteLyricLine, RemoteServerHandle, RemoteSnapshot, RemoteTrack,
+    self, DiscoveredPc, RemoteCommand, RemoteLyricLine, RemoteServerHandle, RemoteSnapshot,
+    RemoteTrack,
 };
 #[cfg(target_os = "windows")]
 use crate::backend::process::HideConsole;
@@ -316,6 +317,28 @@ pub struct MobileLyricsScrollAnim {
     pub line: i32,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RemoteClientState {
+    pub connected: bool,
+    pub connecting: bool,
+    pub active_address: String,
+    pub active_pin: String,
+    pub discovered: Vec<DiscoveredPc>,
+    pub discovering: bool,
+    pub error: Option<String>,
+    pub snapshot: Option<RemoteSnapshot>,
+    pub snapshot_at: Option<Instant>,
+    pub artwork: Option<ImageHandle>,
+    pub artwork_key: Option<String>,
+    pub artwork_requested: Option<String>,
+    pub romanized: Option<RomanizedLyrics>,
+    pub romanized_for: Option<String>,
+    pub poll_in_flight: bool,
+    pub last_poll: Option<Instant>,
+    pub pending_seek: Option<(f32, Instant)>,
+    pub pending_volume: Option<(f32, Instant)>,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SafeInsets {
     pub top: f32,
@@ -513,6 +536,8 @@ pub struct App {
     pub remote_server: RemoteServerHandle,
     pub remote_artwork_track: Option<String>,
     pub remote_artwork_rev: u64,
+    pub mobile_remote_open: bool,
+    pub remote_client: RemoteClientState,
 }
 
 #[derive(Clone)]
@@ -758,6 +783,24 @@ pub enum Message {
     },
     ToggleLanRemote,
     RegenerateLanPin,
+    MobileOpenRemote,
+    MobileCloseRemote,
+    RemoteDiscover,
+    RemoteDiscoverFinished(Vec<DiscoveredPc>),
+    RemoteAddressChanged(String),
+    RemotePinChanged(String),
+    RemoteConnect { address: String, pin: String },
+    RemoteConnectFinished { address: String, pin: String, result: Result<(), String> },
+    RemoteDisconnect,
+    RemoteStateLoaded(Result<RemoteSnapshot, String>),
+    RemoteArtworkLoaded { key: String, result: Result<Vec<u8>, String> },
+    RemoteCommand { command: String, value: Option<Value> },
+    RemoteCommandFinished(Result<(), String>),
+    RemoteSeekChanged(f32),
+    RemoteSeekCommit,
+    RemoteSeekTo(f64),
+    RemoteVolumeChanged(f32),
+    RemoteVolumeCommit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -993,6 +1036,8 @@ impl App {
             remote_server: RemoteServerHandle::new(),
             remote_artwork_track: None,
             remote_artwork_rev: 0,
+            mobile_remote_open: false,
+            remote_client: RemoteClientState::default(),
         };
 
         let mut boot_tasks = vec![
@@ -1801,6 +1846,7 @@ impl App {
             Message::Route(route) => {
                 let changed = self.route != route;
                 if changed {
+                    self.mobile_remote_open = false;
                     self.clear_hover_targets();
                     if self.settings.animations_enabled {
                         self.route_anim_started = Some(Instant::now());
@@ -1904,6 +1950,23 @@ impl App {
                     tasks.push(self.ensure_lyrics_loaded(false));
                 }
                 self.sync_remote_server_snapshot();
+                if self.remote_client.connected && !self.remote_client.poll_in_flight {
+                    let due = self
+                        .remote_client
+                        .last_poll
+                        .map(|at| at.elapsed() >= Duration::from_millis(350))
+                        .unwrap_or(true);
+                    if due {
+                        self.remote_client.poll_in_flight = true;
+                        self.remote_client.last_poll = Some(Instant::now());
+                        let address = self.remote_client.active_address.clone();
+                        let pin = self.remote_client.active_pin.clone();
+                        tasks.push(Task::perform(
+                            async move { remote::fetch_state(&address, &pin).await },
+                            Message::RemoteStateLoaded,
+                        ));
+                    }
+                }
                 Task::batch(tasks)
             }
             Message::AudioStateLoaded(snapshot) => {
@@ -3884,6 +3947,360 @@ impl App {
                 self.push_toast(format!("New LAN pairing PIN: {pin}"));
                 Task::none()
             }
+            Message::MobileOpenRemote => {
+                self.mobile_remote_open = true;
+                Task::none()
+            }
+            Message::MobileCloseRemote => {
+                self.mobile_remote_open = false;
+                self.mobile_lyrics_scroll_anim = None;
+                self.mobile_lyrics_line = None;
+                self.mobile_lyrics_manual_until = None;
+                Task::none()
+            }
+            Message::RemoteDiscover => {
+                if self.remote_client.discovering {
+                    return Task::none();
+                }
+                self.remote_client.discovering = true;
+                Task::perform(
+                    remote::discover_pcs(Duration::from_millis(900)),
+                    Message::RemoteDiscoverFinished,
+                )
+            }
+            Message::RemoteDiscoverFinished(list) => {
+                self.remote_client.discovering = false;
+                self.remote_client.discovered = list;
+                Task::none()
+            }
+            Message::RemoteAddressChanged(value) => {
+                self.settings.remote_pc_address = value;
+                Task::none()
+            }
+            Message::RemotePinChanged(value) => {
+                self.settings.remote_pc_token = value;
+                Task::none()
+            }
+            Message::RemoteConnect { address, pin } => {
+                let address = address.trim().to_string();
+                let pin = pin.trim().to_string();
+                if address.is_empty() {
+                    self.remote_client.error = Some("Enter the PC IP:PORT address.".to_string());
+                    return Task::none();
+                }
+                if pin.is_empty() {
+                    self.remote_client.error = Some("Enter the pairing PIN shown on the PC.".to_string());
+                    return Task::none();
+                }
+                self.remote_client.connecting = true;
+                self.remote_client.error = None;
+                self.settings.remote_pc_address = address.clone();
+                self.settings.remote_pc_token = pin.clone();
+                let save = self.spawn_settings_save();
+                let ping_addr = remote::normalize_base_url(&address);
+                let ping_pin = pin.clone();
+                let addr_ret = address.clone();
+                let pin_ret = pin.clone();
+                Task::batch([
+                    save,
+                    Task::perform(
+                        async move { remote::ping(&ping_addr, &ping_pin).await },
+                        move |result| Message::RemoteConnectFinished {
+                            address: addr_ret.clone(),
+                            pin: pin_ret.clone(),
+                            result,
+                        },
+                    ),
+                ])
+            }
+            Message::RemoteConnectFinished {
+                address,
+                pin,
+                result,
+            } => {
+                self.remote_client.connecting = false;
+                match result {
+                    Ok(()) => {
+                        self.remote_client.connected = true;
+                        self.remote_client.active_address = remote::normalize_base_url(&address);
+                        self.remote_client.active_pin = pin;
+                        self.remote_client.error = None;
+                        self.remote_client.snapshot = None;
+                        self.remote_client.snapshot_at = None;
+                        self.remote_client.artwork = None;
+                        self.remote_client.artwork_key = None;
+                        self.remote_client.artwork_requested = None;
+                        self.remote_client.romanized = None;
+                        self.remote_client.romanized_for = None;
+                        self.remote_client.pending_seek = None;
+                        self.remote_client.pending_volume = None;
+                        self.remote_client.poll_in_flight = true;
+                        self.remote_client.last_poll = Some(Instant::now());
+                        let active = self.remote_client.active_address.clone();
+                        let active_pin = self.remote_client.active_pin.clone();
+                        self.push_toast(format!("Connected to PC at {address}"));
+                        Task::perform(
+                            async move { remote::fetch_state(&active, &active_pin).await },
+                            Message::RemoteStateLoaded,
+                        )
+                    }
+                    Err(error) => {
+                        self.remote_client.connected = false;
+                        self.remote_client.error = Some(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::RemoteDisconnect => {
+                self.remote_client.connected = false;
+                self.remote_client.connecting = false;
+                self.remote_client.snapshot = None;
+                self.remote_client.snapshot_at = None;
+                self.remote_client.artwork = None;
+                self.remote_client.artwork_key = None;
+                self.remote_client.artwork_requested = None;
+                self.remote_client.romanized = None;
+                self.remote_client.romanized_for = None;
+                self.remote_client.poll_in_flight = false;
+                self.remote_client.error = None;
+                self.remote_client.pending_seek = None;
+                self.remote_client.pending_volume = None;
+                self.mobile_lyrics_scroll_anim = None;
+                self.mobile_lyrics_line = None;
+                self.push_toast("Disconnected from PC. Local playback selected.".to_string());
+                Task::none()
+            }
+            Message::RemoteStateLoaded(result) => {
+                self.remote_client.poll_in_flight = false;
+                let now = Instant::now();
+                match result {
+                    Ok(snapshot) => {
+                        if let Some((seek, since)) = self.remote_client.pending_seek {
+                            let remote_pos = snapshot.position_ms as f32 / 1000.0;
+                            if (remote_pos - seek).abs() < 2.0
+                                || now.saturating_duration_since(since) > Duration::from_secs(2)
+                            {
+                                self.remote_client.pending_seek = None;
+                            }
+                        }
+                        if let Some((volume, since)) = self.remote_client.pending_volume {
+                            if (snapshot.volume - volume).abs() < 0.03
+                                || now.saturating_duration_since(since) > Duration::from_secs(2)
+                            {
+                                self.remote_client.pending_volume = None;
+                            }
+                        }
+                        let lyric_key = format!(
+                            "{}|{}|{}",
+                            snapshot.track.as_ref().map(|track| track.id.as_str()).unwrap_or(""),
+                            snapshot.lyrics.len(),
+                            snapshot.lyrics.first().map(|line| line.text.as_str()).unwrap_or("")
+                        );
+                        if self.remote_client.romanized_for.as_deref() != Some(lyric_key.as_str()) {
+                            let romanized = if snapshot.lyrics.is_empty() {
+                                None
+                            } else {
+                                let texts: Vec<String> = snapshot.lyrics.iter().map(|line| line.text.clone()).collect();
+                                let detection = detect(&texts.join("
+"), None);
+                                if detection.available {
+                                    Some(romanize_lines(&texts, &detection))
+                                } else {
+                                    None
+                                }
+                            };
+                            self.remote_client.romanized = romanized;
+                            self.remote_client.romanized_for = Some(lyric_key);
+                        }
+                        let mut tasks = Vec::new();
+                        if let Some(track) = &snapshot.track {
+                            if track.has_artwork && track.artwork_rev > 0 {
+                                let key = format!("{}:{}", track.id, track.artwork_rev);
+                                if self.remote_client.artwork_key.as_deref() != Some(key.as_str())
+                                    && self.remote_client.artwork_requested.as_deref() != Some(key.as_str())
+                                {
+                                    self.remote_client.artwork_requested = Some(key.clone());
+                                    let address = self.remote_client.active_address.clone();
+                                    let pin = self.remote_client.active_pin.clone();
+                                    let key_for_msg = key.clone();
+                                    tasks.push(Task::perform(
+                                        async move { remote::fetch_artwork(&address, &pin).await },
+                                        move |result| Message::RemoteArtworkLoaded {
+                                            key: key_for_msg.clone(),
+                                            result,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                        self.remote_client.snapshot = Some(snapshot);
+                        self.remote_client.snapshot_at = Some(now);
+                        self.remote_client.error = None;
+                        Task::batch(tasks)
+                    }
+                    Err(error) => {
+                        self.remote_client.connected = false;
+                        self.remote_client.error = Some(error);
+                        self.remote_client.snapshot_at = None;
+                        Task::none()
+                    }
+                }
+            }
+            Message::RemoteArtworkLoaded { key, result } => {
+                if self.remote_client.artwork_requested.as_deref() == Some(key.as_str()) {
+                    self.remote_client.artwork_requested = None;
+                }
+                if let Ok(bytes) = result {
+                    if let Ok(image) = image::load_from_memory(&bytes) {
+                        let thumb = image.thumbnail(512, 512).to_rgba8();
+                        let (width, height) = thumb.dimensions();
+                        let handle = ImageHandle::from_rgba(width, height, thumb.into_raw());
+                        let current_key = self.remote_client.snapshot.as_ref().and_then(|snapshot| {
+                            snapshot.track.as_ref().and_then(|track| {
+                                (track.has_artwork && track.artwork_rev > 0)
+                                    .then(|| format!("{}:{}", track.id, track.artwork_rev))
+                            })
+                        });
+                        if current_key.as_deref() == Some(key.as_str()) {
+                            self.remote_client.artwork = Some(handle);
+                            self.remote_client.artwork_key = Some(key);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::RemoteCommand { command, value } => {
+                if !self.remote_client.connected {
+                    return Task::none();
+                }
+                match command.as_str() {
+                    "toggle" => {
+                        if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                            snapshot.playing = !snapshot.playing;
+                            self.remote_client.snapshot_at = Some(Instant::now());
+                        }
+                    }
+                    "play" => {
+                        if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                            snapshot.playing = true;
+                            self.remote_client.snapshot_at = Some(Instant::now());
+                        }
+                    }
+                    "pause" => {
+                        let position_ms = (self.remote_position_secs() * 1000.0).round() as u64;
+                        if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                            snapshot.playing = false;
+                            snapshot.position_ms = position_ms;
+                        }
+                        self.remote_client.snapshot_at = Some(Instant::now());
+                    }
+                    "shuffle" => {
+                        if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                            snapshot.shuffle = !snapshot.shuffle;
+                        }
+                    }
+                    "repeat" => {
+                        if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                            snapshot.repeat = match snapshot.repeat.as_str() {
+                                "off" => "all".to_string(),
+                                "all" => "one".to_string(),
+                                _ => "off".to_string(),
+                            };
+                        }
+                    }
+                    _ => {}
+                }
+                let address = self.remote_client.active_address.clone();
+                let pin = self.remote_client.active_pin.clone();
+                Task::perform(
+                    async move { remote::send_command(&address, &pin, &command, value).await },
+                    Message::RemoteCommandFinished,
+                )
+            }
+            Message::RemoteCommandFinished(result) => {
+                if let Err(error) = result {
+                    self.remote_client.error = Some(error);
+                }
+                Task::none()
+            }
+            Message::RemoteSeekChanged(value) => {
+                self.remote_client.pending_seek = Some((value, Instant::now()));
+                Task::none()
+            }
+            Message::RemoteSeekCommit => {
+                let Some((value, _)) = self.remote_client.pending_seek else {
+                    return Task::none();
+                };
+                self.mobile_lyrics_scroll_anim = None;
+                self.mobile_lyrics_line = None;
+                self.mobile_lyrics_manual_until = None;
+                if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                    snapshot.position_ms = (value.max(0.0) * 1000.0).round() as u64;
+                    self.remote_client.snapshot_at = Some(Instant::now());
+                }
+                let address = self.remote_client.active_address.clone();
+                let pin = self.remote_client.active_pin.clone();
+                Task::perform(
+                    async move {
+                        remote::send_command(
+                            &address,
+                            &pin,
+                            "seek",
+                            Some(serde_json::json!(value.max(0.0) as f64)),
+                        )
+                        .await
+                    },
+                    Message::RemoteCommandFinished,
+                )
+            }
+            Message::RemoteSeekTo(seconds) => {
+                let value = seconds.max(0.0) as f32;
+                self.remote_client.pending_seek = Some((value, Instant::now()));
+                self.mobile_lyrics_scroll_anim = None;
+                self.mobile_lyrics_line = None;
+                self.mobile_lyrics_manual_until = None;
+                if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                    snapshot.position_ms = (seconds.max(0.0) * 1000.0).round() as u64;
+                    self.remote_client.snapshot_at = Some(Instant::now());
+                }
+                let address = self.remote_client.active_address.clone();
+                let pin = self.remote_client.active_pin.clone();
+                Task::perform(
+                    async move {
+                        remote::send_command(
+                            &address,
+                            &pin,
+                            "seek",
+                            Some(serde_json::json!(seconds.max(0.0))),
+                        )
+                        .await
+                    },
+                    Message::RemoteCommandFinished,
+                )
+            }
+            Message::RemoteVolumeChanged(value) => {
+                self.remote_client.pending_volume = Some((value, Instant::now()));
+                Task::none()
+            }
+            Message::RemoteVolumeCommit => {
+                let Some((value, _)) = self.remote_client.pending_volume else {
+                    return Task::none();
+                };
+                let address = self.remote_client.active_address.clone();
+                let pin = self.remote_client.active_pin.clone();
+                Task::perform(
+                    async move {
+                        remote::send_command(
+                            &address,
+                            &pin,
+                            "volume",
+                            Some(serde_json::json!(value.clamp(0.0, 1.0) as f64)),
+                        )
+                        .await
+                    },
+                    Message::RemoteCommandFinished,
+                )
+            }
             Message::Noop => Task::none(),
         }
     }
@@ -3920,6 +4337,28 @@ impl App {
                 self.spawn_library_save()
             }
             RemoteCommand::Volume(volume) => self.set_volume(volume.clamp(0.0, 1.0)),
+        }
+    }
+
+    pub fn remote_position_secs(&self) -> f64 {
+        if let Some((seek, _)) = self.remote_client.pending_seek {
+            return seek as f64;
+        }
+        let Some(snapshot) = self.remote_client.snapshot.as_ref() else {
+            return 0.0;
+        };
+        let base = snapshot.position_ms as f64 / 1000.0;
+        let elapsed = self
+            .remote_client
+            .snapshot_at
+            .map(|at| at.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let position = if snapshot.playing { base + elapsed } else { base };
+        let max = snapshot.duration_ms as f64 / 1000.0;
+        if max > 0.0 {
+            position.min(max).max(0.0)
+        } else {
+            position.max(0.0)
         }
     }
 
@@ -4682,8 +5121,27 @@ impl App {
         {
             return Task::none();
         }
-        let remote_mode = false;
-        let (active, line_count, id) = {
+        let remote_mode = self.mobile_remote_open && self.remote_client.connected && self.remote_client.snapshot.is_some();
+        let (active, line_count, id) = if remote_mode {
+            let Some(snapshot) = self.remote_client.snapshot.as_ref() else {
+                return Task::none();
+            };
+            if snapshot.lyrics.is_empty() {
+                return Task::none();
+            }
+            let position = self.remote_position_secs();
+            let active = snapshot
+                .lyrics
+                .iter()
+                .rposition(|line| position + 0.04 >= line.time)
+                .map(|index| index as i32)
+                .unwrap_or(-1);
+            (
+                active,
+                snapshot.lyrics.len(),
+                iced::widget::Id::new("mobile-remote-lyrics-scroll"),
+            )
+        } else {
             let Some(parsed) = self.lyrics.parsed.as_ref() else {
                 return Task::none();
             };

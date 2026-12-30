@@ -1345,6 +1345,814 @@ fn header_card<'a>(
 }
 
 // ---------------------------------------------------------------------------
+// PC Remote (LAN desktop control)
+// ---------------------------------------------------------------------------
+
+fn remote_input_field<'a>(
+    app: &'a App,
+    id: &'static str,
+    placeholder: &'a str,
+    value: &'a str,
+    icon_bytes: &'static [u8],
+    on_input: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let input = text_input(placeholder, value)
+        .id(id)
+        .on_input(on_input)
+        .padding(iced::Padding {
+            top: 11.0,
+            right: 8.0,
+            bottom: 11.0,
+            left: 4.0,
+        })
+        .size(14.0)
+        .font(ui_regular(mode))
+        .style(field_input_style(t, mode));
+    let icon_color = if glass { t.glass.text_muted } else { t.text_muted };
+    container(
+        row![
+            container(icon(icon_bytes, 16.0, c(icon_color))).padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 12.0,
+            }),
+            container(input).width(Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Fill),
+    )
+    .width(Fill)
+    .height(Length::Fixed(46.0))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c(if glass {
+            t.glass.input
+        } else {
+            t.input
+        }))),
+        border: Border {
+            color: c(if glass { t.glass.border } else { t.border }),
+            width: 1.0,
+            radius: if glass { 999.0.into() } else { 0.0.into() },
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn remote_art<'a>(app: &'a App, size: f32) -> Element<'a, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let effects = glass_effects(app);
+    let g = t.glass;
+    let radius = if glass { 22.0 } else { 0.0 };
+    let handle = app.remote_client.artwork.as_ref();
+    let ratio = match handle {
+        Some(iced::widget::image::Handle::Rgba { width, height, .. }) => {
+            (*width as f32 / (*height).max(1) as f32).clamp(0.5, 2.4)
+        }
+        _ => 1.0,
+    };
+    let (frame_w, frame_h) = if (ratio - 1.0).abs() <= 0.12 {
+        (size, size)
+    } else {
+        (size, (size / ratio).clamp(size * 0.52, size * 0.94))
+    };
+    let inner: Element<'a, Message> = if let Some(handle) = handle {
+        image(handle.clone())
+            .width(Length::Fixed(frame_w))
+            .height(Length::Fixed(frame_h))
+            .content_fit(ContentFit::Fill)
+            .border_radius(radius)
+            .into()
+    } else {
+        container(icon(
+            icons::GLOBE,
+            size.min(frame_w) * 0.28,
+            c(if glass { g.accent } else { t.text_muted }),
+        ))
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill)
+        .into()
+    };
+    container(
+        container(inner)
+            .width(Length::Fixed(frame_w))
+            .height(Length::Fixed(frame_h))
+            .clip(true),
+    )
+    .width(Length::Fixed(frame_w))
+    .height(Length::Fixed(frame_h))
+    .clip(true)
+    .style(move |_| {
+        if glass {
+            container::Style {
+                text_color: Some(c(g.text)),
+                background: Some(Background::Gradient(iced::Gradient::Linear(
+                    gradient::Linear::new(0.9).add_stops([
+                        gradient::ColorStop {
+                            offset: 0.0,
+                            color: c(if effects { g.surface_strong } else { g.surface_solid }),
+                        },
+                        gradient::ColorStop {
+                            offset: 1.0,
+                            color: c(if effects {
+                                g.input.mix(t.glass.accent_soft, 0.25)
+                            } else {
+                                g.surface_solid
+                            }),
+                        },
+                    ]),
+                ))),
+                border: Border {
+                    color: c(if effects { t.overlay_rim() } else { g.border_strong }),
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                shadow: Shadow {
+                    color: c(g.shadow),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 22.0,
+                },
+                ..Default::default()
+            }
+        } else {
+            container::Style {
+                text_color: Some(c(t.text)),
+                background: Some(Background::Color(c(t.input))),
+                border: Border {
+                    color: c(t.border_bright),
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                ..Default::default()
+            }
+        }
+    })
+    .into()
+}
+
+fn remote_view(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let content_w = (screen_w - H_PAD * 2.0).max(280.0);
+    let client = &app.remote_client;
+    let connected = client.connected;
+
+    let back_btn = action_button(
+        app,
+        "remote-back",
+        Some(icons::ARROW_LEFT),
+        if glass { "Back" } else { "[ BACK ]" },
+        mode_variant(glass, false, false),
+        Length::Shrink,
+        true,
+        Some(Message::MobileCloseRemote),
+    );
+    let status_badge_el = if connected {
+        status_badge(app, "Connected".to_string(), BadgeTone::Good)
+    } else if client.connecting {
+        status_badge(app, "Connecting".to_string(), BadgeTone::Warn)
+    } else {
+        status_badge(app, "Not connected".to_string(), BadgeTone::Muted)
+    };
+    let extra = row![back_btn, space().width(Fill), status_badge_el]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Fill);
+    let header = header_card(
+        app,
+        if glass { "PC Remote" } else { "PC REMOTE" },
+        if glass {
+            "Control AuroraMP on your PC over the local network.".to_string()
+        } else {
+            "LAN-only remote control · pairing PIN required".to_string()
+        },
+        Some(extra.into()),
+    );
+
+    let mut content = column![header].spacing(10).width(Fill);
+
+    if let Some(error) = &client.error {
+        let danger = t.danger;
+        let error_banner: Element<'_, Message> = container(
+            row![
+                icon(icons::TRIANGLE_ALERT, 15.0, c(danger)),
+                text(error.clone())
+                    .size(if glass { 12.0 } else { 11.0 })
+                    .font(ui_regular(mode))
+                    .color(c(danger))
+                    .wrapping(Wrapping::Word)
+                    .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        )
+        .padding(if glass { [9, 10] } else { [7, 8] })
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c(danger.with_alpha(0.10)))),
+            border: Border {
+                color: c(danger.with_alpha(0.40)),
+                width: 1.0,
+                radius: if glass { 14.0.into() } else { 0.0.into() },
+            },
+            ..Default::default()
+        })
+        .into();
+        content = content.push(error_banner);
+    }
+
+    if !connected {
+        let address_field = remote_input_field(
+            app,
+            "remote-address-input",
+            if glass { "PC address (e.g. 192.168.1.20:47821)" } else { "> PC IP:PORT" },
+            &app.settings.remote_pc_address,
+            icons::GLOBE,
+            Message::RemoteAddressChanged,
+        );
+        let pin_field = remote_input_field(
+            app,
+            "remote-pin-input",
+            if glass { "Pairing PIN" } else { "> PAIRING PIN" },
+            &app.settings.remote_pc_token,
+            icons::PACKAGE,
+            Message::RemotePinChanged,
+        );
+        let connect_row = row![
+            container(action_button(
+                app,
+                "remote-scan",
+                if client.discovering { None } else { Some(icons::REFRESH_CW) },
+                if client.discovering {
+                    if glass { "Scanning..." } else { "[ SCANNING... ]" }
+                } else if glass {
+                    "Scan LAN"
+                } else {
+                    "[ SCAN LAN ]"
+                },
+                mode_variant(glass, false, false),
+                Fill,
+                !client.discovering && !client.connecting,
+                Some(Message::RemoteDiscover),
+            ))
+            .width(FillPortion(1)),
+            container(action_button(
+                app,
+                "remote-connect",
+                Some(icons::GLOBE),
+                if client.connecting {
+                    if glass { "Connecting..." } else { "[ CONNECTING... ]" }
+                } else if glass {
+                    "Connect"
+                } else {
+                    "[ CONNECT ]"
+                },
+                mode_variant(glass, false, true),
+                Fill,
+                !client.connecting,
+                if client.connecting {
+                    None
+                } else {
+                    Some(Message::RemoteConnect {
+                        address: app.settings.remote_pc_address.clone(),
+                        pin: app.settings.remote_pc_token.clone(),
+                    })
+                },
+            ))
+            .width(FillPortion(1)),
+        ]
+        .spacing(8)
+        .width(Fill);
+
+        let mut connect_col = column![
+            text(if glass { "Connect to PC" } else { "> CONNECT TO PC" })
+                .size(if glass { 15.5 } else { 12.5 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(if glass { g.text_bright } else { t.text_bright })),
+            address_field,
+            pin_field,
+            connect_row,
+            text(if glass {
+                "On the PC, open Settings → LAN Remote Control, enable it, then enter the displayed IP:PORT and 6-digit PIN here."
+            } else {
+                "> enable LAN Remote on PC settings, then enter IP:PORT + 6-digit PIN"
+            })
+            .size(if glass { 11.0 } else { 10.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+        ]
+        .spacing(9)
+        .width(Fill);
+        if app.settings.remote_pc_address.trim().len() > 0
+            && app.settings.remote_pc_token.trim().len() > 0
+        {
+            connect_col = connect_col.push(
+                row![
+                    text(if glass {
+                        format!(
+                            "Saved PC: {}",
+                            fit_text(&app.settings.remote_pc_address, content_w - 150.0, 11.0, true)
+                        )
+                    } else {
+                        format!(
+                            "> SAVED: {}",
+                            fit_text(&app.settings.remote_pc_address, content_w - 150.0, 10.0, true)
+                        )
+                    })
+                    .size(if glass { 11.0 } else { 10.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted })),
+                    space().width(Fill),
+                    action_button(
+                        app,
+                        "remote-reconnect-saved",
+                        Some(icons::REFRESH_CW),
+                        if glass { "Reconnect" } else { "[ RECONNECT ]" },
+                        mode_variant(glass, false, false),
+                        Length::Shrink,
+                        !client.connecting,
+                        Some(Message::RemoteConnect {
+                            address: app.settings.remote_pc_address.clone(),
+                            pin: app.settings.remote_pc_token.clone(),
+                        }),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Fill),
+            );
+        }
+        content = content.push(panel_surface(
+            app,
+            connect_col.into(),
+            iced::Padding {
+                top: 13.0,
+                right: 13.0,
+                bottom: 13.0,
+                left: 13.0,
+            },
+            if glass { 22.0 } else { 0.0 },
+            true,
+        ));
+
+        if client.discovering {
+            content = content.push(activity_bar(app, content_w - 26.0, 4.0));
+        }
+        if !client.discovered.is_empty() {
+            let mut discovered_col = column![
+                text(if glass { "Discovered PCs" } else { "> DISCOVERED PCS" })
+                    .size(if glass { 14.0 } else { 11.5 })
+                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                    .color(c(if glass { g.text_bright } else { t.text_bright })),
+            ]
+            .spacing(7)
+            .width(Fill);
+            for pc in &client.discovered {
+                let label = fit_text(&pc.name, content_w - 190.0, 13.5, !glass);
+                let addr = fit_text(&format!("{}:{}", pc.address, pc.port), content_w - 190.0, 11.0, true);
+                let target = format!("{}:{}", pc.address, pc.port);
+                discovered_col = discovered_col.push(
+                    container(
+                        row![
+                            container(icon(icons::GLOBE, 18.0, c(if glass { g.accent } else { t.border_bright })))
+                                .width(36.0)
+                                .height(36.0)
+                                .center_x(Length::Fixed(36.0))
+                                .center_y(Length::Fixed(36.0)),
+                            column![
+                                text(label)
+                                    .size(if glass { 13.5 } else { 12.0 })
+                                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                                    .color(c(if glass { g.text_bright } else { t.text_bright }))
+                                    .wrapping(Wrapping::None),
+                                text(addr)
+                                    .size(if glass { 11.0 } else { 10.0 })
+                                    .font(ui_regular(mode))
+                                    .color(c(if glass { g.text_muted } else { t.text_muted }))
+                                    .wrapping(Wrapping::None),
+                            ]
+                            .spacing(1)
+                            .width(Fill),
+                            action_button(
+                                app,
+                                &format!("remote-use-{}", target),
+                                None,
+                                if glass { "Use" } else { "[ USE ]" },
+                                mode_variant(glass, false, false),
+                                Length::Shrink,
+                                true,
+                                Some(Message::RemoteAddressChanged(target)),
+                            ),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .width(Fill),
+                    )
+                    .padding([7, 9])
+                    .width(Fill)
+                    .style(move |_| {
+                        let mut s = row_card_style(t, mode, false);
+                        if glass {
+                            s.border.radius = 14.0.into();
+                        }
+                        s
+                    }),
+                );
+            }
+            content = content.push(panel_surface(
+                app,
+                discovered_col.into(),
+                iced::Padding {
+                    top: 11.0,
+                    right: 12.0,
+                    bottom: 11.0,
+                    left: 12.0,
+                },
+                if glass { 20.0 } else { 0.0 },
+                false,
+            ));
+        }
+    } else if let Some(snapshot) = client.snapshot.as_ref() {
+        let track = snapshot.track.as_ref();
+        let position = app.remote_position_secs().clamp(0.0, snapshot.duration_ms as f64 / 1000.0);
+        let duration_secs = snapshot.duration_ms as f64 / 1000.0;
+        let art_size = (screen_w - 100.0).clamp(160.0, 300.0);
+        let title_raw = track
+            .map(|track| track.title.clone())
+            .unwrap_or_else(|| "PC is idle".to_string());
+        let title_fit = fit_text(&title_raw, (content_w - 40.0) * 1.75, if glass { 20.0 } else { 17.0 }, !glass);
+        let artist_line = match track {
+            Some(track) => {
+                if let Some(album) = track.album.as_ref().filter(|album| !album.trim().is_empty()) {
+                    format!("{} · {}", track.artist, album)
+                } else if track.artist.trim().is_empty() {
+                    "Unknown artist".to_string()
+                } else {
+                    track.artist.clone()
+                }
+            }
+            None => "Start playback on the PC or choose a track there.".to_string(),
+        };
+        let artist_fit = fit_text(&artist_line, content_w - 40.0, if glass { 13.0 } else { 11.5 }, !glass);
+        let mut player_col = column![
+            container(remote_art(app, art_size)).width(Fill).center_x(Fill),
+            text(title_fit)
+                .size(if glass { 20.0 } else { 17.0 })
+                .font(ui_weight(mode, iced::font::Weight::Bold))
+                .color(c(if glass { g.text_bright } else { t.text_bright }))
+                .align_x(Alignment::Center)
+                .wrapping(Wrapping::Word)
+                .width(Fill),
+            text(artist_fit)
+                .size(if glass { 13.0 } else { 11.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .align_x(Alignment::Center)
+                .wrapping(Wrapping::None)
+                .width(Fill),
+        ]
+        .spacing(7)
+        .width(Fill)
+        .align_x(Alignment::Center);
+
+        let seek = slider(
+            0.0..=duration_secs.max(1.0) as f32,
+            position as f32,
+            Message::RemoteSeekChanged,
+        )
+        .step(0.25_f32)
+        .on_release(Message::RemoteSeekCommit)
+        .style(mobile_slider_style(t, mode))
+        .width(Fill);
+        let times = row![
+            text(format_time(position))
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+            space().width(Fill),
+            text(format_time(duration_secs))
+                .size(if glass { 11.5 } else { 10.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+        ]
+        .width(Fill);
+        player_col = player_col.push(column![seek, times].spacing(2).width(Fill));
+
+        let shuffle_active = snapshot.shuffle;
+        let repeat_active = snapshot.repeat != "off";
+        let repeat_icon = if snapshot.repeat == "one" {
+            icons::REPEAT_ONE
+        } else {
+            icons::REPEAT
+        };
+        let play_icon = if snapshot.playing {
+            icons::PAUSE_FILLED
+        } else {
+            icons::PLAY_FILLED
+        };
+        let transport_row = row![
+            icon_button(
+                app,
+                "remote-shuffle",
+                icons::SHUFFLE,
+                20.0,
+                44.0,
+                mode_variant(glass, shuffle_active, false),
+                true,
+                shuffle_active,
+                Some(Message::RemoteCommand {
+                    command: "shuffle".to_string(),
+                    value: None,
+                }),
+            ),
+            icon_button(
+                app,
+                "remote-prev",
+                icons::SKIP_BACK,
+                22.0,
+                48.0,
+                mode_variant(glass, false, false),
+                true,
+                false,
+                Some(Message::RemoteCommand {
+                    command: "prev".to_string(),
+                    value: None,
+                }),
+            ),
+            icon_button(
+                app,
+                "remote-play",
+                play_icon,
+                24.0,
+                62.0,
+                mode_variant(glass, false, true),
+                true,
+                false,
+                Some(Message::RemoteCommand {
+                    command: "toggle".to_string(),
+                    value: None,
+                }),
+            ),
+            icon_button(
+                app,
+                "remote-next",
+                icons::SKIP_FORWARD,
+                22.0,
+                48.0,
+                mode_variant(glass, false, false),
+                true,
+                false,
+                Some(Message::RemoteCommand {
+                    command: "next".to_string(),
+                    value: None,
+                }),
+            ),
+            icon_button(
+                app,
+                "remote-repeat",
+                repeat_icon,
+                20.0,
+                44.0,
+                mode_variant(glass, repeat_active, false),
+                true,
+                repeat_active,
+                Some(Message::RemoteCommand {
+                    command: "repeat".to_string(),
+                    value: None,
+                }),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        player_col = player_col.push(container(transport_row).center_x(Fill).width(Fill));
+
+        let remote_volume = client
+            .pending_volume
+            .map(|(value, _)| value)
+            .unwrap_or(snapshot.volume)
+            .clamp(0.0, 1.0);
+        let volume_row = row![
+            icon(icons::VOLUME_2, 17.0, c(if glass { g.text_muted } else { t.text_muted })),
+            container(
+                slider(0.0..=1.0, remote_volume, Message::RemoteVolumeChanged)
+                    .step(0.01_f32)
+                    .on_release(Message::RemoteVolumeCommit)
+                    .style(mobile_slider_style(t, mode))
+                    .width(Fill)
+            )
+            .width(Fill),
+            text(format!("PC {}%", (remote_volume * 100.0).round() as u32))
+                .size(if glass { 10.5 } else { 10.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Fill);
+        player_col = player_col.push(volume_row);
+
+        content = content.push(panel_surface(
+            app,
+            player_col.into(),
+            iced::Padding {
+                top: 14.0,
+                right: 14.0,
+                bottom: 13.0,
+                left: 14.0,
+            },
+            if glass { 24.0 } else { 0.0 },
+            true,
+        ));
+
+        // Remote lyrics
+        let romanized_mode = app.settings.lyrics_display_mode == "romanized";
+        let romaji_label = if glass {
+            if romanized_mode { "Original" } else { "Romaji" }
+        } else if romanized_mode {
+            "[ ORIGINAL ]"
+        } else {
+            "[ ROMAJI ]"
+        };
+        let lyrics_header = row![
+            icon(icons::AUDIO_LINES, 15.0, c(if glass { g.accent } else { t.border_bright })),
+            text(if glass { "PC Lyrics" } else { "[ PC LYRICS ]" })
+                .size(if glass { 13.5 } else { 11.5 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(if glass { g.text_bright } else { t.text_bright })),
+            space().width(Fill),
+            action_button(
+                app,
+                "remote-lyrics-romaji",
+                Some(icons::GLOBE),
+                romaji_label,
+                mode_variant(glass, romanized_mode, false),
+                Length::Shrink,
+                true,
+                Some(Message::SetLyricsMode(if romanized_mode {
+                    "original".to_string()
+                } else {
+                    "romanized".to_string()
+                })),
+            ),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .width(Fill);
+        let mut lyrics_col = column![lyrics_header].spacing(8).width(Fill);
+        if snapshot.lyrics.is_empty() {
+            lyrics_col = lyrics_col.push(
+                text(if glass {
+                    "No lyrics available on the PC for this track yet."
+                } else {
+                    "> no lyrics available on pc"
+                })
+                .size(if glass { 12.0 } else { 11.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted }))
+                .wrapping(Wrapping::Word),
+            );
+        } else {
+            let romanized = if romanized_mode {
+                client.romanized.as_ref()
+            } else {
+                None
+            };
+            let view_lines: Vec<LyricViewLine<'_>> = snapshot
+                .lyrics
+                .iter()
+                .enumerate()
+                .map(|(index, line)| LyricViewLine {
+                    time: line.time,
+                    end_time: line.end_time,
+                    text: line.text.as_str(),
+                    romanized: romanized
+                        .and_then(|rom| rom.lines.get(index))
+                        .map(String::as_str),
+                })
+                .collect();
+            lyrics_col = lyrics_col.push(lyrics_lines_element(
+                app,
+                &view_lines,
+                position,
+                true,
+                "mobile-remote-lyrics-scroll",
+            ));
+            if romanized_mode
+                && client
+                    .romanized
+                    .as_ref()
+                    .is_some_and(|rom| rom.incomplete_japanese)
+            {
+                lyrics_col = lyrics_col.push(
+                    text(if glass {
+                        "Partial romaji: some kanji readings could not be resolved offline."
+                    } else {
+                        "> partial romaji: unresolved kanji remain"
+                    })
+                    .size(if glass { 10.0 } else { 9.5 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted })),
+                );
+            }
+            lyrics_col = lyrics_col.push(
+                text(if glass {
+                    "Tap a line to seek the PC · drag to scroll"
+                } else {
+                    "> tap line: remote seek / drag: scroll"
+                })
+                .size(if glass { 10.5 } else { 9.5 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.text_muted } else { t.text_muted })),
+            );
+        }
+        content = content.push(panel_surface(
+            app,
+            lyrics_col.into(),
+            iced::Padding {
+                top: 12.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0,
+            },
+            if glass { 22.0 } else { 0.0 },
+            true,
+        ));
+    } else {
+        content = content.push(
+            container(
+                row![
+                    activity_dots(app, 18.0),
+                    text(if glass {
+                        "Loading PC playback state..."
+                    } else {
+                        "> loading pc state..."
+                    })
+                    .size(if glass { 12.5 } else { 11.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted })),
+                ]
+                .spacing(9)
+                .align_y(Alignment::Center),
+            )
+            .padding(14)
+            .width(Fill)
+            .style(move |_| {
+                let mut s = panel_style(t, mode, false);
+                if glass {
+                    s.border.radius = 18.0.into();
+                }
+                s
+            }),
+        );
+    }
+
+    if connected {
+        content = content.push(action_button(
+            app,
+            "remote-disconnect",
+            Some(icons::X),
+            if glass {
+                "Disconnect PC & use local playback"
+            } else {
+                "[ DISCONNECT PC / LOCAL PLAYBACK ]"
+            },
+            ButtonKind::Danger,
+            Fill,
+            true,
+            Some(Message::RemoteDisconnect),
+        ));
+    }
+
+    let scroll_content = column![content, space().height(10)]
+        .width(Fill)
+        .padding(iced::Padding {
+            top: 6.0,
+            right: H_PAD,
+            bottom: 10.0,
+            left: H_PAD,
+        });
+    mscroll_hidden(scroll_content, t, mode)
+        .height(Fill)
+        .width(Fill)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
 // Swipe-down gesture wrapper (used by Now Playing sheet)
 // ---------------------------------------------------------------------------
 
@@ -1738,7 +2546,7 @@ fn mobile_scene(app: &App) -> Element<'_, Message> {
 
     let mut body = column![].width(Fill).height(Fill);
     body = body.push(container(page).width(Fill).height(Fill));
-    if app.current.is_some() {
+    if app.current.is_some() && !app.mobile_remote_open {
         body = body.push(mini_player(app));
     }
     body = body.push(bottom_nav(app));
@@ -1763,6 +2571,9 @@ fn mobile_scene(app: &App) -> Element<'_, Message> {
 }
 
 fn mobile_route(app: &App) -> Element<'_, Message> {
+    if app.mobile_remote_open {
+        return remote_view(app);
+    }
     match &app.route {
         Route::Search => search_view(app),
         Route::Playlists => playlists_view(app),
@@ -1801,6 +2612,14 @@ fn library_view(app: &App) -> Element<'_, Message> {
         "[ + AUDIO ]"
     };
     let recover_label = if glass { "Recover" } else { "[ RECOVER ]" };
+    let remote_connected = app.remote_client.connected;
+    let pc_label = if glass {
+        if remote_connected { "PC · On" } else { "PC Remote" }
+    } else if remote_connected {
+        "[ PC · ON ]"
+    } else {
+        "[ PC ]"
+    };
     let actions = row![
         action_button(
             app,
@@ -1822,10 +2641,21 @@ fn library_view(app: &App) -> Element<'_, Message> {
             true,
             Some(Message::RecoverRequested),
         ),
+        action_button(
+            app,
+            "library-remote",
+            Some(icons::GLOBE),
+            pc_label,
+            mode_variant(glass, remote_connected, false),
+            Length::Shrink,
+            true,
+            Some(Message::MobileOpenRemote),
+        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
-    .width(Fill);
+    .width(Fill)
+    .wrap();
 
     let subtitle = if glass {
         format!("{} · local-first collection", count_text(app.tracks.len(), "track", "tracks"))
@@ -1985,8 +2815,99 @@ fn library_view(app: &App) -> Element<'_, Message> {
         list = list.push(row_card);
     }
 
+    let remote_banner: Option<Element<'_, Message>> = if remote_connected {
+        let address = app.remote_client.active_address.clone();
+        Some(
+            container(
+                row![
+                    container(space())
+                        .width(Length::Fixed(8.0))
+                        .height(Length::Fixed(8.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c(if glass {
+                                g.accent
+                            } else {
+                                t.border_bright
+                            }))),
+                            border: Border {
+                                radius: if glass { 999.0.into() } else { 0.0.into() },
+                                ..Default::default()
+                            },
+                            shadow: Shadow {
+                                color: c(g.accent_glow),
+                                offset: Vector::new(0.0, 0.0),
+                                blur_radius: 8.0,
+                            },
+                            ..Default::default()
+                        }),
+                    column![
+                        text(if glass { "PC Remote connected" } else { "> PC REMOTE CONNECTED" })
+                            .size(if glass { 12.5 } else { 11.0 })
+                            .font(ui_weight(mode, iced::font::Weight::Semibold))
+                            .color(c(if glass { g.text_bright } else { t.text_bright })),
+                        text(fit_text(&address, content_w - 150.0, 10.5, true))
+                            .size(if glass { 10.5 } else { 10.0 })
+                            .font(ui_regular(mode))
+                            .color(c(if glass { g.text_muted } else { t.text_muted }))
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(1)
+                    .width(Fill),
+                    action_button(
+                        app,
+                        "banner-open-remote",
+                        None,
+                        if glass { "Open" } else { "[ OPEN ]" },
+                        mode_variant(glass, false, false),
+                        Length::Shrink,
+                        true,
+                        Some(Message::MobileOpenRemote),
+                    ),
+                    action_button(
+                        app,
+                        "banner-disconnect",
+                        None,
+                        if glass { "Disconnect" } else { "[ OFF ]" },
+                        ButtonKind::Danger,
+                        Length::Shrink,
+                        true,
+                        Some(Message::RemoteDisconnect),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .padding(if glass { [8, 10] } else { [6, 8] })
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c(if glass {
+                    g.accent_soft.with_alpha(0.55)
+                } else {
+                    t.input
+                }))),
+                border: Border {
+                    color: c(if glass {
+                        g.accent.with_alpha(0.35)
+                    } else {
+                        t.border_bright
+                    }),
+                    width: 1.0,
+                    radius: if glass { 14.0.into() } else { 0.0.into() },
+                },
+                ..Default::default()
+            })
+            .into(),
+        )
+    } else {
+        None
+    };
+    let mut lib_col = column![header].spacing(10).width(Fill);
+    if let Some(banner) = remote_banner {
+        lib_col = lib_col.push(banner);
+    }
     let scroll_content = column![
-        header,
+        lib_col,
         filter_field,
         list,
         space().height(8),
@@ -5353,7 +6274,7 @@ fn lyrics_lines_element<'a>(
             });
         let line_id = format!("lyric-{index}");
         let message = if remote {
-            Message::SeekTo(line.time)
+            Message::RemoteSeekTo(line.time)
         } else {
             Message::SeekTo(line.time)
         };

@@ -119,6 +119,10 @@ pub struct AppSettings {
     pub onboarding_completed: bool,
     #[serde(default)]
     pub last_seen_version: Option<String>,
+    #[serde(default)]
+    pub remote_pc_address: String,
+    #[serde(default)]
+    pub remote_pc_token: String,
 }
 
 fn default_discord_mode() -> String {
@@ -174,6 +178,8 @@ impl Default for AppSettings {
             lyrics_display_mode: default_lyrics_mode(),
             onboarding_completed: false,
             last_seen_version: None,
+            remote_pc_address: String::new(),
+            remote_pc_token: String::new(),
         }
     }
 }

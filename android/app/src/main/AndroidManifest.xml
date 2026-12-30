@@ -18,7 +18,8 @@
         android:hardwareAccelerated="true"
         android:icon="@drawable/ic_launcher"
         android:label="AuroraMP"
-        android:theme="@style/Theme.Aurora">
+        android:theme="@style/Theme.Aurora"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"

@@ -794,9 +794,9 @@ pub async fn discover_pcs(timeout: Duration) -> Vec<DiscoveredPc> {
         match tokio::time::timeout(deadline - now, socket.recv_from(&mut buffer)).await {
             Ok(Ok((len, peer))) => {
                 if let Ok(mut pc) = serde_json::from_slice::<DiscoveredPc>(&buffer[..len]) {
-                    if pc.address.trim().is_empty() {
-                        pc.address = peer.ip().to_string();
-                    }
+                    // The reply's source address is always reachable from this device,
+                    // even if the PC advertised a different interface.
+                    pc.address = peer.ip().to_string();
                     if !found.iter().any(|existing| {
                         existing.address == pc.address && existing.port == pc.port
                     }) {
