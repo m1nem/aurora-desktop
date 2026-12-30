@@ -1545,11 +1545,22 @@ fn remote_connected_view(app: &App) -> Element<'_, Message> {
                 .color(c(if glass { g.text_bright } else { t.text_bright }))
                 .wrapping(Wrapping::None)
                 .width(Fill),
+            icon_button(
+                app,
+                "remote-queue-toggle",
+                icons::LIST_MUSIC,
+                16.0,
+                36.0,
+                mode_variant(glass, app.mobile_queue_open, false),
+                true,
+                app.mobile_queue_open,
+                Some(Message::MobileToggleQueue),
+            ),
             action_button(
                 app,
                 "remote-disconnect-top",
                 Some(icons::X),
-                if glass { "Disconnect" } else { "[ OFF ]" },
+                if glass { "This phone" } else { "[ PHONE ]" },
                 ButtonKind::Danger,
                 Length::Shrink,
                 true,
@@ -1881,7 +1892,33 @@ fn remote_connected_view(app: &App) -> Element<'_, Message> {
                 .wrapping(Wrapping::Word),
         );
     }
-    layout = layout.push(player_card).push(lyrics_pane);
+    if let Some(upload) = &app.remote_upload {
+        layout = layout.push(
+            text(format!("Sending '{}' to PC… {}%", upload.title, upload.percent()))
+                .size(if glass { 11.0 } else { 10.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.accent } else { t.border_bright }))
+                .wrapping(Wrapping::Word),
+        );
+    } else if let Some(status) = &app.remote_status {
+        layout = layout.push(
+            text(format!("⟳ {status}"))
+                .size(if glass { 11.0 } else { 10.0 })
+                .font(ui_regular(mode))
+                .color(c(if glass { g.accent } else { t.border_bright }))
+                .wrapping(Wrapping::Word),
+        );
+    }
+    layout = layout.push(player_card);
+    if app.mobile_queue_open {
+        layout = layout.push(
+            container(remote_queue_panel(app, 1.0))
+                .height(Fill)
+                .width(Fill),
+        );
+    } else {
+        layout = layout.push(lyrics_pane);
+    }
     container(layout)
         .width(Fill)
         .height(Fill)
@@ -5045,7 +5082,17 @@ fn mobile_scene(app: &App) -> Element<'_, Message> {
 
     let mut body = column![].width(Fill).height(Fill);
     body = body.push(container(page).width(Fill).height(Fill));
-    if app.current.is_some() && !app.mobile_remote_open {
+    let remote_target = app.is_remote_target() && app.remote_client.connected;
+    if remote_target && !app.mobile_remote_open {
+        body = body.push(remote_device_pill(app));
+    }
+    let show_mini = !app.mobile_remote_open
+        && (if remote_target {
+            app.remote_client.snapshot.is_some()
+        } else {
+            app.current.is_some()
+        });
+    if show_mini {
         body = body.push(mini_player(app));
     }
     body = body.push(bottom_nav(app));
@@ -7677,7 +7724,265 @@ fn theme_preview_card<'a>(app: &'a App, theme: ThemeId) -> Element<'a, Message> 
 // Floating mini-player + bottom navigation
 // ---------------------------------------------------------------------------
 
+fn remote_device_pill(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let address = app
+        .remote_client
+        .active_address
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_string();
+    let status_text = if let Some(upload) = &app.remote_upload {
+        format!("Sending to PC… {}%", upload.percent())
+    } else if let Some(status) = &app.remote_status {
+        fit_text(status, 190.0, 11.0, !glass)
+    } else {
+        format!("Playing on PC · {}", fit_text(&address, 130.0, 11.5, !glass))
+    };
+    let shell = row![
+        icon(
+            icons::GLOBE,
+            14.0,
+            c(if glass { g.accent } else { t.border_bright })
+        ),
+        text(status_text)
+            .size(if glass { 11.5 } else { 10.5 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { g.text_bright } else { t.text_bright }))
+            .wrapping(Wrapping::None)
+            .width(Fill),
+        action_button(
+            app,
+            "device-pill-open",
+            None,
+            if glass { "Controls" } else { "[ PC ]" },
+            mode_variant(glass, false, false),
+            Length::Shrink,
+            true,
+            Some(Message::MobileOpenRemote),
+        ),
+        action_button(
+            app,
+            "device-pill-phone",
+            None,
+            if glass { "This phone" } else { "[ PHONE ]" },
+            mode_variant(glass, false, true),
+            Length::Shrink,
+            true,
+            Some(Message::RemoteDisconnect),
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Fill);
+    container(
+        container(shell)
+            .padding(if glass { [4, 8] } else { [4, 6] })
+            .width(Fill)
+            .style(move |_| {
+                let mut style = panel_style(t, mode, false);
+                if glass {
+                    style.border.radius = 14.0.into();
+                }
+                style
+            }),
+    )
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 10.0,
+        bottom: 4.0,
+        left: 10.0,
+    })
+    .width(Fill)
+    .into()
+}
+
+fn remote_mini_player(app: &App) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let effects = glass_effects(app);
+    let g = t.glass;
+    let insets = app.safe_insets;
+    let screen_w = app.window_size.width.max(360.0) - insets.left - insets.right;
+    let bar_w = (screen_w - 20.0).max(200.0);
+    let inner_w = (bar_w - 24.0).max(120.0);
+    let snapshot = app.remote_client.snapshot.as_ref();
+    let track = snapshot.and_then(|snapshot| snapshot.track.as_ref());
+    let playing = snapshot.map(|snapshot| snapshot.playing).unwrap_or(false);
+    let title_raw = track
+        .map(|track| track.title.as_str())
+        .unwrap_or("PC is idle");
+    let artist_raw = track
+        .map(|track| track.artist.as_str())
+        .unwrap_or("Connected to PC");
+    let title = fit_text(title_raw, inner_w - 54.0 - 104.0, 14.0, !glass);
+    let artist = fit_text(artist_raw, inner_w - 54.0 - 104.0, 11.5, !glass);
+    let art = remote_art(app, 46.0);
+    let info_text = column![
+        text(title)
+            .size(if glass { 14.0 } else { 13.0 })
+            .font(ui_weight(mode, iced::font::Weight::Semibold))
+            .color(c(if glass { g.text_bright } else { t.text_bright }))
+            .wrapping(Wrapping::None),
+        text(format!("PC · {artist}"))
+            .size(if glass { 11.0 } else { 10.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(2)
+    .width(Fill);
+    let info_button = button(
+        container(row![art, info_text].spacing(10).align_y(Alignment::Center).width(Fill))
+            .padding(iced::Padding {
+                top: 2.0,
+                right: 2.0,
+                bottom: 2.0,
+                left: 2.0,
+            }),
+    )
+    .padding(0)
+    .width(Fill)
+    .on_press(tap("mini-open", Message::MobileOpenRemote))
+    .style(|_, _| button::Style {
+        background: None,
+        text_color: Color::WHITE,
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: true,
+    });
+    let play_icon = if playing {
+        icons::PAUSE_FILLED
+    } else {
+        icons::PLAY_FILLED
+    };
+    let controls = row![
+        icon_button(
+            app,
+            "mini-play",
+            play_icon,
+            17.0,
+            44.0,
+            mode_variant(glass, false, true),
+            true,
+            false,
+            Some(Message::RemoteCommand {
+                command: "toggle".to_string(),
+                value: None,
+            }),
+        ),
+        icon_button(
+            app,
+            "mini-next",
+            icons::SKIP_FORWARD,
+            18.0,
+            42.0,
+            mode_variant(glass, false, false),
+            true,
+            false,
+            Some(Message::RemoteCommand {
+                command: "next".to_string(),
+                value: None,
+            }),
+        ),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center);
+    let duration = snapshot.map(|snapshot| snapshot.duration_ms as f64 / 1000.0).unwrap_or(0.0);
+    let position = app.remote_position_secs().clamp(0.0, duration.max(0.0));
+    let ratio = if duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let fill_w = ((inner_w + 20.0) * ratio).max(0.0);
+    let progress = container(
+        row![
+            container(space())
+                .width(Length::Fixed(fill_w))
+                .height(Length::Fixed(2.5))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c(if glass {
+                        g.accent
+                    } else {
+                        t.border_bright
+                    }))),
+                    border: Border {
+                        radius: if glass { 999.0.into() } else { 0.0.into() },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            space().width(Fill),
+        ]
+        .width(Fill)
+        .height(Length::Fixed(2.5)),
+    )
+    .width(Fill)
+    .height(Length::Fixed(2.5))
+    .clip(true)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c(if glass { g.input } else { t.input }))),
+        border: Border::default(),
+        ..Default::default()
+    });
+    let shell = column![
+        row![info_button, controls]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        container(progress).padding(iced::Padding {
+            top: 7.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }),
+    ]
+    .spacing(0)
+    .width(Fill);
+    let style_card = move |_: &Theme| {
+        if glass {
+            let mut s = panel_style(t, mode, effects);
+            s.border.radius = 22.0.into();
+            s.shadow = Shadow {
+                color: c(g.shadow),
+                offset: Vector::new(0.0, 8.0),
+                blur_radius: 24.0,
+            };
+            s
+        } else {
+            panel_style(t, mode, false)
+        }
+    };
+    container(
+        container(shell)
+            .padding(iced::Padding {
+                top: 8.0,
+                right: 10.0,
+                bottom: 6.0,
+                left: 10.0,
+            })
+            .style(style_card),
+    )
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 10.0,
+        bottom: 6.0,
+        left: 10.0,
+    })
+    .width(Fill)
+    .into()
+}
+
 fn mini_player(app: &App) -> Element<'_, Message> {
+    if app.is_remote_target() {
+        return remote_mini_player(app);
+    }
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
@@ -8701,7 +9006,176 @@ fn now_playing_art<'a>(app: &'a App, track_id: Option<&str>, size: f32) -> Eleme
     .into()
 }
 
+fn remote_queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
+    let t = app.tokens;
+    let mode = app.settings.ui_mode;
+    let glass = mode == UiMode::Glass;
+    let g = t.glass;
+    let screen_w_seed =
+        app.window_size.width.max(360.0) - app.safe_insets.left - app.safe_insets.right;
+    let text_w = (screen_w_seed - 44.0 - 2.0 * 14.0 - 2.0 * 12.0 - 40.0 - 12.0 - 36.0).max(80.0);
+    let queue = &app.remote_client.queue;
+    let current_id = app
+        .remote_client
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.track.as_ref())
+        .map(|track| track.id.as_str());
+    let mono = !glass;
+    let mut list = column![].spacing(4).width(Fill);
+    if queue.is_empty() {
+        list = list.push(
+            text(if glass {
+                "PC queue is empty. Tap a track on the PC or play one from your phone."
+            } else {
+                "> pc queue empty"
+            })
+            .size(if glass { 12.5 } else { 11.0 })
+            .font(ui_regular(mode))
+            .color(c(if glass { g.text_muted } else { t.text_muted }))
+            .wrapping(Wrapping::Word),
+        );
+    }
+    for (index, entry) in queue.iter().enumerate() {
+        let is_current = current_id == Some(entry.track_id.as_str());
+        let title = fit_text(&entry.title, text_w, 13.0, mono);
+        let author = fit_text(&entry.artist, text_w, 10.5, mono);
+        let row_inner = row![
+            icon(
+                icons::LIST_MUSIC,
+                18.0,
+                c(if glass { g.accent } else { t.border_bright })
+            ),
+            column![
+                text(title)
+                    .size(if glass { 13.0 } else { 12.0 })
+                    .font(ui_weight(mode, iced::font::Weight::Semibold))
+                    .color(c(if is_current {
+                        if glass { g.accent } else { t.border_bright }
+                    } else if glass {
+                        g.text_bright
+                    } else {
+                        t.text_bright
+                    }))
+                    .wrapping(Wrapping::None),
+                text(author)
+                    .size(if glass { 10.5 } else { 10.0 })
+                    .font(ui_regular(mode))
+                    .color(c(if glass { g.text_muted } else { t.text_muted }))
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(1)
+            .width(Fill),
+            if is_current {
+                equalizer_bars(app, 13.0, 2.2, 1.8)
+            } else {
+                Element::from(space().width(0))
+            },
+            icon_button(
+                app,
+                &format!("remote-queue-remove-{}", index),
+                icons::X,
+                13.0,
+                32.0,
+                mode_variant(glass, false, false),
+                true,
+                false,
+                Some(Message::RemoteCommand {
+                    command: "remove_queue_index".to_string(),
+                    value: Some(serde_json::json!(index)),
+                }),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Fill);
+        let btn = button(
+            container(row_inner).padding(iced::Padding {
+                top: 4.0,
+                right: 4.0,
+                bottom: 4.0,
+                left: 4.0,
+            }),
+        )
+        .padding(0)
+        .width(Fill)
+        .on_press(Message::RemoteCommand {
+            command: "play_track_id".to_string(),
+            value: Some(serde_json::json!(entry.track_id.clone())),
+        })
+        .style(move |_, status| {
+            let pressed = matches!(status, button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if is_current {
+                    c(if glass { g.accent_soft } else { t.hover })
+                } else if pressed {
+                    c(if glass { g.row_hover } else { t.hover })
+                } else {
+                    c(Rgba::rgba(0, 0, 0, 0.0))
+                })),
+                text_color: c(t.text),
+                border: Border::default(),
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        });
+        list = list.push(btn);
+    }
+    let header = row![
+        row![
+            icon(icons::LIST_MUSIC, 15.0, c(if glass { g.accent } else { t.border_bright })),
+            text(if glass { "PC Up Next" } else { "[ PC QUEUE ]" })
+                .size(if glass { 13.5 } else { 11.5 })
+                .font(ui_weight(mode, iced::font::Weight::Semibold))
+                .color(c(if glass { g.text_bright } else { t.text_bright })),
+            status_badge(app, count_text(queue.len(), "track", "tracks"), BadgeTone::Muted),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+        space().width(Fill),
+        if !queue.is_empty() {
+            action_button(
+                app,
+                "remote-queue-clear",
+                None,
+                if glass { "Clear" } else { "[ CLEAR ]" },
+                mode_variant(glass, false, false),
+                Length::Shrink,
+                true,
+                Some(Message::RemoteCommand {
+                    command: "clear_queue".to_string(),
+                    value: None,
+                }),
+            )
+        } else {
+            Element::from(space().width(0))
+        },
+    ]
+    .align_y(Alignment::Center)
+    .width(Fill);
+    let body = column![header, mscroll(list, t, mode).height(Fill).width(Fill)]
+        .spacing(8)
+        .width(Fill)
+        .height(Fill);
+    let _ = t_anim;
+    panel_surface(
+        app,
+        body.into(),
+        iced::Padding {
+            top: 12.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 12.0,
+        },
+        if glass { 22.0 } else { 0.0 },
+        true,
+    )
+}
+
 fn queue_panel(app: &App, t_anim: f32) -> Element<'_, Message> {
+    if app.is_remote_target() {
+        return remote_queue_panel(app, t_anim);
+    }
     let t = app.tokens;
     let mode = app.settings.ui_mode;
     let glass = mode == UiMode::Glass;
@@ -9015,6 +9489,19 @@ fn lyrics_lines_element<'a>(
         .rposition(|line| position + 0.04 >= line.time)
         .map(|index| index as i32)
         .unwrap_or(-1);
+    let track_id = if remote {
+        app.remote_client
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.track.as_ref())
+            .map(|track| track.id.clone())
+            .unwrap_or_default()
+    } else {
+        app.current
+            .as_ref()
+            .map(|track| track.id.clone())
+            .unwrap_or_default()
+    };
     let mut lines_col = column![].spacing(0).width(Fill);
     for (index, line) in lines.iter().enumerate() {
         let is_active = index as i32 == active;
@@ -9075,15 +9562,19 @@ fn lyrics_lines_element<'a>(
         let lit_color = if glass { g.accent } else { t.border_bright };
         let mut line_col = column![].spacing(2).width(Fill).align_x(Alignment::Center);
         if is_active || sung {
-            line_col = line_col.push(swept_lyric_text(
+            line_col = line_col.push(crate::ui::lyrics_view::mobile_swept_line(
                 line_text,
                 font_size,
+                base_font,
                 base_color,
                 lit_color,
                 progress,
-                base_font,
+                &track_id,
+                index,
+                false,
                 glass,
                 sweep_w,
+                animations,
             ));
         } else {
             let inactive_line: Element<'_, Message> = text(line_text.to_string())
@@ -9107,9 +9598,10 @@ fn lyrics_lines_element<'a>(
                 };
                 let rom_font = ui_regular(mode);
                 if is_active || sung {
-                    line_col = line_col.push(swept_lyric_text(
+                    line_col = line_col.push(crate::ui::lyrics_view::mobile_swept_line(
                         romanized,
                         rom_size,
+                        rom_font,
                         if is_active {
                             if glass { g.text_muted.with_alpha(0.85) } else { t.text_muted }
                         } else if glass {
@@ -9123,9 +9615,12 @@ fn lyrics_lines_element<'a>(
                             t.border_bright.with_alpha(0.75)
                         },
                         progress,
-                        rom_font,
+                        &track_id,
+                        index,
+                        true,
                         glass,
                         sweep_w,
+                        animations,
                     ));
                 } else {
                     let rom_el: Element<'_, Message> = text(romanized.to_string())

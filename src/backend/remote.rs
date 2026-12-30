@@ -10,9 +10,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,6 +24,9 @@ pub const DEFAULT_PORT: u16 = 47821;
 pub const DISCOVERY_PORT: u16 = 47822;
 const MAX_HEADER_BYTES: usize = 8192;
 const MAX_BODY_BYTES: usize = 8192;
+pub const MAX_LOCAL_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_REMOTE_CACHE_BYTES: u64 = 400 * 1024 * 1024;
+pub const REMOTE_CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const CLIENT_TTL: Duration = Duration::from_secs(6);
 const DISCOVERY_PROBE: &[u8] = b"AURORA_DISCOVER_V1";
 
@@ -60,6 +64,60 @@ pub struct RemoteSnapshot {
     pub lyrics: Vec<RemoteLyricLine>,
     pub artwork_rev: u64,
     pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<RemoteQueueEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RemoteLibraryEntry {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub album: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RemotePlaylistEntry {
+    pub id: String,
+    pub name: String,
+    pub track_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RemoteQueueEntry {
+    pub entry_id: String,
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct LocalUploadCheck {
+    pub exists: bool,
+    pub library: bool,
+    pub cached: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalUploadMeta {
+    pub track_id: String,
+    pub hash: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration_ms: u64,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone)]
+struct CachedLocal {
+    path: PathBuf,
+    meta: LocalUploadMeta,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +155,29 @@ pub enum RemoteCommand {
     Shuffle,
     CycleRepeat,
     Volume(f32),
+    PlayTrackId(String),
+    PlayNextId(String),
+    EnqueueId(String),
+    PlayPlaylistId(String),
+    RemoveQueueIndex(usize),
+    ClearQueue,
+    PlayYoutube {
+        id: String,
+        title: String,
+        artist: String,
+        duration_ms: u64,
+        thumbnail: String,
+    },
+    PlayLocal {
+        path: String,
+        track_id: String,
+        hash: String,
+        title: String,
+        artist: String,
+        album: Option<String>,
+        duration_ms: u64,
+        mode: String,
+    },
 }
 
 /// Strict LAN/localhost peer filter.
@@ -151,6 +232,119 @@ pub fn encode_rgba_png(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>
     Some(cursor.into_inner())
 }
 
+/// Validates a client-supplied filename/content-type pair and returns a safe
+/// extension for cache files. We never use the client filename as a path; only
+/// this whitelisted extension is appended to a generated cache filename.
+pub fn sanitize_audio_extension(filename: &str, content_type: &str) -> Option<&'static str> {
+    let ct = content_type.trim().to_ascii_lowercase();
+    if !ct.is_empty()
+        && !ct.starts_with("audio/")
+        && !ct.starts_with("application/octet-stream")
+        && !ct.starts_with("video/webm")
+    {
+        return None;
+    }
+    let name = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "mp3" => Some("mp3"),
+        "wav" => Some("wav"),
+        "m4a" => Some("m4a"),
+        "flac" => Some("flac"),
+        "ogg" => Some("ogg"),
+        "opus" => Some("opus"),
+        "aac" => Some("aac"),
+        "webm" => Some("webm"),
+        "mp4" => Some("mp4"),
+        _ => None,
+    }
+}
+
+pub fn sanitized_cache_filename(hash: &str, track_id: &str, ext: &str) -> String {
+    let mut base: String = hash
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(32)
+        .collect();
+    if base.is_empty() {
+        base = track_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(24)
+            .collect();
+    }
+    if base.is_empty() {
+        base = uuid::Uuid::new_v4().simple().to_string();
+    }
+    format!("{base}.{ext}")
+}
+
+pub fn audio_content_type_for_ext(ext: &str) -> &'static str {
+    match ext {
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" | "mp4" => "audio/mp4",
+        "flac" => "audio/flac",
+        "ogg" => "audio/ogg",
+        "opus" => "audio/opus",
+        "aac" => "audio/aac",
+        "webm" => "audio/webm",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Removes expired cache files and trims the directory to `max_total` bytes,
+/// never touching `keep`. Returns the number of removed files.
+pub fn cleanup_remote_cache(
+    dir: &Path,
+    now: SystemTime,
+    max_age: Duration,
+    max_total: u64,
+    keep: Option<&Path>,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut files: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep == Some(path.as_path()) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        files.push((path, modified, meta.len()));
+    }
+    let mut removed = 0usize;
+    let mut retained: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    for (path, modified, len) in files {
+        let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+        if age > max_age || path.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "part") {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        } else {
+            retained.push((path, modified, len));
+        }
+    }
+    // Oldest first removal until total <= max_total.
+    retained.sort_by_key(|(_, modified, _)| *modified);
+    let mut total: u64 = retained.iter().map(|(_, _, len)| *len).sum();
+    for (path, _, len) in retained {
+        if total <= max_total {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+            removed += 1;
+        }
+    }
+    removed
+}
+
 struct ServerInner {
     status: Mutex<ServerStatus>,
     snapshot: Mutex<RemoteSnapshot>,
@@ -159,6 +353,11 @@ struct ServerInner {
     clients: Mutex<HashMap<IpAddr, Instant>>,
     shutdown: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     running: AtomicBool,
+    library: Mutex<Vec<RemoteLibraryEntry>>,
+    playlists: Mutex<Vec<RemotePlaylistEntry>>,
+    queue: Mutex<Vec<RemoteQueueEntry>>,
+    cache_dir: Mutex<PathBuf>,
+    stream_cache: Mutex<HashMap<String, CachedLocal>>,
 }
 
 #[derive(Clone)]
@@ -190,8 +389,28 @@ impl RemoteServerHandle {
                 clients: Mutex::new(HashMap::new()),
                 shutdown: Mutex::new(None),
                 running: AtomicBool::new(false),
+                library: Mutex::new(Vec::new()),
+                playlists: Mutex::new(Vec::new()),
+                queue: Mutex::new(Vec::new()),
+                cache_dir: Mutex::new(std::env::temp_dir().join("aurora-remote-cache")),
+                stream_cache: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    pub fn set_cache_dir(&self, path: PathBuf) {
+        *self.inner.cache_dir.lock().unwrap_or_else(|e| e.into_inner()) = path;
+    }
+
+    pub fn set_catalog(
+        &self,
+        library: Vec<RemoteLibraryEntry>,
+        playlists: Vec<RemotePlaylistEntry>,
+        queue: Vec<RemoteQueueEntry>,
+    ) {
+        *self.inner.library.lock().unwrap_or_else(|e| e.into_inner()) = library;
+        *self.inner.playlists.lock().unwrap_or_else(|e| e.into_inner()) = playlists;
+        *self.inner.queue.lock().unwrap_or_else(|e| e.into_inner()) = queue;
     }
 
     pub fn status(&self) -> ServerStatus {
@@ -438,9 +657,16 @@ struct ParsedRequest {
     body: Vec<u8>,
 }
 
-async fn read_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Result<ParsedRequest, u16> {
+struct HttpHead {
+    method: String,
+    path: String,
+    query: String,
+    headers: HashMap<String, String>,
+    content_length: usize,
+    leftover: Vec<u8>,
+}
+
+async fn read_http_head(stream: &mut tokio::net::TcpStream) -> Result<HttpHead, u16> {
     let mut buffer = Vec::with_capacity(1024);
     let mut temp = [0u8; 1024];
     let header_end = loop {
@@ -479,17 +705,37 @@ async fn read_http_request(
             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
-    let content_length = headers
-        .get("content-length")
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(0);
-    if content_length > MAX_BODY_BYTES {
+    if headers.contains_key("transfer-encoding") {
+        return Err(400);
+    }
+    let content_length = match headers.get("content-length") {
+        Some(value) => value.parse::<usize>().map_err(|_| 400u16)?,
+        None => 0,
+    };
+    Ok(HttpHead {
+        method,
+        path,
+        query,
+        headers,
+        content_length,
+        leftover: buffer[header_end + 4..].to_vec(),
+    })
+}
+
+async fn read_body(
+    stream: &mut tokio::net::TcpStream,
+    content_length: usize,
+    leftover: Vec<u8>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, u16> {
+    if content_length > max_bytes {
         return Err(413);
     }
-    let mut body = buffer[header_end + 4..].to_vec();
+    let mut body = leftover;
     if body.len() > content_length {
         body.truncate(content_length);
     }
+    let mut temp = [0u8; 1024];
     while body.len() < content_length {
         let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut temp))
             .await
@@ -501,32 +747,33 @@ async fn read_http_request(
         let remaining = content_length - body.len();
         body.extend_from_slice(&temp[..read.min(remaining)]);
     }
-    Ok(ParsedRequest {
-        method,
-        path,
-        query,
-        headers,
-        body,
-    })
+    Ok(body)
 }
 
 fn query_token(query: &str) -> Option<String> {
+    query_param(query, "token")
+}
+
+fn query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if key == "token" {
+        let (k, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
             let decoded = value.replace('+', " ");
-            return urlencoding::decode(&decoded).ok().map(|v| v.into_owned());
+            return Some(
+                urlencoding::decode(&decoded)
+                    .map(|v| v.into_owned())
+                    .unwrap_or_else(|_| decoded),
+            );
         }
     }
     None
 }
 
-fn request_token(request: &ParsedRequest) -> Option<String> {
-    if let Some(token) = query_token(&request.query) {
+fn head_token(head: &HttpHead) -> Option<String> {
+    if let Some(token) = query_token(&head.query) {
         return Some(token);
     }
-    request
-        .headers
+    head.headers
         .get("authorization")
         .and_then(|value| value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")))
         .map(|value| value.trim().to_string())
@@ -561,35 +808,267 @@ async fn write_response(
     .await;
 }
 
+async fn write_json(stream: &mut tokio::net::TcpStream, status: u16, value: Value) {
+    let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
+    write_response(stream, status, "application/json", &body).await;
+}
+
+fn cached_local_command(cached: &CachedLocal, mode: &str) -> RemoteCommand {
+    let mode = match mode {
+        "next" | "enqueue" => mode.to_string(),
+        _ => "play".to_string(),
+    };
+    RemoteCommand::PlayLocal {
+        path: cached.path.to_string_lossy().to_string(),
+        track_id: cached.meta.track_id.clone(),
+        hash: cached.meta.hash.clone(),
+        title: cached.meta.title.clone(),
+        artist: cached.meta.artist.clone(),
+        album: cached.meta.album.clone(),
+        duration_ms: cached.meta.duration_ms,
+        mode,
+    }
+}
+
+async fn handle_play_local_upload(
+    handle: RemoteServerHandle,
+    stream: &mut tokio::net::TcpStream,
+    head: HttpHead,
+) -> Result<(), ()> {
+    let filename = query_param(&head.query, "filename")
+        .or_else(|| head.headers.get("x-aurora-filename").cloned())
+        .unwrap_or_default();
+    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+        write_json(stream, 400, json!({"ok": false, "error": "invalid filename"})).await;
+        return Ok(());
+    }
+    let content_type = head
+        .headers
+        .get("content-type")
+        .cloned()
+        .unwrap_or_default();
+    let Some(ext) = sanitize_audio_extension(&filename, &content_type) else {
+        write_json(stream, 400, json!({"ok": false, "error": "unsupported audio type"})).await;
+        return Ok(());
+    };
+    if head.content_length == 0 {
+        write_json(stream, 400, json!({"ok": false, "error": "empty upload"})).await;
+        return Ok(());
+    }
+    if head.content_length as u64 > MAX_LOCAL_UPLOAD_BYTES {
+        write_json(stream, 413, json!({"ok": false, "error": "audio exceeds 100 MB limit"})).await;
+        return Ok(());
+    }
+    let track_id = query_param(&head.query, "track_id").unwrap_or_default();
+    let hash = query_param(&head.query, "hash").unwrap_or_default();
+    if track_id.is_empty() && hash.is_empty() {
+        write_json(stream, 400, json!({"ok": false, "error": "missing track id or hash"})).await;
+        return Ok(());
+    }
+    let title = query_param(&head.query, "title")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "Phone audio".to_string());
+    let artist = query_param(&head.query, "artist").unwrap_or_default();
+    let album = query_param(&head.query, "album").filter(|value| !value.trim().is_empty());
+    let duration_ms = query_param(&head.query, "duration_ms")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    let mode = query_param(&head.query, "mode").unwrap_or_else(|| "play".to_string());
+    let mode = match mode.as_str() {
+        "next" | "enqueue" => mode,
+        _ => "play".to_string(),
+    };
+    let meta = LocalUploadMeta {
+        track_id: track_id.clone(),
+        hash: hash.clone(),
+        title,
+        artist,
+        album,
+        duration_ms,
+        mode,
+    };
+    let cache_dir = handle
+        .inner
+        .cache_dir
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Err(error) = tokio::fs::create_dir_all(&cache_dir).await {
+        log::warn!("LAN remote cache dir failed: {error}");
+        write_json(stream, 500, json!({"ok": false, "error": "cache unavailable"})).await;
+        return Ok(());
+    }
+    // Reuse an identical already-cached file without accepting new bytes.
+    if !hash.is_empty() {
+        let cached_hit = {
+            let cache = handle.inner.stream_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.get(&hash).filter(|cached| cached.path.is_file()).cloned()
+        };
+        if let Some(cached) = cached_hit {
+            let mutated = cached_local_command(&cached, &meta.mode);
+            handle
+                .inner
+                .commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(mutated);
+            write_json(stream, 200, json!({"ok": true, "cached": true})).await;
+            return Ok(());
+        }
+    }
+    let final_name = sanitized_cache_filename(&hash, &track_id, ext);
+    let final_path = cache_dir.join(&final_name);
+    let temp_path = cache_dir.join(format!(
+        ".upload-{}.part",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let write_result: Result<(), u16> = async {
+        let mut file = tokio::fs::File::create(&temp_path)
+            .await
+            .map_err(|_| 500u16)?;
+        let mut written: u64 = 0;
+        let mut leftover = head.leftover;
+        if leftover.len() > head.content_length {
+            leftover.truncate(head.content_length);
+        }
+        if !leftover.is_empty() {
+            file.write_all(&leftover).await.map_err(|_| 500u16)?;
+            written += leftover.len() as u64;
+        }
+        let mut buffer = [0u8; 64 * 1024];
+        while written < head.content_length as u64 {
+            let remaining = head.content_length as u64 - written;
+            let want = remaining.min(buffer.len() as u64) as usize;
+            let read = tokio::time::timeout(Duration::from_secs(15), stream.read(&mut buffer[..want]))
+                .await
+                .map_err(|_| 408u16)?
+                .map_err(|_| 400u16)?;
+            if read == 0 {
+                return Err(400);
+            }
+            written += read as u64;
+            if written > MAX_LOCAL_UPLOAD_BYTES {
+                return Err(413);
+            }
+            file.write_all(&buffer[..read]).await.map_err(|_| 500u16)?;
+        }
+        file.flush().await.map_err(|_| 500u16)?;
+        file.sync_all().await.map_err(|_| 500u16)?;
+        drop(file);
+        tokio::fs::rename(&temp_path, &final_path)
+            .await
+            .map_err(|_| 500u16)?;
+        Ok(())
+    }
+    .await;
+    if let Err(status) = write_result {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        write_json(stream, status, json!({"ok": false, "error": "upload failed"})).await;
+        return Ok(());
+    }
+    let keep = final_path.clone();
+    let cleanup_dir = cache_dir.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        cleanup_remote_cache(
+            &cleanup_dir,
+            SystemTime::now(),
+            REMOTE_CACHE_MAX_AGE,
+            MAX_REMOTE_CACHE_BYTES,
+            Some(keep.as_path()),
+        );
+    })
+    .await;
+    {
+        let mut cache = handle.inner.stream_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|_, entry| entry.path.is_file());
+        cache.insert(
+            if hash.is_empty() {
+                format!("id:{}", meta.track_id)
+            } else {
+                hash.clone()
+            },
+            CachedLocal {
+                path: final_path.clone(),
+                meta: meta.clone(),
+            },
+        );
+    }
+    let command = RemoteCommand::PlayLocal {
+        path: final_path.to_string_lossy().to_string(),
+        track_id: meta.track_id,
+        hash: meta.hash,
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album,
+        duration_ms: meta.duration_ms,
+        mode: meta.mode,
+    };
+    handle
+        .inner
+        .commands
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(command);
+    write_json(stream, 200, json!({"ok": true, "filename": final_name})).await;
+    Ok(())
+}
+
 async fn handle_connection(
     inner: Arc<ServerInner>,
     mut stream: tokio::net::TcpStream,
     peer: SocketAddr,
 ) -> Result<(), ()> {
     let handle = RemoteServerHandle { inner };
-    let request = match read_http_request(&mut stream).await {
-        Ok(request) => request,
+    let head = match read_http_head(&mut stream).await {
+        Ok(head) => head,
         Err(status) => {
             write_response(&mut stream, status, "application/json", b"{\"error\":\"bad request\"}").await;
             return Ok(());
         }
     };
-    let token = request_token(&request).unwrap_or_default();
+    let token = head_token(&head).unwrap_or_default();
     if !handle.token_matches(&token) {
-        log::warn!("LAN remote rejected unauthorized request from {peer} to {}", request.path);
+        log::warn!("LAN remote rejected unauthorized request from {peer} to {}", head.path);
         write_response(&mut stream, 401, "application/json", b"{\"error\":\"unauthorized\"}").await;
         return Ok(());
     }
     handle.record_client(peer.ip());
+    if head.method == "POST" && head.path == "/api/play-local" {
+        return handle_play_local_upload(handle, &mut stream, head).await;
+    }
+    let body = match read_body(
+        &mut stream,
+        head.content_length,
+        head.leftover,
+        MAX_BODY_BYTES,
+    )
+    .await
+    {
+        Ok(body) => body,
+        Err(status) => {
+            write_response(&mut stream, status, "application/json", b"{\"error\":\"bad body\"}").await;
+            return Ok(());
+        }
+    };
+    let request = ParsedRequest {
+        method: head.method,
+        path: head.path,
+        query: head.query,
+        headers: head.headers,
+        body,
+    };
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/ping") => {
-            let body = json!({
-                "ok": true,
-                "name": "AuroraMP",
-                "version": crate::theme::APP_VERSION,
-            })
-            .to_string();
-            write_response(&mut stream, 200, "application/json", body.as_bytes()).await;
+            write_json(
+                &mut stream,
+                200,
+                json!({
+                    "ok": true,
+                    "name": "AuroraMP",
+                    "version": crate::theme::APP_VERSION,
+                }),
+            )
+            .await;
         }
         ("GET", "/api/state") => {
             let snapshot = handle
@@ -598,8 +1077,7 @@ async fn handle_connection(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            let body = serde_json::to_vec(&snapshot).unwrap_or_else(|_| b"{}".to_vec());
-            write_response(&mut stream, 200, "application/json", &body).await;
+            write_json(&mut stream, 200, json!(snapshot)).await;
         }
         ("GET", "/api/artwork") => {
             let artwork = handle.inner.artwork.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -608,7 +1086,127 @@ async fn handle_connection(
                     write_response(&mut stream, 200, &content_type, &bytes).await;
                 }
                 None => {
-                    write_response(&mut stream, 404, "application/json", b"{\"error\":\"no artwork\"}").await;
+                    write_json(&mut stream, 404, json!({"error": "no artwork"})).await;
+                }
+            }
+        }
+        ("GET", "/api/library") => {
+            let q = query_param(&request.query, "q")
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            let tracks: Vec<RemoteLibraryEntry> = {
+                let library = handle.inner.library.lock().unwrap_or_else(|e| e.into_inner());
+                library
+                    .iter()
+                    .filter(|entry| {
+                        q.is_empty()
+                            || entry.title.to_lowercase().contains(&q)
+                            || entry.artist.to_lowercase().contains(&q)
+                            || entry
+                                .album
+                                .as_deref()
+                                .map(|album| album.to_lowercase().contains(&q))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect()
+            };
+            write_json(&mut stream, 200, json!({"tracks": tracks})).await;
+        }
+        ("GET", "/api/playlists") => {
+            let playlists = handle.inner.playlists.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(id) = query_param(&request.query, "id")
+                .or_else(|| query_param(&request.query, "playlist_id"))
+            {
+                let playlist = playlists.iter().find(|playlist| playlist.id == id).cloned();
+                if let Some(playlist) = playlist {
+                    let tracks: Vec<RemoteLibraryEntry> = {
+                        let library = handle.inner.library.lock().unwrap_or_else(|e| e.into_inner());
+                        playlist
+                            .track_ids
+                            .iter()
+                            .filter_map(|track_id| {
+                                library.iter().find(|entry| &entry.id == track_id).cloned()
+                            })
+                            .collect()
+                    };
+                    write_json(
+                        &mut stream,
+                        200,
+                        json!({"playlist": playlist, "tracks": tracks}),
+                    )
+                    .await;
+                } else {
+                    write_json(&mut stream, 404, json!({"error": "playlist not found"})).await;
+                }
+            } else {
+                write_json(&mut stream, 200, json!({"playlists": playlists})).await;
+            }
+        }
+        ("GET", "/api/queue") => {
+            let entries = handle.inner.queue.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            write_json(&mut stream, 200, json!({"entries": entries})).await;
+        }
+        ("GET", "/api/play-local-check") => {
+            let track_id = query_param(&request.query, "track_id").unwrap_or_default();
+            let hash = query_param(&request.query, "hash").unwrap_or_default();
+            let mode = query_param(&request.query, "mode").unwrap_or_else(|| "play".to_string());
+            let library_hit = !track_id.is_empty()
+                && handle
+                    .inner
+                    .library
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|entry| entry.id == track_id);
+            if library_hit {
+                write_json(
+                    &mut stream,
+                    200,
+                    json!(LocalUploadCheck {
+                        exists: true,
+                        library: true,
+                        cached: false,
+                    }),
+                )
+                .await;
+            } else {
+                let cached_hit = if hash.is_empty() {
+                    None
+                } else {
+                    let cache = handle.inner.stream_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    cache.get(&hash).filter(|cached| cached.path.is_file()).cloned()
+                };
+                if let Some(cached) = cached_hit {
+                    let command = cached_local_command(&cached, &mode);
+                    handle
+                        .inner
+                        .commands
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push_back(command);
+                    write_json(
+                        &mut stream,
+                        200,
+                        json!(LocalUploadCheck {
+                            exists: true,
+                            library: false,
+                            cached: true,
+                        }),
+                    )
+                    .await;
+                } else {
+                    write_json(
+                        &mut stream,
+                        200,
+                        json!(LocalUploadCheck {
+                            exists: false,
+                            library: false,
+                            cached: false,
+                        }),
+                    )
+                    .await;
                 }
             }
         }
@@ -616,15 +1214,51 @@ async fn handle_connection(
             let parsed: RemoteControlRequest = match serde_json::from_slice(&request.body) {
                 Ok(parsed) => parsed,
                 Err(_) => {
-                    write_response(&mut stream, 400, "application/json", b"{\"error\":\"invalid json\"}").await;
+                    write_json(&mut stream, 400, json!({"ok": false, "error": "invalid json"})).await;
                     return Ok(());
                 }
             };
+            if parsed.command == "play_local_cached" {
+                let hash = parsed
+                    .value
+                    .as_ref()
+                    .and_then(|value| value.get("hash"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mode = parsed
+                    .value
+                    .as_ref()
+                    .and_then(|value| value.get("mode"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("play")
+                    .to_string();
+                let cached = handle
+                    .inner
+                    .stream_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&hash)
+                    .filter(|cached| cached.path.is_file())
+                    .cloned();
+                if let Some(cached) = cached {
+                    let command = cached_local_command(&cached, &mode);
+                    handle
+                        .inner
+                        .commands
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push_back(command);
+                    write_json(&mut stream, 200, json!({"ok": true})).await;
+                } else {
+                    write_json(&mut stream, 404, json!({"ok": false, "error": "not cached"})).await;
+                }
+                return Ok(());
+            }
             let command = match parse_control(&parsed) {
                 Ok(command) => command,
                 Err(error) => {
-                    let body = json!({"ok": false, "error": error}).to_string();
-                    write_response(&mut stream, 400, "application/json", body.as_bytes()).await;
+                    write_json(&mut stream, 400, json!({"ok": false, "error": error})).await;
                     return Ok(());
                 }
             };
@@ -634,13 +1268,26 @@ async fn handle_connection(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push_back(command);
-            write_response(&mut stream, 200, "application/json", b"{\"ok\":true}").await;
+            write_json(&mut stream, 200, json!({"ok": true})).await;
         }
-        (_, "/api/ping") | (_, "/api/state") | (_, "/api/artwork") | (_, "/api/control") => {
-            write_response(&mut stream, 405, "application/json", b"{\"error\":\"method not allowed\"}").await;
+        (
+            _,
+            "/api/ping"
+            | "/api/state"
+            | "/api/artwork"
+            | "/api/control"
+            | "/api/library"
+            | "/api/playlists"
+            | "/api/queue"
+            | "/api/play-local-check",
+        ) => {
+            write_json(&mut stream, 405, json!({"error": "method not allowed"})).await;
+        }
+        (_, "/api/play-local") => {
+            write_json(&mut stream, 405, json!({"error": "method not allowed"})).await;
         }
         _ => {
-            write_response(&mut stream, 404, "application/json", b"{\"error\":\"not found\"}").await;
+            write_json(&mut stream, 404, json!({"error": "not found"})).await;
         }
     }
     Ok(())
@@ -654,6 +1301,14 @@ fn parse_control(request: &RemoteControlRequest) -> Result<RemoteCommand, String
             .and_then(Value::as_f64)
             .ok_or_else(|| "missing numeric value".to_string())
     };
+    let value_string = || {
+        request
+            .value
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "missing string value".to_string())
+    };
     match request.command.as_str() {
         "play" => Ok(RemoteCommand::Play),
         "pause" => Ok(RemoteCommand::Pause),
@@ -664,6 +1319,50 @@ fn parse_control(request: &RemoteControlRequest) -> Result<RemoteCommand, String
         "shuffle" => Ok(RemoteCommand::Shuffle),
         "repeat" => Ok(RemoteCommand::CycleRepeat),
         "volume" => Ok(RemoteCommand::Volume(value_f64()?.clamp(0.0, 1.0) as f32)),
+        "play_track_id" => Ok(RemoteCommand::PlayTrackId(value_string()?)),
+        "play_next_id" => Ok(RemoteCommand::PlayNextId(value_string()?)),
+        "enqueue_id" => Ok(RemoteCommand::EnqueueId(value_string()?)),
+        "play_playlist_id" => Ok(RemoteCommand::PlayPlaylistId(value_string()?)),
+        "remove_queue_index" => Ok(RemoteCommand::RemoveQueueIndex(
+            value_f64()?.max(0.0) as usize,
+        )),
+        "clear_queue" => Ok(RemoteCommand::ClearQueue),
+        "play_youtube" => {
+            let value = request
+                .value
+                .as_ref()
+                .ok_or_else(|| "missing youtube payload".to_string())?;
+            let id = value
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if id.trim().is_empty() {
+                return Err("play_youtube requires id".to_string());
+            }
+            Ok(RemoteCommand::PlayYoutube {
+                id,
+                title: value
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("YouTube track")
+                    .to_string(),
+                artist: value
+                    .get("artist")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                duration_ms: value
+                    .get("duration_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                thumbnail: value
+                    .get("thumbnail")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            })
+        }
         other => Err(format!("unknown command: {other}")),
     }
 }
@@ -839,6 +1538,203 @@ pub async fn send_command(
     Ok(())
 }
 
+async fn get_json_value(address: &str, pin: &str, path_and_query: &str) -> Result<Value, String> {
+    let base = normalize_base_url(address);
+    let separator = if path_and_query.contains('?') { '&' } else { '?' };
+    let url = format!(
+        "{base}{path_and_query}{separator}token={}",
+        urlencoding::encode(pin.trim())
+    );
+    let response = client()?
+        .get(&url)
+        .send()
+        .await
+        .map_err(|error| describe_request_error(&error))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("Pairing PIN rejected by PC.".to_string());
+    }
+    if !response.status().is_success() {
+        return Err(format!("PC returned HTTP {}", response.status()));
+    }
+    response
+        .json::<Value>()
+        .await
+        .map_err(|error| format!("Invalid response from PC: {error}"))
+}
+
+pub async fn fetch_library(
+    address: &str,
+    pin: &str,
+    query: &str,
+) -> Result<Vec<RemoteLibraryEntry>, String> {
+    let q = urlencoding::encode(query.trim());
+    let value = get_json_value(address, pin, &format!("/api/library?q={q}")).await?;
+    serde_json::from_value(value.get("tracks").cloned().unwrap_or(json!([])))
+        .map_err(|error| format!("Invalid library from PC: {error}"))
+}
+
+pub async fn fetch_playlists(
+    address: &str,
+    pin: &str,
+) -> Result<Vec<RemotePlaylistEntry>, String> {
+    let value = get_json_value(address, pin, "/api/playlists").await?;
+    serde_json::from_value(value.get("playlists").cloned().unwrap_or(json!([])))
+        .map_err(|error| format!("Invalid playlists from PC: {error}"))
+}
+
+pub async fn fetch_playlist_tracks(
+    address: &str,
+    pin: &str,
+    playlist_id: &str,
+) -> Result<(RemotePlaylistEntry, Vec<RemoteLibraryEntry>), String> {
+    let id = urlencoding::encode(playlist_id);
+    let value = get_json_value(address, pin, &format!("/api/playlists?id={id}")).await?;
+    let playlist = serde_json::from_value(value.get("playlist").cloned().unwrap_or(Value::Null))
+        .map_err(|error| format!("Invalid playlist from PC: {error}"))?;
+    let tracks = serde_json::from_value(value.get("tracks").cloned().unwrap_or(json!([])))
+        .map_err(|error| format!("Invalid playlist tracks from PC: {error}"))?;
+    Ok((playlist, tracks))
+}
+
+pub async fn fetch_queue(address: &str, pin: &str) -> Result<Vec<RemoteQueueEntry>, String> {
+    let value = get_json_value(address, pin, "/api/queue").await?;
+    serde_json::from_value(value.get("entries").cloned().unwrap_or(json!([])))
+        .map_err(|error| format!("Invalid queue from PC: {error}"))
+}
+
+pub async fn check_local_upload(
+    address: &str,
+    pin: &str,
+    track_id: &str,
+    hash: &str,
+    mode: &str,
+) -> Result<LocalUploadCheck, String> {
+    let path = format!(
+        "/api/play-local-check?track_id={}&hash={}&mode={}",
+        urlencoding::encode(track_id),
+        urlencoding::encode(hash),
+        urlencoding::encode(mode)
+    );
+    let value = get_json_value(address, pin, &path).await?;
+    serde_json::from_value(value).map_err(|error| format!("Invalid upload check: {error}"))
+}
+
+pub async fn hash_file_sha256(path: &Path) -> Result<String, String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        let mut file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = std::io::Read::read(&mut file, &mut buffer).map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok::<String, String>(hex::encode(hasher.finalize()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Streams a phone-local audio file to the PC LAN server without loading the
+/// whole file into memory. `progress` receives cumulative bytes uploaded.
+pub async fn upload_local_file(
+    address: &str,
+    pin: &str,
+    path: &Path,
+    meta: &LocalUploadMeta,
+    hash: &str,
+    progress: Arc<AtomicU64>,
+) -> Result<(), String> {
+    use tokio::io::AsyncReadExt;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("audio.mp3");
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    let content_type = audio_content_type_for_ext(&ext);
+    if sanitize_audio_extension(file_name, content_type).is_none() {
+        return Err("Unsupported audio file type for PC transfer.".to_string());
+    }
+    let len = tokio::fs::metadata(path)
+        .await
+        .map_err(|error| format!("Could not read audio file: {error}"))?
+        .len();
+    if len == 0 {
+        return Err("Audio file is empty.".to_string());
+    }
+    if len > MAX_LOCAL_UPLOAD_BYTES {
+        return Err("Audio file exceeds the 100 MB PC transfer limit.".to_string());
+    }
+    let base = normalize_base_url(address);
+    let url = format!(
+        "{base}/api/play-local?token={}&track_id={}&hash={}&title={}&artist={}&album={}&duration_ms={}&mode={}&filename={}",
+        urlencoding::encode(pin.trim()),
+        urlencoding::encode(&meta.track_id),
+        urlencoding::encode(hash),
+        urlencoding::encode(&meta.title),
+        urlencoding::encode(&meta.artist),
+        urlencoding::encode(meta.album.as_deref().unwrap_or("")),
+        meta.duration_ms,
+        urlencoding::encode(&meta.mode),
+        urlencoding::encode(file_name),
+    );
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|error| format!("Could not open audio file: {error}"))?;
+    progress.store(0, Ordering::Relaxed);
+    let progress_stream = Arc::clone(&progress);
+    let stream = futures_util::stream::unfold(
+        (file, vec![0u8; 64 * 1024]),
+        move |(mut file, mut buffer)| {
+            let progress = Arc::clone(&progress_stream);
+            async move {
+                match file.read(&mut buffer).await {
+                    Ok(0) => None,
+                    Ok(read) => {
+                        progress.fetch_add(read as u64, Ordering::Relaxed);
+                        let chunk = buffer[..read].to_vec();
+                        Some((Ok::<Vec<u8>, std::io::Error>(chunk), (file, buffer)))
+                    }
+                    Err(error) => Some((Err(error), (file, buffer))),
+                }
+            }
+        },
+    );
+    let upload_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|error| format!("Could not initialize HTTP client: {error}"))?;
+    let response = upload_client
+        .post(&url)
+        .header(reqwest::header::CONTENT_TYPE, content_type)
+        .header(reqwest::header::CONTENT_LENGTH, len)
+        .body(reqwest::Body::wrap_stream(stream))
+        .send()
+        .await
+        .map_err(|error| {
+            let message = describe_request_error(&error);
+            log::warn!("LAN remote local upload to {base} failed: {message}");
+            message
+        })?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("Pairing PIN rejected by PC.".to_string());
+    }
+    if !response.status().is_success() {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("PC rejected upload (HTTP {status}): {text}"));
+    }
+    Ok(())
+}
+
 pub async fn discover_pcs(timeout: Duration) -> Vec<DiscoveredPc> {
     let socket = match UdpSocket::bind(("0.0.0.0", 0)).await {
         Ok(socket) => socket,
@@ -958,4 +1854,187 @@ mod tests {
         server.stop();
         assert!(!server.status().enabled);
     }
+    #[test]
+    fn upload_validation_rejects_unsafe_types_and_sizes() {
+        assert_eq!(sanitize_audio_extension("song.mp3", "audio/mpeg"), Some("mp3"));
+        assert_eq!(
+            sanitize_audio_extension("..\\..\\evil.mp3", "audio/mpeg"),
+            Some("mp3")
+        );
+        assert_eq!(sanitize_audio_extension("song.exe", "audio/mpeg"), None);
+        assert_eq!(sanitize_audio_extension("song.html", "text/html"), None);
+        assert_eq!(sanitize_audio_extension("song.mp3", "text/html"), None);
+        assert_eq!(sanitize_audio_extension("noext", "audio/mpeg"), None);
+        let name = sanitized_cache_filename("../teeny", "../../etc/passwd", "mp3");
+        assert!(!name.contains('/') && !name.contains('\\') && !name.contains(".."));
+        assert!(name.ends_with(".mp3"));
+        assert_eq!(MAX_LOCAL_UPLOAD_BYTES, 100 * 1024 * 1024);
+        assert!((MAX_LOCAL_UPLOAD_BYTES as usize + 1) > MAX_BODY_BYTES);
+    }
+
+    #[test]
+    fn remote_cache_cleanup_removes_expired_and_oldest_files() {
+        let root = std::env::temp_dir().join(format!("aurora-cache-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("old.mp3");
+        let keep = root.join("keep.mp3");
+        let fresh_a = root.join("a.mp3");
+        let fresh_b = root.join("b.mp3");
+        for (path, len) in [(&old, 100u64), (&keep, 100), (&fresh_a, 100), (&fresh_b, 100)] {
+            std::fs::write(path, vec![0u8; len as usize]).unwrap();
+        }
+        let now = SystemTime::now();
+        // Make `old` older than max_age by touching mtime via filetime-free trick:
+        // cleanup with a zero max_age expires everything except keep.
+        let removed = cleanup_remote_cache(&root, now, Duration::ZERO, 1000, Some(keep.as_path()));
+        assert!(removed >= 3);
+        assert!(keep.exists());
+        // Now verify byte-cap trimming while keeping the newest protected file.
+        std::fs::write(&fresh_a, vec![0u8; 100]).unwrap();
+        std::fs::write(&fresh_b, vec![0u8; 100]).unwrap();
+        std::fs::write(&keep, vec![0u8; 150]).unwrap();
+        let removed = cleanup_remote_cache(
+            &root,
+            SystemTime::now() + Duration::from_secs(1),
+            Duration::from_secs(3600),
+            50,
+            Some(keep.as_path()),
+        );
+        assert_eq!(removed, 2);
+        assert!(keep.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn loopback_catalog_endpoints_and_secure_local_upload() {
+        let server = RemoteServerHandle::new();
+        let cache = std::env::temp_dir().join(format!("aurora-upload-test-{}", uuid::Uuid::new_v4()));
+        server.set_cache_dir(cache.clone());
+        server.set_catalog(
+            vec![RemoteLibraryEntry {
+                id: "yt-1".to_string(),
+                title: "Blue Bird".to_string(),
+                artist: "Artist".to_string(),
+                album: None,
+                duration_ms: 120_000,
+            }],
+            vec![RemotePlaylistEntry {
+                id: "pl-1".to_string(),
+                name: "Favorites".to_string(),
+                track_ids: vec!["yt-1".to_string()],
+            }],
+            vec![RemoteQueueEntry {
+                entry_id: "e1".to_string(),
+                track_id: "yt-1".to_string(),
+                title: "Blue Bird".to_string(),
+                artist: "Artist".to_string(),
+                duration_ms: 120_000,
+            }],
+        );
+        let status = server.start_for_test(ip("127.0.0.1")).expect("start server");
+        let address = status.address.expect("address");
+        let pin = status.pin;
+
+        // PIN required on every new endpoint.
+        assert!(fetch_library(&address, "000000", "").await.is_err());
+        assert!(fetch_playlists(&address, "000000").await.is_err());
+        assert!(fetch_queue(&address, "000000").await.is_err());
+
+        let all = fetch_library(&address, &pin, "").await.expect("library");
+        assert_eq!(all.len(), 1);
+        let filtered = fetch_library(&address, &pin, "blue").await.expect("filtered");
+        assert_eq!(filtered[0].id, "yt-1");
+        assert!(fetch_library(&address, &pin, "zzz").await.expect("empty").is_empty());
+        let playlists = fetch_playlists(&address, &pin).await.expect("playlists");
+        assert_eq!(playlists[0].name, "Favorites");
+        let (pl, tracks) = fetch_playlist_tracks(&address, &pin, "pl-1").await.expect("pl tracks");
+        assert_eq!(pl.id, "pl-1");
+        assert_eq!(tracks[0].id, "yt-1");
+        let queue = fetch_queue(&address, &pin).await.expect("queue");
+        assert_eq!(queue[0].entry_id, "e1");
+
+        // Library-match preflight avoids transferring bytes.
+        let check = check_local_upload(&address, &pin, "yt-1", "hashA", "play").await.expect("check");
+        assert!(check.exists && check.library && !check.cached);
+        assert!(server.drain_commands().is_empty());
+
+        // Stream a local file to the PC; command carries metadata + temp path.
+        let src = std::env::temp_dir().join(format!("aurora-src-{}.mp3", uuid::Uuid::new_v4()));
+        std::fs::write(&src, b"ID3-fake-audio-payload".repeat(64)).unwrap();
+        let hash = hash_file_sha256(&src).await.expect("hash");
+        let meta = LocalUploadMeta {
+            track_id: "phone-local-1".to_string(),
+            hash: hash.clone(),
+            title: "Phone Song".to_string(),
+            artist: "Phone Artist".to_string(),
+            album: Some("Phone Album".to_string()),
+            duration_ms: 42_000,
+            mode: "play".to_string(),
+        };
+        let progress = Arc::new(AtomicU64::new(0));
+        upload_local_file(&address, &pin, &src, &meta, &hash, Arc::clone(&progress))
+            .await
+            .expect("upload");
+        assert_eq!(progress.load(Ordering::Relaxed), std::fs::metadata(&src).unwrap().len());
+        let commands = server.drain_commands();
+        assert_eq!(commands.len(), 1);
+        let RemoteCommand::PlayLocal { path, title, artist, mode, .. } = &commands[0] else {
+            panic!("expected PlayLocal, got {:?}", commands[0]);
+        };
+        assert_eq!(title, "Phone Song");
+        assert_eq!(artist, "Phone Artist");
+        assert_eq!(mode, "play");
+        assert!(Path::new(path).is_file());
+        assert!(Path::new(path).starts_with(&cache));
+
+        // Second check finds cached hash and queues PlayLocal without upload.
+        let cached = check_local_upload(&address, &pin, "phone-local-1", &hash, "play").await.expect("cached check");
+        assert!(cached.exists && cached.cached);
+        let commands = server.drain_commands();
+        assert!(matches!(&commands[0], RemoteCommand::PlayLocal { path: p, .. } if p == path));
+
+        // Path traversal filename is rejected before any file is created.
+        let traversal = reqwest::Client::new()
+            .post(format!(
+                "{}/api/play-local?token={}&track_id=x&hash=y&filename=..%2F..%2Fevil.mp3",
+                normalize_base_url(&address),
+                pin
+            ))
+            .header("Content-Type", "audio/mpeg")
+            .body("nope")
+            .send()
+            .await
+            .expect("traversal request");
+        assert_eq!(traversal.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // Oversized Content-Length is rejected with 413 without reading a body.
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(&address).await.expect("connect raw");
+            let request = format!(
+                "POST /api/play-local?token={pin}&track_id=x&hash=y&filename=a.mp3 HTTP/1.1\r\nHost: localhost\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\n\r\n",
+                MAX_LOCAL_UPLOAD_BYTES + 1
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response)).await;
+            let text = String::from_utf8_lossy(&response);
+            assert!(text.starts_with("HTTP/1.1 413"), "unexpected response: {text}");
+        }
+
+        // Unsupported upload type is rejected by the endpoint.
+        let bad = reqwest::Client::new()
+            .post(format!("{}/api/play-local?token={}&track_id=x&hash=y&filename=evil.exe", normalize_base_url(&address), pin))
+            .header("Content-Type", "application/octet-stream")
+            .body("nope")
+            .send()
+            .await
+            .expect("bad upload request");
+        assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        server.stop();
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
 }

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use iced::{Size, Task, window};
@@ -317,6 +317,29 @@ pub struct MobileLyricsScrollAnim {
     pub line: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackTarget {
+    Local,
+    RemotePc,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteUploadState {
+    pub title: String,
+    pub sent: Arc<std::sync::atomic::AtomicU64>,
+    pub total: u64,
+}
+
+impl RemoteUploadState {
+    pub fn percent(&self) -> u32 {
+        if self.total == 0 {
+            return 0;
+        }
+        let sent = self.sent.load(Ordering::Relaxed).min(self.total);
+        ((sent as f64 / self.total as f64) * 100.0).round() as u32
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RemoteClientState {
     pub connected: bool,
@@ -338,6 +361,10 @@ pub struct RemoteClientState {
     pub last_poll: Option<Instant>,
     pub pending_seek: Option<(f32, Instant)>,
     pub pending_volume: Option<(f32, Instant)>,
+    pub pending_volume_dirty: bool,
+    pub last_volume_send: Option<Instant>,
+    pub queue: Vec<remote::RemoteQueueEntry>,
+    pub media_track_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -741,10 +768,16 @@ pub struct App {
     pub mobile_lyrics_manual_until: Option<Instant>,
     pub mobile_lyrics_programmatic_at: Option<Instant>,
     pub mobile_lyrics_scroll_y: f32,
+    pub mobile_lyrics_pointer_active: bool,
+    pub mobile_lyrics_pointer_last_at: Option<Instant>,
     pub remote_server: RemoteServerHandle,
     pub remote_artwork_track: Option<String>,
     pub remote_artwork_rev: u64,
     pub mobile_remote_open: bool,
+    pub playback_target: PlaybackTarget,
+    pub transient_tracks: Vec<Track>,
+    pub remote_status: Option<String>,
+    pub remote_upload: Option<RemoteUploadState>,
     pub remote_client: RemoteClientState,
     pub mobile_sheet_gesture: std::sync::Arc<std::sync::Mutex<MobileSheetGesture>>,
     pub mobile_long_press_gesture: Arc<std::sync::Mutex<MobileLongPressGesture>>,
@@ -986,6 +1019,7 @@ pub enum Message {
     MobileTap { id: String, action: Box<Message> },
     MobileToggleQueue,
     MobileToggleNotes,
+    MobilePointerActivity { active: bool },
     MobileLyricsScrolled {
         remote: bool,
         y: f32,
@@ -1053,6 +1087,7 @@ pub enum Message {
     RemoteSeekTo(f64),
     RemoteVolumeChanged(f32),
     RemoteVolumeCommit,
+    RemoteUploadFinished { title: String, result: Result<(), String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1137,7 +1172,7 @@ impl App {
             _ => Route::Home,
         };
 
-        let app = Self {
+        let mut app = Self {
             window: None,
             window_size: Size::new(1280.0, 860.0),
             cursor_position: iced::Point::ORIGIN,
@@ -1285,10 +1320,16 @@ impl App {
             mobile_lyrics_manual_until: None,
             mobile_lyrics_programmatic_at: None,
             mobile_lyrics_scroll_y: 0.0,
+            mobile_lyrics_pointer_active: false,
+            mobile_lyrics_pointer_last_at: None,
             remote_server: RemoteServerHandle::new(),
             remote_artwork_track: None,
             remote_artwork_rev: 0,
             mobile_remote_open: false,
+            playback_target: PlaybackTarget::Local,
+            transient_tracks: Vec::new(),
+            remote_status: None,
+            remote_upload: None,
             remote_client: RemoteClientState::default(),
             mobile_sheet_gesture: std::sync::Arc::new(std::sync::Mutex::new(
                 MobileSheetGesture::default(),
@@ -1303,6 +1344,8 @@ impl App {
             mobile_csv_import: None,
         };
 
+        app.remote_server
+            .set_cache_dir(app.paths.data_dir.join("remote-cache"));
         let mut boot_tasks = vec![
             window::latest().map(Message::WindowReady),
             Task::perform(bootstrap(paths), |data| {
@@ -1319,6 +1362,10 @@ impl App {
         }
         let task = Task::batch(boot_tasks);
         (app, task)
+    }
+
+    pub fn is_remote_target(&self) -> bool {
+        self.playback_target == PlaybackTarget::RemotePc
     }
 
     pub fn palette(&self) -> Tokens {
@@ -1564,6 +1611,61 @@ impl App {
     }
 
     fn apply_media(&mut self, event: MediaEvent) -> Task<Message> {
+        if self.is_remote_target() {
+            match event {
+                MediaEvent::Play => {
+                    return self.update(Message::RemoteCommand {
+                        command: "play".to_string(),
+                        value: None,
+                    })
+                }
+                MediaEvent::Pause | MediaEvent::Stop => {
+                    return self.update(Message::RemoteCommand {
+                        command: "pause".to_string(),
+                        value: None,
+                    })
+                }
+                MediaEvent::Toggle => {
+                    return self.update(Message::RemoteCommand {
+                        command: "toggle".to_string(),
+                        value: None,
+                    })
+                }
+                MediaEvent::Next => {
+                    return self.update(Message::RemoteCommand {
+                        command: "next".to_string(),
+                        value: None,
+                    })
+                }
+                MediaEvent::Previous => {
+                    return self.update(Message::RemoteCommand {
+                        command: "prev".to_string(),
+                        value: None,
+                    })
+                }
+                MediaEvent::SeekForward(secs) => {
+                    let target = (self.remote_position_secs() + secs).max(0.0);
+                    return self.seek_absolute(target);
+                }
+                MediaEvent::SeekBackward(secs) => {
+                    let target = (self.remote_position_secs() + secs).max(0.0);
+                    return self.seek_absolute(target);
+                }
+                MediaEvent::SetPosition(secs) => return self.seek_absolute(secs),
+                MediaEvent::SetVolume(volume) => {
+                    let volume = volume.clamp(0.0, 1.0) as f32;
+                    self.remote_client.pending_volume = Some((volume, Instant::now()));
+                    self.remote_client.pending_volume_dirty = true;
+                    if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                        snapshot.volume = volume;
+                    }
+                    return Task::none();
+                }
+                MediaEvent::RemoteVolumeStep(delta) => return self.remote_volume_step(delta),
+                MediaEvent::Raise => return Task::none(),
+                MediaEvent::Quit => return self.close_window(),
+            }
+        }
         match event {
             MediaEvent::Play => self.resume_playback(),
             MediaEvent::Pause => self.pause_playback(),
@@ -1575,12 +1677,22 @@ impl App {
             MediaEvent::SeekBackward(secs) => self.seek_relative(secs),
             MediaEvent::SetPosition(secs) => self.seek_absolute(secs),
             MediaEvent::SetVolume(volume) => self.set_volume(volume as f32),
+            MediaEvent::RemoteVolumeStep(_) => Task::none(),
             MediaEvent::Raise => Task::none(),
             MediaEvent::Quit => self.close_window(),
         }
     }
 
     fn pause_playback(&mut self) -> Task<Message> {
+        if self.is_remote_target() {
+            let pos_ms = (self.remote_position_secs() * 1000.0).round() as u64;
+            if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                snapshot.position_ms = pos_ms;
+                snapshot.playing = false;
+            }
+            self.remote_client.snapshot_at = Some(Instant::now());
+            return self.send_remote_command("pause", None);
+        }
         let pause_started = Instant::now();
         let _ = audio_pause_send(&self.audio);
         if std::env::var_os("AURORA_DEBUG_PERF").is_some() {
@@ -1593,6 +1705,15 @@ impl App {
     }
 
     fn resume_playback(&mut self) -> Task<Message> {
+        if self.is_remote_target() {
+            let pos_ms = (self.remote_position_secs() * 1000.0).round() as u64;
+            if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                snapshot.position_ms = pos_ms;
+                snapshot.playing = true;
+            }
+            self.remote_client.snapshot_at = Some(Instant::now());
+            return self.send_remote_command("play", None);
+        }
         if let Some(track) = self.current.clone() {
             if self.engine_needs_load() {
                 return self.start_track(track);
@@ -1620,6 +1741,19 @@ impl App {
     }
 
     fn toggle_playback(&mut self) -> Task<Message> {
+        if self.is_remote_target() {
+            let now_playing = self
+                .remote_client
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.playing)
+                .unwrap_or(false);
+            return if now_playing {
+                self.pause_playback()
+            } else {
+                self.resume_playback()
+            };
+        }
         if let Some(track) = self.current.clone() {
             if self.engine_needs_load() {
                 return self.start_track(track);
@@ -1657,6 +1791,25 @@ impl App {
     }
 
     fn seek_absolute(&mut self, position: f64) -> Task<Message> {
+        if self.is_remote_target() {
+            let value = position.max(0.0);
+            let playing = self
+                .remote_client
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.playing)
+                .unwrap_or(false);
+            self.mobile_lyrics_scroll_anim = None;
+            self.mobile_lyrics_line = None;
+            self.mobile_lyrics_manual_until = None;
+            self.remote_client.pending_seek = Some((value as f32, Instant::now()));
+            if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                snapshot.position_ms = (value * 1000.0).round() as u64;
+                self.remote_client.snapshot_at = Some(Instant::now());
+            }
+            self.media.seek(value, playing);
+            return self.send_remote_command("seek", Some(serde_json::json!(value)));
+        }
         self.mobile_lyrics_scroll_anim = None;
         self.mobile_lyrics_line = None;
         self.mobile_lyrics_manual_until = None;
@@ -1669,6 +1822,7 @@ impl App {
         let audio = Arc::clone(&self.audio);
         self.playback.position = target;
         self.reset_playback_anchor(target);
+        self.media.seek(target, self.playback.is_playing);
         self.pending_seek = None;
         self.seeking = false;
         self.ended_handled = false;
@@ -1760,6 +1914,334 @@ impl App {
         list
     }
 
+    fn leave_remote_target(&mut self) {
+        self.playback_target = PlaybackTarget::Local;
+        self.remote_status = None;
+        self.remote_upload = None;
+        self.remote_client.queue.clear();
+        self.remote_client.pending_volume_dirty = false;
+        self.remote_client.pending_volume = None;
+        self.remote_client.media_track_key = None;
+        self.media.set_playback("stopped", 0.0);
+        self.media.clear_metadata();
+        #[cfg(target_os = "android")]
+        crate::android_bridge::set_remote_pc_active(false);
+    }
+
+    fn send_remote_command(&mut self, command: &str, value: Option<Value>) -> Task<Message> {
+        if !self.remote_client.connected {
+            return Task::none();
+        }
+        let address = self.remote_client.active_address.clone();
+        let pin = self.remote_client.active_pin.clone();
+        let command = command.to_string();
+        Task::perform(
+            async move { remote::send_command(&address, &pin, &command, value).await },
+            Message::RemoteCommandFinished,
+        )
+    }
+
+    fn remote_volume_step(&mut self, delta: f32) -> Task<Message> {
+        if !self.remote_client.connected {
+            return Task::none();
+        }
+        let Some(snapshot) = self.remote_client.snapshot.as_ref() else {
+            return Task::none();
+        };
+        let base = self
+            .remote_client
+            .pending_volume
+            .map(|(value, _)| value)
+            .unwrap_or(snapshot.volume)
+            .clamp(0.0, 1.0);
+        let next = (base + delta).clamp(0.0, 1.0);
+        self.remote_client.pending_volume = Some((next, Instant::now()));
+        self.remote_client.pending_volume_dirty = true;
+        if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+            snapshot.volume = next;
+        }
+        #[cfg(target_os = "android")]
+        crate::android_bridge::remote_update_volume(next);
+        Task::none()
+    }
+
+    fn remote_play_youtube_track(&mut self, track: &Track) -> Task<Message> {
+        let payload = serde_json::json!({
+            "id": track.id,
+            "title": track.title,
+            "artist": track.author,
+            "duration_ms": track.duration.saturating_mul(1000),
+            "thumbnail": track.thumbnail,
+        });
+        let title = track.title.clone();
+        self.remote_client.notice = Some(format!("Loading '{title}' on PC…"));
+        self.remote_status = Some(format!("Loading '{title}' on PC…"));
+        self.send_remote_command("play_youtube", Some(payload))
+    }
+
+    fn remote_play_youtube_item(&mut self, item: &SearchResult) -> Task<Message> {
+        let payload = serde_json::json!({
+            "id": item.id,
+            "title": item.raw_title.clone().unwrap_or_else(|| item.title.clone()),
+            "artist": item.author,
+            "duration_ms": item.duration.saturating_mul(1000),
+            "thumbnail": item.thumbnail,
+        });
+        let title = item.title.clone();
+        self.remote_client.notice = Some(format!("Loading '{title}' on PC…"));
+        self.remote_status = Some(format!("Loading '{title}' on PC…"));
+        self.send_remote_command("play_youtube", Some(payload))
+    }
+
+    /// Plays/enqueues a phone-side library track on the connected PC. Local
+    /// files are checksum-checked and streamed over the authenticated LAN
+    /// server without ever starting local phone playback.
+    fn remote_track_action(&mut self, track: Track, mode: &str) -> Task<Message> {
+        let mode = match mode {
+            "next" | "enqueue" => mode,
+            _ => "play",
+        };
+        let path = resolve_track_path(&self.paths, &track);
+        let Some(path) = path else {
+            if mode == "play" {
+                return self.remote_play_youtube_track(&track);
+            }
+            let payload = serde_json::json!({
+                "id": track.id,
+                "title": track.title,
+                "artist": track.author,
+                "duration_ms": track.duration.saturating_mul(1000),
+                "thumbnail": track.thumbnail,
+            });
+            return self.send_remote_command("play_youtube", Some(payload));
+        };
+        if !self.remote_client.connected {
+            return Task::none();
+        }
+        let total = std::fs::metadata(&path)
+            .map(|meta| meta.len())
+            .unwrap_or(track.file_size.unwrap_or(0));
+        let sent = Arc::new(AtomicU64::new(0));
+        self.remote_upload = Some(RemoteUploadState {
+            title: track.title.clone(),
+            sent: Arc::clone(&sent),
+            total,
+        });
+        let address = self.remote_client.active_address.clone();
+        let pin = self.remote_client.active_pin.clone();
+        let track_id = track.id.clone();
+        let title = track.title.clone();
+        let artist = track.author.clone();
+        let album = track.album.clone();
+        let duration_ms = track.duration.saturating_mul(1000);
+        let mode_owned = mode.to_string();
+        let label = track.title.clone();
+        Task::perform(
+            async move {
+                let hash = remote::hash_file_sha256(&path).await?;
+                let check = remote::check_local_upload(
+                    &address,
+                    &pin,
+                    &track_id,
+                    &hash,
+                    &mode_owned,
+                )
+                .await?;
+                if check.library {
+                    let command = match mode_owned.as_str() {
+                        "next" => "play_next_id",
+                        "enqueue" => "enqueue_id",
+                        _ => "play_track_id",
+                    };
+                    return remote::send_command(
+                        &address,
+                        &pin,
+                        command,
+                        Some(Value::String(track_id.clone())),
+                    )
+                    .await;
+                }
+                if check.cached {
+                    return Ok(());
+                }
+                let meta = remote::LocalUploadMeta {
+                    track_id,
+                    hash: hash.clone(),
+                    title,
+                    artist,
+                    album,
+                    duration_ms,
+                    mode: mode_owned,
+                };
+                remote::upload_local_file(&address, &pin, &path, &meta, &hash, sent).await
+            },
+            move |result| Message::RemoteUploadFinished {
+                title: label.clone(),
+                result,
+            },
+        )
+    }
+
+    fn remote_play_track_by_id(&mut self, id: &str) -> Task<Message> {
+        let Some(track) = self.tracks.iter().find(|track| track.id == id).cloned() else {
+            return Task::none();
+        };
+        self.remote_track_action(track, "play")
+    }
+
+    fn sync_remote_media(&mut self, snapshot: &RemoteSnapshot) {
+        let key = snapshot
+            .track
+            .as_ref()
+            .map(|track| format!("{}|{}|{}", track.id, track.title, track.artist))
+            .unwrap_or_default();
+        let changed = self.remote_client.media_track_key.as_deref() != Some(key.as_str());
+        if let Some(track) = snapshot.track.as_ref() {
+            if changed {
+                self.media.begin_track(
+                    &track.title,
+                    &track.artist,
+                    track.album.as_deref(),
+                    Some(track.duration_ms as f64 / 1000.0),
+                    None,
+                );
+                self.remote_client.media_track_key = Some(key);
+            }
+            let position = snapshot.position_ms as f64 / 1000.0;
+            self.media.set_playback(
+                if snapshot.playing { "playing" } else { "paused" },
+                position,
+            );
+        } else if changed {
+            self.media.clear_metadata();
+            self.remote_client.media_track_key = None;
+        }
+        #[cfg(target_os = "android")]
+        crate::android_bridge::remote_update_volume(snapshot.volume);
+    }
+
+    fn desktop_play_youtube(
+        &mut self,
+        id: String,
+        title: String,
+        artist: String,
+        duration_ms: u64,
+        thumbnail: String,
+    ) -> Task<Message> {
+        if let Some(track) = self
+            .tracks
+            .iter()
+            .find(|track| track.id == id || track.url.contains(&id))
+            .cloned()
+        {
+            self.remote_status = None;
+            return self.play_track_by_id(&track.id);
+        }
+        let item = self.find_search_item(&id).unwrap_or(SearchResult {
+            id,
+            title,
+            raw_title: None,
+            author: artist,
+            album: None,
+            duration: duration_ms / 1000,
+            thumbnail,
+        });
+        if !self.settings.plugins.yt_dlp {
+            self.remote_status = Some("YouTube downloader is disabled on the PC.".to_string());
+            self.push_toast(
+                "PC remote requested a YouTube track, but yt-dlp is disabled on this PC."
+                    .to_string(),
+            );
+            return Task::none();
+        }
+        if !self.download_selected.iter().any(|entry| entry.id == item.id) {
+            self.download_selected.push(item.clone());
+        }
+        self.remote_status = Some(format!("Loading '{}' on PC…", item.title));
+        self.download_single_internal(&item.id)
+    }
+
+    fn desktop_play_local_upload(
+        &mut self,
+        path: String,
+        track_id: String,
+        hash: String,
+        title: String,
+        artist: String,
+        album: Option<String>,
+        duration_ms: u64,
+        mode: String,
+    ) -> Task<Message> {
+        if !track_id.is_empty() {
+            if let Some(existing) = self.tracks.iter().find(|track| track.id == track_id).cloned() {
+                return match mode.as_str() {
+                    "next" => self.push_queue_entry(&existing.id, true),
+                    "enqueue" => self.push_queue_entry(&existing.id, false),
+                    _ => self.play_track_by_id(&existing.id),
+                };
+            }
+        }
+        let id = if track_id.trim().is_empty() {
+            format!("remote-{}", hash.chars().take(24).collect::<String>())
+        } else {
+            track_id
+        };
+        let track = Track {
+            id: id.clone(),
+            title,
+            author: artist,
+            album,
+            duration: duration_ms / 1000,
+            thumbnail: String::new(),
+            url: path.clone(),
+            file_path: Some(path),
+            source: "local".to_string(),
+            cloud_url: None,
+            external_uri: None,
+            file_size: None,
+            uploaded_at: Some(now_ms()),
+        };
+        self.transient_tracks.retain(|existing| existing.id != id);
+        self.transient_tracks.push(track);
+        let mut entry_id = format!("remote:{id}");
+        let mut n = 1usize;
+        while self.queue.iter().any(|entry| entry.entry_id == entry_id) {
+            entry_id = format!("remote:{id}:{n}");
+            n += 1;
+        }
+        let entry = QueueEntry {
+            entry_id,
+            track_id: id,
+            playlist_id: None,
+        };
+        match mode.as_str() {
+            "next" => {
+                let pos = self
+                    .current_entry_id
+                    .as_ref()
+                    .and_then(|current| {
+                        self.queue.iter().position(|entry| &entry.entry_id == current)
+                    })
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
+                self.queue.insert(pos, entry);
+                self.rebuild_play_order();
+                Task::none()
+            }
+            "enqueue" => {
+                self.queue.push(entry);
+                self.rebuild_play_order();
+                Task::none()
+            }
+            _ => {
+                self.current_entry_id = Some(entry.entry_id.clone());
+                self.queue.push(entry.clone());
+                self.rebuild_play_order();
+                self.start_queue_entry(entry)
+            }
+        }
+    }
+
     fn play_track_by_id(&mut self, id: &str) -> Task<Message> {
         let Some(track) = self.tracks.iter().find(|track| track.id == id).cloned() else {
             return Task::none();
@@ -1785,11 +2267,15 @@ impl App {
         let Some(track) = self
             .tracks
             .iter()
+            .chain(self.transient_tracks.iter())
             .find(|track| track.id == entry.track_id)
             .cloned()
         else {
             return Task::none();
         };
+        if self.is_remote_target() {
+            return self.remote_track_action(track, "play");
+        }
         self.current_entry_id = Some(entry.entry_id);
         if self.shuffle {
             self.rebuild_play_order();
@@ -1798,6 +2284,9 @@ impl App {
     }
 
     fn start_track(&mut self, track: Track) -> Task<Message> {
+        if self.is_remote_target() {
+            return self.remote_track_action(track, "play");
+        }
         let Some(path) = resolve_track_path(&self.paths, &track) else {
             self.toast = Some(format!(
                 "Audio file is missing for \"{}\". Search YouTube to replace it.",
@@ -1851,7 +2340,7 @@ impl App {
         let initial_art = cached_cover_path(&self.paths, &track.id)
             .map(|path| path.to_string_lossy().to_string());
         self.media.set_artwork(initial_art.as_deref());
-        self.media.set_metadata(
+        self.media.begin_track(
             &track.title,
             &track.author,
             track.album.as_deref().or(Some(match track.source.as_str() {
@@ -1863,7 +2352,6 @@ impl App {
             Some(track.duration as f64),
             None,
         );
-        self.media.set_playback("playing", 0.0);
 
         let lyrics_open = self.lyrics.open;
         let full_open = self.full_mode_open;
@@ -1965,10 +2453,20 @@ impl App {
     }
 
     fn next_track(&mut self) -> Task<Message> {
+        if self.is_remote_target() {
+            self.remote_client.pending_seek = None;
+            return self.send_remote_command("next", None);
+        }
         self.step_queue(1, false)
     }
 
     fn previous_track(&mut self) -> Task<Message> {
+        if self.is_remote_target() {
+            if self.remote_position_secs() > 3.0 {
+                return self.seek_absolute(0.0);
+            }
+            return self.send_remote_command("prev", None);
+        }
         if self.playback.position > 3.0 {
             return self.seek_absolute(0.0);
         }
@@ -2229,6 +2727,23 @@ impl App {
                     tasks.push(self.ensure_lyrics_loaded(false));
                 }
                 self.sync_remote_server_snapshot();
+                if self.remote_client.connected && self.remote_client.pending_volume_dirty {
+                    let due = self
+                        .remote_client
+                        .last_volume_send
+                        .map(|at| at.elapsed() >= Duration::from_millis(120))
+                        .unwrap_or(true);
+                    if due {
+                        if let Some((volume, _)) = self.remote_client.pending_volume {
+                            self.remote_client.pending_volume_dirty = false;
+                            self.remote_client.last_volume_send = Some(Instant::now());
+                            tasks.push(self.send_remote_command(
+                                "volume",
+                                Some(serde_json::json!(volume.clamp(0.0, 1.0) as f64)),
+                            ));
+                        }
+                    }
+                }
                 if self.remote_client.connected && !self.remote_client.poll_in_flight {
                     let due = self
                         .remote_client
@@ -2257,11 +2772,18 @@ impl App {
                     self.playback.is_playing = snapshot.is_playing;
                 }
                 if !self.seeking && snapshot.position >= 0.0 {
-                    let predicted = self.playback_anchor_position + self.playback_anchor_at.elapsed().as_secs_f64();
-                    let drift = snapshot.position - predicted;
+                    let predicted = crate::ui::lyrics_view::interpolate_position_secs(
+                        self.playback_anchor_position,
+                        self.playback_anchor_at.elapsed().as_secs_f64(),
+                        self.playback.is_playing,
+                        self.playback.duration,
+                    );
                     // Soft drift correction: ignore sub-150ms jitter so the monotonic
                     // clock never snaps backward during normal playback.
-                    if !self.playback.is_playing || drift.abs() > 0.18 || snapshot.position > self.playback.duration.max(0.0) + 0.2 {
+                    if !self.playback.is_playing
+                        || crate::ui::lyrics_view::needs_position_resync(predicted, snapshot.position)
+                        || snapshot.position > self.playback.duration.max(0.0) + 0.2
+                    {
                         self.playback.position = snapshot.position.max(0.0);
                         self.reset_playback_anchor(self.playback.position);
                     }
@@ -2296,10 +2818,12 @@ impl App {
                         if duration > 0.0 {
                             self.playback.duration = duration;
                         }
+                        self.media.set_playback("playing", self.playback.position);
                     }
                     Err(error) => {
                         self.playback.is_playing = false;
                         self.engine_loaded_track_id = None;
+                        self.media.set_playback("paused", self.playback.position);
                         self.toast = Some(format!("Playback error: {error}"));
                     }
                 }
@@ -2520,6 +3044,35 @@ impl App {
                 playlist_id,
                 entry_id,
             } => {
+                if self.is_remote_target() {
+                    let track_id = self
+                        .playlists
+                        .iter()
+                        .find(|p| p.id == playlist_id)
+                        .and_then(|playlist| {
+                            playlist
+                                .entry_ids
+                                .iter()
+                                .zip(playlist.track_ids.iter())
+                                .find(|(entry, _)| *entry == &entry_id)
+                                .map(|(_, track_id)| track_id.clone())
+                                .or_else(|| {
+                                    playlist
+                                        .track_ids
+                                        .get(
+                                            playlist
+                                                .entry_ids
+                                                .iter()
+                                                .position(|entry| entry == &entry_id)
+                                                .unwrap_or(usize::MAX),
+                                        )
+                                        .cloned()
+                                })
+                        });
+                    return track_id
+                        .map(|id| self.remote_play_track_by_id(&id))
+                        .unwrap_or_else(Task::none);
+                }
                 let Some(playlist) = self.playlists.iter().find(|p| p.id == playlist_id).cloned()
                 else {
                     return Task::none();
@@ -2541,6 +3094,12 @@ impl App {
                 self.start_queue_entry(entry)
             }
             Message::PlayPlaylist(playlist_id) => {
+                if self.is_remote_target() {
+                    return self.send_remote_command(
+                        "play_playlist_id",
+                        Some(Value::String(playlist_id)),
+                    );
+                }
                 let Some(playlist) = self.playlists.iter().find(|p| p.id == playlist_id).cloned()
                 else {
                     return Task::none();
@@ -3540,6 +4099,7 @@ impl App {
             Message::DownloadSingleFinished { item_id, result } => {
                 self.download_busy = false;
                 self.downloading_id = None;
+                self.remote_status = None;
                 match result {
                     Ok(track) => {
                         if cfg!(target_os = "android")
@@ -3574,6 +4134,7 @@ impl App {
                             );
                         }
                         self.search_notice = Some(format!("Download failed: {error}"));
+                        self.remote_status = Some(format!("PC download failed: {error}"));
                         Task::none()
                     }
                 }
@@ -3937,9 +4498,52 @@ impl App {
             }
             Message::CloseQueueDrawer => { self.clear_hover_targets(); self.queue_drawer_open=false; self.sync_ui_anim_targets(false); self.anim_targets.insert("drawer".to_string(), 0.0); Task::none() }
             Message::QueueMove { entry_id, direction } => { self.clear_hover_targets(); if let Some(i)=self.queue.iter().position(|e|e.entry_id==entry_id){ let target=if direction<0 {i.saturating_sub(1)} else {(i+1).min(self.queue.len().saturating_sub(1))}; if target!=i { let e=self.queue.remove(i); self.queue.insert(target,e); self.rebuild_play_order(); } } Task::none() }
-            Message::QueueRemove(id) => { self.clear_hover_targets(); self.queue.retain(|e|e.entry_id!=id); self.rebuild_play_order(); Task::none() }
-            Message::QueueClear => { self.clear_hover_targets(); self.queue.clear(); self.play_order.clear(); self.queue_playlist_id=None; self.current_entry_id=None; self.push_toast("Queue cleared.".to_string()); Task::none() }
-            Message::PlayQueueEntry(id) => { if let Some(e)=self.queue.iter().find(|e|e.entry_id==id).cloned(){ self.start_queue_entry(e) } else { Task::none() } }
+            Message::QueueRemove(id) => {
+                self.clear_hover_targets();
+                if self.is_remote_target() {
+                    let index = self
+                        .remote_client
+                        .queue
+                        .iter()
+                        .position(|entry| entry.entry_id == id);
+                    if let Some(index) = index {
+                        self.remote_client.queue.remove(index);
+                        return self.send_remote_command(
+                            "remove_queue_index",
+                            Some(serde_json::json!(index)),
+                        );
+                    }
+                    return Task::none();
+                }
+                self.queue.retain(|e|e.entry_id!=id); self.rebuild_play_order(); Task::none()
+            }
+            Message::QueueClear => {
+                self.clear_hover_targets();
+                if self.is_remote_target() {
+                    self.remote_client.queue.clear();
+                    return self.send_remote_command("clear_queue", None);
+                }
+                self.queue.clear(); self.play_order.clear(); self.queue_playlist_id=None; self.current_entry_id=None; self.push_toast("Queue cleared.".to_string()); Task::none()
+            }
+            Message::PlayQueueEntry(id) => {
+                if self.is_remote_target() {
+                    let track_id = self
+                        .remote_client
+                        .queue
+                        .iter()
+                        .find(|entry| entry.entry_id == id)
+                        .map(|entry| entry.track_id.clone());
+                    return track_id
+                        .map(|id| {
+                            self.send_remote_command(
+                                "play_track_id",
+                                Some(Value::String(id)),
+                            )
+                        })
+                        .unwrap_or_else(Task::none);
+                }
+                if let Some(e)=self.queue.iter().find(|e|e.entry_id==id).cloned(){ self.start_queue_entry(e) } else { Task::none() }
+            }
             Message::PlayNextTrack(id) => self.push_queue_entry(&id,true),
             Message::AddTrackToQueue(id) => self.push_queue_entry(&id,false),
             Message::CycleLibrarySort => { self.library_sort=self.library_sort.next(); self.library_visible_count=100; self.sync_ui_anim_targets(false); self.push_toast(format!("Sorted by {}",self.library_sort.label())); Task::none() }
@@ -3959,6 +4563,11 @@ impl App {
                 Task::none()
             }
             Message::MobileOpenNowPlaying => {
+                if self.is_remote_target() {
+                    self.mobile_now_playing = false;
+                    self.set_anim_target("mobile:nowplaying", 0.0);
+                    return self.update(Message::MobileOpenRemote);
+                }
                 self.mobile_now_playing = true;
                 self.mobile_context_menu = None;
                 self.mobile_dialog = None;
@@ -4027,6 +4636,11 @@ impl App {
                 self.set_anim_target("mobile:notes", value);
                 Task::none()
             }
+            Message::MobilePointerActivity { active } => {
+                self.mobile_lyrics_pointer_active = active;
+                self.mobile_lyrics_pointer_last_at = Some(Instant::now());
+                Task::none()
+            }
             Message::MobileLyricsScrolled {
                 remote,
                 y,
@@ -4034,10 +4648,18 @@ impl App {
                 content_h,
             } => {
                 let now = Instant::now();
-                let programmatic = self
+                let pointer_recent = self.mobile_lyrics_pointer_active
+                    || self
+                        .mobile_lyrics_pointer_last_at
+                        .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(140));
+                let since_programmatic_ms = self
                     .mobile_lyrics_programmatic_at
-                    .map(|at| now.saturating_duration_since(at) < Duration::from_millis(180))
-                    .unwrap_or(false);
+                    .map(|at| now.saturating_duration_since(at).as_millis() as u64);
+                let programmatic = crate::ui::lyrics_view::scroll_is_programmatic(
+                    self.mobile_lyrics_scroll_anim.is_some(),
+                    pointer_recent,
+                    since_programmatic_ms,
+                );
                 if !programmatic {
                     let delta = (y - self.mobile_lyrics_scroll_y).abs();
                     self.mobile_lyrics_scroll_y = y.max(0.0);
@@ -4272,6 +4894,8 @@ impl App {
             }
             Message::MobileCloseRemote => {
                 self.mobile_remote_open = false;
+                self.mobile_queue_open = false;
+                self.set_anim_target("mobile:queue", 0.0);
                 self.mobile_lyrics_scroll_anim = None;
                 self.mobile_lyrics_line = None;
                 self.mobile_lyrics_manual_until = None;
@@ -4357,6 +4981,25 @@ impl App {
                 self.remote_client.connecting = false;
                 match result {
                     Ok(()) => {
+                        // Unified session: switch the single active playback
+                        // target to the PC and stop local phone playback so the
+                        // two devices can never play independently.
+                        let _ = audio_stop_send(&self.audio);
+                        self.play_in_flight = false;
+                        self.engine_loaded_track_id = None;
+                        self.playback.is_playing = false;
+                        self.playback.position = 0.0;
+                        self.playback.ended = false;
+                        self.media.set_playback("stopped", 0.0);
+                        self.playback_target = PlaybackTarget::RemotePc;
+                        self.remote_client.media_track_key = None;
+                        self.remote_upload = None;
+                        self.mobile_now_playing = false;
+                        self.mobile_queue_open = false;
+                        self.set_anim_target("mobile:nowplaying", 0.0);
+                        self.set_anim_target("mobile:queue", 0.0);
+                        #[cfg(target_os = "android")]
+                        crate::android_bridge::set_remote_pc_active(true);
                         self.remote_client.connected = true;
                         self.remote_client.active_address = remote::normalize_base_url(&address);
                         self.remote_client.active_pin = pin;
@@ -4395,6 +5038,9 @@ impl App {
                 }
             }
             Message::RemoteDisconnect => {
+                if self.is_remote_target() {
+                    self.leave_remote_target();
+                }
                 self.remote_client.connected = false;
                 self.remote_client.connecting = false;
                 self.remote_client.snapshot = None;
@@ -4409,6 +5055,8 @@ impl App {
                 self.remote_client.notice = Some("Disconnected from PC. Local playback selected.".to_string());
                 self.remote_client.pending_seek = None;
                 self.remote_client.pending_volume = None;
+                self.mobile_queue_open = false;
+                self.set_anim_target("mobile:queue", 0.0);
                 self.mobile_lyrics_scroll_anim = None;
                 self.mobile_lyrics_line = None;
                 Task::none()
@@ -4479,6 +5127,11 @@ impl App {
                                 }
                             }
                         }
+                        self.remote_client.queue = snapshot.queue.clone();
+                        self.remote_status = snapshot.status.clone();
+                        if self.is_remote_target() {
+                            self.sync_remote_media(&snapshot);
+                        }
                         self.remote_client.snapshot = Some(snapshot);
                         self.remote_client.snapshot_at = Some(now);
                         self.remote_client.error = None;
@@ -4486,6 +5139,9 @@ impl App {
                     }
                     Err(error) => {
                         self.remote_client.connected = false;
+                        if self.is_remote_target() {
+                            self.leave_remote_target();
+                        }
                         self.remote_client.error = Some(error);
                         self.remote_client.snapshot_at = None;
                         Task::none()
@@ -4556,12 +5212,16 @@ impl App {
                     }
                     _ => {}
                 }
-                let address = self.remote_client.active_address.clone();
-                let pin = self.remote_client.active_pin.clone();
-                Task::perform(
-                    async move { remote::send_command(&address, &pin, &command, value).await },
-                    Message::RemoteCommandFinished,
-                )
+                if let Some(snapshot) = self.remote_client.snapshot.as_ref() {
+                    let position = self.remote_position_secs();
+                    self.media.set_playback(
+                        if snapshot.playing { "playing" } else { "paused" },
+                        position,
+                    );
+                    #[cfg(target_os = "android")]
+                    crate::android_bridge::remote_update_volume(snapshot.volume);
+                }
+                self.send_remote_command(&command, value)
             }
             Message::RemoteCommandFinished(result) => {
                 if let Err(error) = result {
@@ -4581,10 +5241,17 @@ impl App {
                 self.mobile_lyrics_scroll_anim = None;
                 self.mobile_lyrics_line = None;
                 self.mobile_lyrics_manual_until = None;
+                let playing = self
+                    .remote_client
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.playing)
+                    .unwrap_or(false);
                 if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
                     snapshot.position_ms = (value.max(0.0) * 1000.0).round() as u64;
                     self.remote_client.snapshot_at = Some(Instant::now());
                 }
+                self.media.seek(value.max(0.0) as f64, playing);
                 let address = self.remote_client.active_address.clone();
                 let pin = self.remote_client.active_pin.clone();
                 Task::perform(
@@ -4606,10 +5273,17 @@ impl App {
                 self.mobile_lyrics_scroll_anim = None;
                 self.mobile_lyrics_line = None;
                 self.mobile_lyrics_manual_until = None;
+                let playing = self
+                    .remote_client
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.playing)
+                    .unwrap_or(false);
                 if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
                     snapshot.position_ms = (seconds.max(0.0) * 1000.0).round() as u64;
                     self.remote_client.snapshot_at = Some(Instant::now());
                 }
+                self.media.seek(seconds.max(0.0) as f64, playing);
                 let address = self.remote_client.active_address.clone();
                 let pin = self.remote_client.active_pin.clone();
                 Task::perform(
@@ -4633,20 +5307,33 @@ impl App {
                 let Some((value, _)) = self.remote_client.pending_volume else {
                     return Task::none();
                 };
-                let address = self.remote_client.active_address.clone();
-                let pin = self.remote_client.active_pin.clone();
-                Task::perform(
-                    async move {
-                        remote::send_command(
-                            &address,
-                            &pin,
-                            "volume",
-                            Some(serde_json::json!(value.clamp(0.0, 1.0) as f64)),
-                        )
-                        .await
-                    },
-                    Message::RemoteCommandFinished,
+                self.remote_client.pending_volume_dirty = false;
+                self.remote_client.last_volume_send = Some(Instant::now());
+                if let Some(snapshot) = self.remote_client.snapshot.as_mut() {
+                    snapshot.volume = value.clamp(0.0, 1.0);
+                }
+                #[cfg(target_os = "android")]
+                crate::android_bridge::remote_update_volume(value.clamp(0.0, 1.0));
+                self.send_remote_command(
+                    "volume",
+                    Some(serde_json::json!(value.clamp(0.0, 1.0) as f64)),
                 )
+            }
+            Message::RemoteUploadFinished { title, result } => {
+                self.remote_upload = None;
+                match result {
+                    Ok(()) => {
+                        self.remote_client.notice = Some(format!("Sent '{title}' to PC."));
+                        self.remote_status = Some(format!("Loading '{title}' on PC…"));
+                        self.remote_client.poll_in_flight = false;
+                        self.remote_client.last_poll = None;
+                    }
+                    Err(error) => {
+                        self.remote_client.error = Some(error.clone());
+                        self.push_toast(format!("PC transfer failed: {error}"));
+                    }
+                }
+                Task::none()
             }
             Message::MobileLongPressStart { key } => {
                 self.mobile_long_press_active = Some(key);
@@ -5018,6 +5705,36 @@ impl App {
                 else {
                     return Task::none();
                 };
+                if self.is_remote_target() {
+                    let address = self.remote_client.active_address.clone();
+                    let pin = self.remote_client.active_pin.clone();
+                    let track_ids: Vec<String> = playlist
+                        .track_ids
+                        .iter()
+                        .filter(|id| self.tracks.iter().any(|track| &track.id == *id))
+                        .cloned()
+                        .collect();
+                    self.push_toast(format!(
+                        "Queued {} on PC.",
+                        count_text_plain(track_ids.len(), "track", "tracks")
+                    ));
+                    return Task::batch(track_ids.into_iter().map(|id| {
+                        let address = address.clone();
+                        let pin = pin.clone();
+                        Task::perform(
+                            async move {
+                                remote::send_command(
+                                    &address,
+                                    &pin,
+                                    "enqueue_id",
+                                    Some(Value::String(id)),
+                                )
+                                .await
+                            },
+                            Message::RemoteCommandFinished,
+                        )
+                    }));
+                }
                 let mut added = 0usize;
                 for track_id in &playlist.track_ids {
                     let Some(track) = self.tracks.iter().find(|t| &t.id == track_id) else {
@@ -5607,6 +6324,46 @@ impl App {
                 self.spawn_library_save()
             }
             RemoteCommand::Volume(volume) => self.set_volume(volume.clamp(0.0, 1.0)),
+            RemoteCommand::PlayTrackId(id) => self.play_track_by_id(&id),
+            RemoteCommand::PlayNextId(id) => self.push_queue_entry(&id, true),
+            RemoteCommand::EnqueueId(id) => self.push_queue_entry(&id, false),
+            RemoteCommand::PlayPlaylistId(id) => self.update(Message::PlayPlaylist(id)),
+            RemoteCommand::RemoveQueueIndex(index) => {
+                if index < self.queue.len() {
+                    self.queue.remove(index);
+                    self.rebuild_play_order();
+                    self.spawn_library_save()
+                } else {
+                    Task::none()
+                }
+            }
+            RemoteCommand::ClearQueue => {
+                self.queue.clear();
+                self.play_order.clear();
+                self.queue_playlist_id = None;
+                self.current_entry_id = None;
+                self.push_toast("Queue cleared from LAN remote.".to_string());
+                self.spawn_library_save()
+            }
+            RemoteCommand::PlayYoutube {
+                id,
+                title,
+                artist,
+                duration_ms,
+                thumbnail,
+            } => self.desktop_play_youtube(id, title, artist, duration_ms, thumbnail),
+            RemoteCommand::PlayLocal {
+                path,
+                track_id,
+                hash,
+                title,
+                artist,
+                album,
+                duration_ms,
+                mode,
+            } => self.desktop_play_local_upload(
+                path, track_id, hash, title, artist, album, duration_ms, mode,
+            ),
         }
     }
 
@@ -5757,6 +6514,49 @@ impl App {
         } else {
             track.as_ref().map(|t| t.duration * 1000).unwrap_or(0)
         };
+        let library_entries: Vec<remote::RemoteLibraryEntry> = self
+            .tracks
+            .iter()
+            .map(|track| remote::RemoteLibraryEntry {
+                id: track.id.clone(),
+                title: track.title.clone(),
+                artist: track.author.clone(),
+                album: track.album.clone(),
+                duration_ms: track.duration.saturating_mul(1000),
+            })
+            .collect();
+        let playlist_entries: Vec<remote::RemotePlaylistEntry> = self
+            .playlists
+            .iter()
+            .map(|playlist| remote::RemotePlaylistEntry {
+                id: playlist.id.clone(),
+                name: playlist.name.clone(),
+                track_ids: playlist.track_ids.clone(),
+            })
+            .collect();
+        let queue_entries: Vec<remote::RemoteQueueEntry> = self
+            .queue
+            .iter()
+            .filter_map(|entry| {
+                let track = self
+                    .tracks
+                    .iter()
+                    .chain(self.transient_tracks.iter())
+                    .find(|track| track.id == entry.track_id)?;
+                Some(remote::RemoteQueueEntry {
+                    entry_id: entry.entry_id.clone(),
+                    track_id: entry.track_id.clone(),
+                    title: track.title.clone(),
+                    artist: track.author.clone(),
+                    duration_ms: track.duration.saturating_mul(1000),
+                })
+            })
+            .collect();
+        self.remote_server.set_catalog(
+            library_entries,
+            playlist_entries,
+            queue_entries.clone(),
+        );
         let snapshot = RemoteSnapshot {
             server_name: "AuroraMP".to_string(),
             version: crate::theme::APP_VERSION.to_string(),
@@ -5780,6 +6580,8 @@ impl App {
             lyrics,
             artwork_rev: if has_artwork { self.remote_artwork_rev } else { 0 },
             updated_ms: now_ms() as u64,
+            status: self.remote_status.clone(),
+            queue: queue_entries,
         };
         self.remote_server.set_snapshot(snapshot);
     }
@@ -6029,6 +6831,12 @@ impl App {
     }
 
     fn download_single_internal(&mut self, item_id: &str) -> Task<Message> {
+        let Some(item) = self.find_search_item(item_id) else {
+            return Task::none();
+        };
+        if self.is_remote_target() {
+            return self.remote_play_youtube_item(&item);
+        }
         if self.download_busy {
             self.push_toast("Another download is already in progress.".to_string());
             return Task::none();
@@ -6040,9 +6848,6 @@ impl App {
             );
             return Task::none();
         }
-        let Some(item) = self.find_search_item(item_id) else {
-            return Task::none();
-        };
         self.download_busy = true;
         self.downloading_id = Some(item.id.clone());
         let paths = self.paths.clone();
@@ -6425,6 +7230,9 @@ impl App {
     fn push_queue_entry(&mut self, id: &str, front: bool) -> Task<Message> {
         self.clear_hover_targets();
         let Some(track)=self.tracks.iter().find(|t| t.id==id).cloned() else { return Task::none(); };
+        if self.is_remote_target() {
+            return self.remote_track_action(track, if front { "next" } else { "enqueue" });
+        }
         let mut eid=format!("manual:{}",track.id); let mut n=1; while self.queue.iter().any(|e| e.entry_id==eid){eid=format!("manual:{}:{n}",track.id);n+=1;}
         let entry=QueueEntry{entry_id:eid,track_id:track.id.clone(),playlist_id:None};
         if front { let pos=self.current_entry_id.as_ref().and_then(|c| self.queue.iter().position(|e| &e.entry_id==c)).map(|i| i+1).unwrap_or(0); self.queue.insert(pos, entry); self.push_toast(format!("Playing '{}' next", track.title)); }
@@ -6432,7 +7240,16 @@ impl App {
         self.rebuild_play_order(); Task::none()
     }
     fn reset_playback_anchor(&mut self, pos: f64) { self.playback_anchor_position=pos.max(0.0); self.playback_anchor_at=Instant::now(); }
-    fn advance_playback_clock(&mut self) { if self.playback.is_playing && !self.seeking { let pos=self.playback_anchor_position+self.playback_anchor_at.elapsed().as_secs_f64(); let max=if self.playback.duration>0.0 {self.playback.duration} else {pos}; self.playback.position=pos.min(max); } }
+    fn advance_playback_clock(&mut self) {
+        if self.playback.is_playing && !self.seeking {
+            self.playback.position = crate::ui::lyrics_view::interpolate_position_secs(
+                self.playback_anchor_position,
+                self.playback_anchor_at.elapsed().as_secs_f64(),
+                true,
+                self.playback.duration,
+            );
+        }
+    }
     pub fn sleep_timer_label(&self)->String { match self.sleep_timer { SleepTimer::Off=>"Off".to_string(), SleepTimer::EndOfTrack=>"End of track".to_string(), SleepTimer::Minutes{minutes,ends_at}=>{ let r=ends_at.saturating_duration_since(Instant::now()).as_secs(); if r>0 {format!("{minutes}m ({}:{:02})",r/60,r%60)} else {format!("{minutes}m")} } } }
     fn import_audio_path_task(&self, raw: String, kind: ImportKind) -> Task<Message> {
         let paths=self.paths.clone(); let existing=self.tracks.clone();
@@ -6574,8 +7391,8 @@ impl App {
         if let Some(anim) = self.mobile_lyrics_scroll_anim {
             if anim.remote == remote_mode && anim.line == active {
                 let elapsed = now.saturating_duration_since(anim.started).as_secs_f32();
-                let t = (elapsed / 0.42).clamp(0.0, 1.0);
-                let y = anim.from + (anim.to - anim.from) * ease_out_cubic(t);
+                let t = (elapsed / crate::ui::lyrics_view::MOBILE_TWEEN_DURATION_SECS).clamp(0.0, 1.0);
+                let y = crate::ui::lyrics_view::mobile_tween_position(anim.from, anim.to, elapsed);
                 if (y - self.mobile_lyrics_scroll_y).abs() > 0.2 || t >= 1.0 {
                     self.mobile_lyrics_scroll_y = y;
                     self.mobile_lyrics_programmatic_at = Some(now);

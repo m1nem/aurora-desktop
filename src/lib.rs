@@ -434,6 +434,12 @@ fn subscription(app: &App) -> Subscription<Message> {
                 None
             }
         }
+        iced::Event::Touch(
+            iced::touch::Event::FingerPressed { .. } | iced::touch::Event::FingerMoved { .. },
+        ) => Some(Message::MobilePointerActivity { active: true }),
+        iced::Event::Touch(
+            iced::touch::Event::FingerLifted { .. } | iced::touch::Event::FingerLost { .. },
+        ) => Some(Message::MobilePointerActivity { active: false }),
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::CursorMoved(position)),
         iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
         iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused(true)),
@@ -447,9 +453,19 @@ fn subscription(app: &App) -> Subscription<Message> {
     ];
     let playing_animation = app.playback.is_playing
         && (app.full_mode_open || app.lyrics.open || (app.settings.visualization_enabled && app.full_mode_open));
+    let remote_playing = app.remote_client.connected
+        && app
+            .remote_client
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.playing)
+            .unwrap_or(false);
     let mobile_animation = cfg!(target_os = "android")
         && app.mobile_active
         && (app.playback.is_playing
+            || remote_playing
+            || app.mobile_lyrics_scroll_anim.is_some()
+            || app.remote_upload.is_some()
             || app.device_audio_scanning
             || app.deps_busy
             || app.search_loading
