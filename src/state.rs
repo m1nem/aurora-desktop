@@ -5218,7 +5218,7 @@ impl App {
             }
             Message::CopyShareLink => {
                 let link = match &self.route {
-                    Route::Track(id) => format!("https://auroramp.vercel.app/track/{}", urlencoding::encode(id)),
+                    Route::Track(id) => format!("https://auroramp.m1nem.dev/track/{}", urlencoding::encode(id)),
                     _ => return Task::none(),
                 };
                 self.share_copied = true;

@@ -8,7 +8,7 @@ use serde_json::Value;
 const LRCLIB_GET: &str = "https://lrclib.net/api/get";
 const LRCLIB_SEARCH: &str = "https://lrclib.net/api/search";
 const LYRICS_OVH: &str = "https://api.lyrics.ovh/v1";
-const USER_AGENT: &str = "AuroraMP/1.0 (desktop; https://auroramp.vercel.app)";
+const USER_AGENT: &str = "AuroraMP/1.0 (desktop; https://auroramp.m1nem.dev)";
 
 fn sha256_hex(input: &str) -> String {
     use sha2::{Digest, Sha256};

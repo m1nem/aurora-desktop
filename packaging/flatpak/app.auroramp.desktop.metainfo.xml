@@ -15,7 +15,7 @@
   <provides>
     <binary>auroramp</binary>
   </provides>
-  <url type="homepage">https://auroramp.vercel.app</url>
+  <url type="homepage">https://auroramp.m1nem.dev</url>
   <url type="bugtracker">https://github.com/m1nem/aurora-desktop/issues</url>
   <url type="vcs-browser">https://github.com/m1nem/aurora-desktop</url>
   <categories>

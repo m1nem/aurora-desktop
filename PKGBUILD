@@ -4,7 +4,7 @@ pkgver=1.8.0
 pkgrel=1
 pkgdesc="Native pure-Rust desktop music player with synced lyrics, visualizer, and local library"
 arch=('x86_64')
-url="https://auroramp.vercel.app"
+url="https://auroramp.m1nem.dev"
 license=('MIT')
 depends=('gcc-libs' 'glibc' 'alsa-lib' 'dbus' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'fontconfig' 'freetype2' 'openssl' 'sqlite' 'xdg-utils')
 makedepends=('rust>=1.88' 'pkgconf' 'perl' 'cmake')

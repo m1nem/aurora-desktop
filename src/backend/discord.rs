@@ -30,7 +30,7 @@ use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use crate::backend::storage::paths::AppPaths;
 
 pub const DEFAULT_CLIENT_ID: &str = "1548485673789423636";
-const APP_ORIGIN: &str = "https://auroramp.vercel.app";
+const APP_ORIGIN: &str = "https://auroramp.m1nem.dev";
 const SMALL_IMAGE_KEY: &str = "auroramp_logo";
 const SMALL_IMAGE_TEXT: &str = "AuroraMP";
 const LARGE_IMAGE_FALLBACK: &str = "aurora_logo";
