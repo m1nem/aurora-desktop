@@ -882,27 +882,31 @@ detect_existing() {
     return 0
   fi
   _local_bin=""
-  if [ -e "$HOME/.local/bin/auroramp" ]; then
+  if [ -e "$HOME/.local/bin/auroramp" ] || [ -L "$HOME/.local/bin/auroramp" ]; then
     _local_bin="$HOME/.local/bin/auroramp"
-  elif [ -e "/usr/local/bin/auroramp" ]; then
+  elif [ -e "/usr/local/bin/auroramp" ] || [ -L "/usr/local/bin/auroramp" ]; then
     _local_bin="/usr/local/bin/auroramp"
   fi
   if [ -n "$_local_bin" ]; then
     INSTALL_VERSION="installed"
     INSTALL_PATH="$_local_bin"
-    if [ -d "$HOME/.local/share/auroramp" ]; then
+    if [ -d "$HOME/.local/share/auroramp" ] || [ -d "/usr/local/share/auroramp" ]; then
       INSTALL_METHOD="tarball"
-    elif [ "$_local_bin" = "$HOME/.local/bin/auroramp" ] && [ -L "$_local_bin" ] && readlink "$_local_bin" 2>/dev/null | grep -q '/\.local/share/auroramp/'; then
+    elif [ -L "$_local_bin" ] && readlink "$_local_bin" 2>/dev/null | grep -q '/auroramp/'; then
       INSTALL_METHOD="tarball"
     else
       INSTALL_METHOD="appimage"
     fi
     return 0
   fi
-  if [ -d "$HOME/.local/share/auroramp" ]; then
+  if [ -d "$HOME/.local/share/auroramp" ] || [ -d "/usr/local/share/auroramp" ]; then
     INSTALL_METHOD="tarball"
     INSTALL_VERSION="installed"
-    INSTALL_PATH="$HOME/.local/share/auroramp"
+    if [ -d "$HOME/.local/share/auroramp" ]; then
+      INSTALL_PATH="$HOME/.local/share/auroramp"
+    else
+      INSTALL_PATH="/usr/local/share/auroramp"
+    fi
   fi
 }
 
@@ -916,6 +920,7 @@ privilege_label() {
 
 planned_action() {
   _ver="$RELEASE_VERSION"
+  set_local_prefix
   _pacman_yes=""
   if [ "$ASSUME_YES" = "1" ]; then
     _pacman_yes=" --noconfirm"
@@ -953,10 +958,10 @@ planned_action() {
       printf 'Download and verify %s, then install/reinstall app.auroramp.desktop with flatpak --user' "$ASSET_NAME"
       ;;
     appimage)
-      printf 'Download and verify %s, install executable to %s/auroramp, and add a desktop entry' "$ASSET_NAME" "${HOME}/.local/bin"
+      printf 'Download and verify %s, install executable to %s/auroramp, and add a desktop entry' "$ASSET_NAME" "$LOCAL_BIN_DIR"
       ;;
     tarball)
-      printf 'Download and verify %s, extract into %s/.local/share/auroramp with staging swap, and link ~/.local/bin/auroramp' "$ASSET_NAME" "$HOME"
+      printf 'Download and verify %s, extract into %s/auroramp with staging swap, and link %s/auroramp' "$ASSET_NAME" "$LOCAL_SHARE_DIR" "$LOCAL_BIN_DIR"
       ;;
     dmg)
       printf 'Download and verify %s, mount it read-only, then copy AuroraMP.app to /Applications (or ~/Applications)' "$ASSET_NAME"
@@ -974,6 +979,11 @@ print_dry_run() {
     note "Distro: $DISTRO_NAME (ID=${DISTRO_ID:-unknown}${DISTRO_LIKE:+; ID_LIKE=$DISTRO_LIKE})"
     note "Init system: $INIT_SYSTEM (no daemon or service setup required)"
     note "Package manager/tool: ${PKG_TOOL:-unknown} (method: $EFFECTIVE_METHOD${METHOD_REASON:+; $METHOD_REASON})"
+    if [ "$LIBC" = "musl" ]; then
+      note "Libc: musl (prebuilt binaries target glibc; Flatpak is recommended when available)"
+    elif [ "$IS_NIXOS" = "1" ]; then
+      note "NixOS detected (Flatpak is recommended when available)"
+    fi
     note "Privilege escalation: $(privilege_label)"
   else
     note "Install method: $EFFECTIVE_METHOD ($ARCH_KIND)"
@@ -1005,7 +1015,7 @@ print_uninstall_dry_run() {
     note "No existing AuroraMP installation detected."
   else
     note "Detected install: $INSTALL_METHOD ($INSTALL_VERSION) at $INSTALL_PATH"
-    note "Planned action: remove the AuroraMP program/package using $INSTALL_METHOD"
+    note "Planned action: $(planned_uninstall)"
     note "User library, playlists, settings, and cover cache data will be preserved."
   fi
   info "Dry-run complete; nothing was changed."
@@ -1242,8 +1252,333 @@ install_rpm() {
   info "AuroraMP $RELEASE_TAG installed."
 }
 
+set_local_prefix() {
+  if [ "$IS_ROOT" = "1" ]; then
+    LOCAL_BIN_DIR="/usr/local/bin"
+    LOCAL_SHARE_DIR="/usr/local/share"
+  else
+    LOCAL_BIN_DIR="$HOME/.local/bin"
+    LOCAL_SHARE_DIR="$HOME/.local/share"
+  fi
+  LOCAL_APPS_DIR="$LOCAL_SHARE_DIR/applications"
+  LOCAL_ICON_BASE="$LOCAL_SHARE_DIR/icons/hicolor"
+  LOCAL_ICON_SCALABLE="$LOCAL_ICON_BASE/scalable/apps"
+  LOCAL_ICON_PNG="$LOCAL_ICON_BASE/256x256/apps"
+}
+
+refresh_desktop_caches() {
+  if have update-desktop-database && [ -d "$LOCAL_APPS_DIR" ]; then
+    update-desktop-database "$LOCAL_APPS_DIR" >/dev/null 2>&1 || true
+  fi
+  if have gtk-update-icon-cache && [ -d "$LOCAL_ICON_BASE" ]; then
+    gtk-update-icon-cache -q -t "$LOCAL_ICON_BASE" >/dev/null 2>&1 || true
+  fi
+}
+
+write_local_desktop_entry() {
+  _marker=$1
+  _entry="$LOCAL_APPS_DIR/app.auroramp.desktop.desktop"
+  mkdir -p "$LOCAL_APPS_DIR"
+  cat > "$_entry" <<EOF
+[Desktop Entry]
+Type=Application
+Name=AuroraMP
+GenericName=Music Player
+Comment=Local-first pure-Rust music player
+Exec="$LOCAL_BIN_DIR/auroramp" %U
+Icon=app.auroramp.desktop
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/mp4;audio/aac;audio/opus;audio/webm;
+StartupWMClass=app.auroramp.desktop
+X-AuroraMP-Installer=$_marker
+EOF
+  chmod 644 "$_entry" 2>/dev/null || true
+}
+
+install_flatpak() {
+  fetch_asset
+  if ! check_same_version; then
+    return 0
+  fi
+  confirm_action "Install AuroraMP $RELEASE_TAG with Flatpak (user installation)?"
+  info "Installing $ASSET_NAME with Flatpak..."
+  if ! flatpak install --user --reinstall -y "$DOWNLOADED_FILE"; then
+    die "Flatpak installation failed."
+  fi
+  info "AuroraMP $RELEASE_TAG installed with Flatpak (app.auroramp.desktop)."
+}
+
+install_appimage() {
+  fetch_asset
+  if ! check_same_version; then
+    return 0
+  fi
+  set_local_prefix
+  confirm_action "Install AuroraMP $RELEASE_TAG as an AppImage to $LOCAL_BIN_DIR/auroramp?"
+  mkdir -p "$LOCAL_BIN_DIR" "$LOCAL_APPS_DIR"
+  _tmp="$LOCAL_BIN_DIR/.auroramp.tmp.$$"
+  cp "$DOWNLOADED_FILE" "$_tmp"
+  chmod 755 "$_tmp"
+  mv -f "$_tmp" "$LOCAL_BIN_DIR/auroramp"
+  if [ ! -f "$LOCAL_APPS_DIR/app.auroramp.desktop.desktop" ]; then
+    write_local_desktop_entry appimage
+  else
+    info "Keeping existing desktop entry: $LOCAL_APPS_DIR/app.auroramp.desktop.desktop"
+  fi
+  refresh_desktop_caches
+  info "Installed AuroraMP $RELEASE_TAG to $LOCAL_BIN_DIR/auroramp"
+  case ":${PATH:-}:" in
+    *":$LOCAL_BIN_DIR:"*) ;;
+    *) warn "$LOCAL_BIN_DIR is not in your PATH. Add it to PATH or run $LOCAL_BIN_DIR/auroramp directly." ;;
+  esac
+  _fuse_ok=0
+  if have fusermount || have fusermount3; then
+    _fuse_ok=1
+  fi
+  if [ "$_fuse_ok" = "0" ] && have ldconfig && ldconfig -p 2>/dev/null | grep -q 'libfuse\.so\.2'; then
+    _fuse_ok=1
+  fi
+  if [ "$_fuse_ok" = "0" ]; then
+    for _fuse_path in /usr/lib/libfuse.so.2 /usr/lib64/libfuse.so.2 /lib/x86_64-linux-gnu/libfuse.so.2 /usr/lib/x86_64-linux-gnu/libfuse.so.2; do
+      if [ -e "$_fuse_path" ]; then
+        _fuse_ok=1
+        break
+      fi
+    done
+  fi
+  if [ "$_fuse_ok" = "0" ]; then
+    warn "FUSE/libfuse2 was not detected. If the AppImage fails to mount, install libfuse2 (or fuse2), or run: $LOCAL_BIN_DIR/auroramp --appimage-extract-and-run"
+  fi
+}
+
+install_tarball() {
+  fetch_asset
+  if ! check_same_version; then
+    return 0
+  fi
+  set_local_prefix
+  confirm_action "Install AuroraMP $RELEASE_TAG from the portable tarball into $LOCAL_SHARE_DIR/auroramp?"
+  mkdir -p "$LOCAL_SHARE_DIR" "$LOCAL_BIN_DIR" "$LOCAL_APPS_DIR"
+  _stage=$(mktemp -d "$LOCAL_SHARE_DIR/.auroramp-stage.XXXXXX")
+  if ! tar -xzf "$DOWNLOADED_FILE" -C "$_stage"; then
+    rm -rf "$_stage"
+    die "Could not extract $ASSET_NAME."
+  fi
+  _root=""
+  for _cand in "$_stage/auroramp-linux-x86_64" "$_stage/auroramp" "$_stage"; do
+    if [ -x "$_cand/auroramp" ]; then
+      _root="$_cand"
+      break
+    fi
+  done
+  if [ -z "$_root" ]; then
+    _found=$(find "$_stage" -maxdepth 3 -type f -name auroramp -perm -111 2>/dev/null | head -n 1 || true)
+    if [ -n "$_found" ]; then
+      _root=$(dirname "$_found")
+    fi
+  fi
+  if [ -z "$_root" ] || [ ! -x "$_root/auroramp" ]; then
+    rm -rf "$_stage"
+    die "The extracted tarball does not contain an executable auroramp binary."
+  fi
+  _target="$LOCAL_SHARE_DIR/auroramp"
+  _old="$LOCAL_SHARE_DIR/.auroramp-old.$$"
+  rm -rf "$_old"
+  if [ -e "$_target" ] || [ -L "$_target" ]; then
+    mv "$_target" "$_old"
+  fi
+  if ! mv "$_root" "$_target"; then
+    if [ -e "$_old" ] || [ -L "$_old" ]; then
+      mv "$_old" "$_target" 2>/dev/null || true
+    fi
+    rm -rf "$_stage"
+    die "Could not move the new AuroraMP files into $_target; the previous installation was restored."
+  fi
+  rm -rf "$_old" "$_stage"
+  ln -sf "$_target/auroramp" "$LOCAL_BIN_DIR/auroramp"
+  if [ -f "$_target/assets/icons/logo.svg" ]; then
+    mkdir -p "$LOCAL_ICON_SCALABLE"
+    cp "$_target/assets/icons/logo.svg" "$LOCAL_ICON_SCALABLE/app.auroramp.desktop.svg"
+  fi
+  if [ -f "$_target/assets/icons/icon.png" ]; then
+    mkdir -p "$LOCAL_ICON_PNG"
+    cp "$_target/assets/icons/icon.png" "$LOCAL_ICON_PNG/app.auroramp.desktop.png"
+  fi
+  if [ ! -f "$LOCAL_APPS_DIR/app.auroramp.desktop.desktop" ] || grep -q '^X-AuroraMP-Installer=' "$LOCAL_APPS_DIR/app.auroramp.desktop.desktop" 2>/dev/null; then
+    write_local_desktop_entry tarball
+  else
+    info "Keeping existing desktop entry: $LOCAL_APPS_DIR/app.auroramp.desktop.desktop"
+  fi
+  refresh_desktop_caches
+  info "Installed AuroraMP $RELEASE_TAG to $_target (linked at $LOCAL_BIN_DIR/auroramp)"
+  case ":${PATH:-}:" in
+    *":$LOCAL_BIN_DIR:"*) ;;
+    *) warn "$LOCAL_BIN_DIR is not in your PATH. Add it to PATH or run $LOCAL_BIN_DIR/auroramp directly." ;;
+  esac
+}
+
+planned_uninstall() {
+  set_local_prefix
+  _yes_suffix=""
+  if [ "$ASSUME_YES" = "1" ]; then
+    _yes_suffix=" --noconfirm"
+  fi
+  case "$INSTALL_METHOD" in
+    pacman)
+      printf 'pacman -R%s auroramp (user data preserved)' "$_yes_suffix"
+      ;;
+    deb)
+      if [ "$PKG_TOOL" = "apt-get" ]; then
+        if [ "$ASSUME_YES" = "1" ]; then
+          printf 'apt-get remove -y auroramp (user data preserved)'
+        else
+          printf 'apt-get remove auroramp (user data preserved)'
+        fi
+      else
+        printf 'dpkg -r auroramp (user data preserved)'
+      fi
+      ;;
+    rpm-ostree)
+      printf 'rpm-ostree uninstall auroramp (reboot required; user data preserved)'
+      ;;
+    rpm)
+      case "$PKG_TOOL" in
+        zypper)
+          if [ "$ASSUME_YES" = "1" ]; then
+            printf 'zypper --non-interactive remove auroramp (user data preserved)'
+          else
+            printf 'zypper remove auroramp (user data preserved)'
+          fi
+          ;;
+        *)
+          if [ "$ASSUME_YES" = "1" ]; then
+            printf '%s remove -y auroramp (user data preserved)' "${PKG_TOOL:-rpm}"
+          else
+            printf '%s remove auroramp (user data preserved)' "${PKG_TOOL:-rpm}"
+          fi
+          ;;
+      esac
+      ;;
+    flatpak)
+      printf 'flatpak uninstall --user -y app.auroramp.desktop (user data preserved)'
+      ;;
+    appimage)
+      printf 'remove %s and the local AuroraMP desktop entry (user data preserved)' "${INSTALL_PATH:-$LOCAL_BIN_DIR/auroramp}"
+      ;;
+    tarball)
+      printf 'remove %s/auroramp, the %s/auroramp symlink, and local desktop/icon entries (user data preserved)' "$LOCAL_SHARE_DIR" "$LOCAL_BIN_DIR"
+      ;;
+    dmg)
+      printf 'remove %s (user data preserved)' "${INSTALL_PATH:-/Applications/AuroraMP.app}"
+      ;;
+    *)
+      printf 'remove the AuroraMP installation (%s)' "$INSTALL_METHOD"
+      ;;
+  esac
+}
+
+remove_path() {
+  _path=$1
+  if [ -e "$_path" ] || [ -L "$_path" ]; then
+    _parent=$(dirname "$_path")
+    if [ -w "$_parent" ]; then
+      rm -rf "$_path"
+    else
+      run_priv rm -rf "$_path"
+    fi
+  fi
+}
+
 uninstall_existing() {
-  die "Uninstall support is not implemented in this build of install.sh yet (use --dry-run)."
+  if [ -z "$INSTALL_METHOD" ]; then
+    info "No existing AuroraMP installation detected; nothing to uninstall."
+    return 0
+  fi
+  require_confirm "Uninstall AuroraMP ($INSTALL_METHOD $INSTALL_VERSION)? User data will be preserved."
+  info "Uninstalling AuroraMP ($INSTALL_METHOD)..."
+  case "$INSTALL_METHOD" in
+    pacman)
+      if [ "$ASSUME_YES" = "1" ]; then
+        run_priv pacman -R --noconfirm auroramp
+      else
+        run_priv pacman -R auroramp
+      fi
+      ;;
+    deb)
+      if [ "$PKG_TOOL" = "apt-get" ]; then
+        if [ "$ASSUME_YES" = "1" ]; then
+          run_priv apt-get remove -y auroramp
+        else
+          run_priv apt-get remove auroramp
+        fi
+      elif have dpkg; then
+        run_priv dpkg -r auroramp
+      else
+        die "Cannot remove the Debian package: neither apt-get nor dpkg is installed."
+      fi
+      ;;
+    rpm-ostree)
+      run_priv rpm-ostree uninstall auroramp
+      info "rpm-ostree deployment updated. Reboot to complete removal; 'rpm-ostree apply-live' may apply it without a reboot when supported."
+      ;;
+    rpm)
+      if [ "$PKG_TOOL" = "zypper" ]; then
+        if [ "$ASSUME_YES" = "1" ]; then
+          run_priv zypper --non-interactive remove auroramp
+        else
+          run_priv zypper remove auroramp
+        fi
+      elif [ -n "$PKG_TOOL" ]; then
+        if [ "$ASSUME_YES" = "1" ]; then
+          run_priv "$PKG_TOOL" remove -y auroramp
+        else
+          run_priv "$PKG_TOOL" remove auroramp
+        fi
+      else
+        die "Cannot remove the RPM package: no dnf, yum, or zypper command is available."
+      fi
+      ;;
+    flatpak)
+      flatpak uninstall --user -y app.auroramp.desktop
+      ;;
+    appimage|tarball)
+      set_local_prefix
+      _share_root="$LOCAL_SHARE_DIR"
+      _bin_root="$LOCAL_BIN_DIR"
+      case "$INSTALL_PATH" in
+        /usr/local/*)
+          _share_root="/usr/local/share"
+          _bin_root="/usr/local/bin"
+          ;;
+      esac
+      if [ "$INSTALL_METHOD" = "tarball" ]; then
+        remove_path "$_share_root/auroramp"
+        remove_path "/usr/local/share/auroramp"
+      fi
+      remove_path "$_bin_root/auroramp"
+      remove_path "$HOME/.local/bin/auroramp"
+      remove_path "/usr/local/bin/auroramp"
+      for _dir in "$HOME/.local/share/applications" "/usr/local/share/applications"; do
+        _entry="$_dir/app.auroramp.desktop.desktop"
+        if [ -f "$_entry" ] && grep -q '^X-AuroraMP-Installer=' "$_entry" 2>/dev/null; then
+          remove_path "$_entry"
+        fi
+      done
+      for _icon_dir in "$_share_root/icons/hicolor/scalable/apps" "$_share_root/icons/hicolor/256x256/apps" "$HOME/.local/share/icons/hicolor/scalable/apps" "$HOME/.local/share/icons/hicolor/256x256/apps" "/usr/local/share/icons/hicolor/scalable/apps" "/usr/local/share/icons/hicolor/256x256/apps"; do
+        remove_path "$_icon_dir/app.auroramp.desktop.svg"
+        remove_path "$_icon_dir/app.auroramp.desktop.png"
+      done
+      refresh_desktop_caches
+      ;;
+    dmg)
+      remove_path "$INSTALL_PATH"
+      ;;
+    *)
+      die "Unsupported uninstall method: $INSTALL_METHOD"
+      ;;
+  esac
+  info "AuroraMP uninstalled. User library, playlists, settings, and cover cache data were preserved."
 }
 
 install_selected() {
@@ -1252,9 +1587,9 @@ install_selected() {
     deb) install_deb ;;
     rpm-ostree) install_rpm_ostree ;;
     rpm) install_rpm ;;
-    flatpak|appimage|tarball)
-      die "Fallback method '$EFFECTIVE_METHOD' is not implemented in this build of install.sh yet; use --dry-run."
-      ;;
+    flatpak) install_flatpak ;;
+    appimage) install_appimage ;;
+    tarball) install_tarball ;;
     dmg)
       die "macOS DMG installation is not implemented in this build of install.sh yet; use --dry-run."
       ;;
@@ -1298,6 +1633,13 @@ main() {
   if [ "$DRY_RUN" = "1" ]; then
     print_dry_run
     return 0
+  fi
+  if [ "$OS" = "Linux" ] && [ "$EFFECTIVE_METHOD" != "appimage" ] && [ "$EFFECTIVE_METHOD" != "tarball" ]; then
+    if [ "$LIBC" = "musl" ]; then
+      warn "musl-based Linux detected: AuroraMP's prebuilt Linux binary targets glibc. Flatpak is recommended when available."
+    elif [ "$IS_NIXOS" = "1" ]; then
+      warn "NixOS detected: Flatpak is recommended when available; direct glibc binaries may require compatibility setup."
+    fi
   fi
   install_selected
 }
