@@ -48,6 +48,8 @@ DOWNLOADED_FILE=""
 INSTALL_METHOD=""
 INSTALL_VERSION=""
 INSTALL_PATH=""
+ACTION_CONFIRMED=0
+SAME_VERSION=0
 
 usage() {
   cat <<'EOF'
@@ -1009,12 +1011,257 @@ print_uninstall_dry_run() {
   info "Dry-run complete; nothing was changed."
 }
 
+run_priv() {
+  if [ "$IS_ROOT" = "1" ]; then
+    "$@"
+  elif [ "$PRIV_TOOL" = "sudo" ]; then
+    sudo "$@"
+  elif [ "$PRIV_TOOL" = "doas" ]; then
+    doas "$@"
+  else
+    die "Root privileges are required, but neither sudo nor doas is installed. Rerun as root, or use --method appimage, --method tarball, or flatpak --user on Linux."
+  fi
+}
+
+fetch_asset() {
+  DOWNLOADED_FILE="$STAGING_DIR/$ASSET_NAME"
+  info "Downloading $ASSET_URL"
+  download_file "$ASSET_URL" "$DOWNLOADED_FILE" || die "Download failed: $ASSET_URL"
+  [ -s "$DOWNLOADED_FILE" ] || die "Downloaded file is empty: $ASSET_NAME"
+  verify_checksum "$DOWNLOADED_FILE" "$ASSET_NAME"
+}
+
+version_matches() {
+  _installed=$1
+  _target=$2
+  _installed=${_installed#*:}
+  _installed_base=${_installed%%-*}
+  [ "$_installed_base" = "$_target" ]
+}
+
+confirm_action() {
+  _message=$1
+  if [ "$ACTION_CONFIRMED" = "1" ] || [ "$ASSUME_YES" = "1" ]; then
+    return 0
+  fi
+  require_confirm "$_message"
+  ACTION_CONFIRMED=1
+}
+
+check_same_version() {
+  SAME_VERSION=0
+  if [ "$INSTALL_METHOD" != "$EFFECTIVE_METHOD" ]; then
+    return 0
+  fi
+  if ! version_matches "$INSTALL_VERSION" "$RELEASE_VERSION"; then
+    return 0
+  fi
+  SAME_VERSION=1
+  warn "AuroraMP $INSTALL_VERSION is already installed and matches target $RELEASE_TAG."
+  if [ "$ASSUME_YES" = "1" ]; then
+    return 0
+  fi
+  if [ "$HAS_INTERACTIVE" = "1" ]; then
+    if confirm "Reinstall AuroraMP $RELEASE_TAG?"; then
+      ACTION_CONFIRMED=1
+      return 0
+    fi
+    info "Keeping the existing installation."
+    return 1
+  fi
+  info "Skipping reinstall (non-interactive; pass --yes to reinstall)."
+  return 1
+}
+
+install_pacman() {
+  fetch_asset
+  if ! check_same_version; then
+    return 0
+  fi
+  confirm_action "Install AuroraMP $RELEASE_TAG with pacman -U?"
+  info "Installing $ASSET_NAME with pacman -U..."
+  if [ "$ASSUME_YES" = "1" ]; then
+    run_priv pacman -U --noconfirm "$DOWNLOADED_FILE"
+  else
+    run_priv pacman -U "$DOWNLOADED_FILE"
+  fi
+  info "AuroraMP $RELEASE_TAG installed."
+}
+
+apt_install_file() {
+  _reinstall=$1
+  if [ "$ASSUME_YES" = "1" ] && [ "$_reinstall" = "1" ]; then
+    run_priv apt-get install -y --reinstall "$DOWNLOADED_FILE"
+  elif [ "$ASSUME_YES" = "1" ]; then
+    run_priv apt-get install -y "$DOWNLOADED_FILE"
+  elif [ "$_reinstall" = "1" ]; then
+    run_priv apt-get install --reinstall "$DOWNLOADED_FILE"
+  else
+    run_priv apt-get install "$DOWNLOADED_FILE"
+  fi
+}
+
+deb_fallback() {
+  if ! have dpkg; then
+    die "apt-get could not install the local .deb directly and dpkg is not installed."
+  fi
+  warn "apt-get could not install the local .deb directly; trying dpkg -i followed by apt-get install -f."
+  if ! run_priv dpkg -i "$DOWNLOADED_FILE"; then
+    warn "dpkg -i reported dependency or setup errors; repairing with apt-get install -f."
+  fi
+  if [ "$ASSUME_YES" = "1" ]; then
+    run_priv apt-get install -y -f
+  else
+    run_priv apt-get install -f
+  fi
+  if have dpkg-query; then
+    _deb_status=$(dpkg-query -W -f='${Status}\n' auroramp 2>/dev/null || true)
+    case "$_deb_status" in
+      *"install ok installed"*) ;;
+      *) die "dpkg fallback did not finish installing auroramp." ;;
+    esac
+  fi
+}
+
+install_deb() {
+  fetch_asset
+  if ! check_same_version; then
+    return 0
+  fi
+  confirm_action "Install AuroraMP $RELEASE_TAG with $PKG_TOOL?"
+  if [ "$PKG_TOOL" = "apt-get" ]; then
+    info "Installing $ASSET_NAME with apt-get..."
+    if [ "$SAME_VERSION" = "1" ]; then
+      if ! apt_install_file 1; then
+        deb_fallback
+      fi
+    else
+      if ! apt_install_file 0; then
+        deb_fallback
+      fi
+    fi
+  else
+    info "Installing $ASSET_NAME with dpkg -i..."
+    if ! run_priv dpkg -i "$DOWNLOADED_FILE"; then
+      die "dpkg -i failed; install apt-get or resolve package dependencies manually."
+    fi
+  fi
+  info "AuroraMP $RELEASE_TAG installed."
+}
+
+install_rpm_ostree() {
+  fetch_asset
+  if ! check_same_version; then
+    return 0
+  fi
+  _old_pkg=""
+  if have rpm && rpm -q auroramp >/dev/null 2>&1; then
+    _old_pkg="auroramp"
+  fi
+  if [ -n "$_old_pkg" ]; then
+    confirm_action "Download is complete. Remove existing auroramp and install $RELEASE_TAG with rpm-ostree? A reboot will be required."
+    info "Replacing existing auroramp via rpm-ostree (new RPM already downloaded and verified)."
+    _atomic_supported=0
+    if rpm-ostree uninstall --help 2>&1 | grep -q -- '--install'; then
+      _atomic_supported=1
+    fi
+    if [ "$_atomic_supported" = "1" ]; then
+      info "Running atomic rpm-ostree uninstall auroramp --install..."
+      run_priv rpm-ostree uninstall auroramp --install "$DOWNLOADED_FILE"
+    else
+      info "Removing old auroramp with rpm-ostree uninstall..."
+      run_priv rpm-ostree uninstall auroramp
+      info "Installing new RPM with rpm-ostree install..."
+      run_priv rpm-ostree install "$DOWNLOADED_FILE"
+    fi
+  else
+    confirm_action "Install AuroraMP $RELEASE_TAG with rpm-ostree? A reboot will be required."
+    info "Installing $ASSET_NAME with rpm-ostree install..."
+    run_priv rpm-ostree install "$DOWNLOADED_FILE"
+  fi
+  info "rpm-ostree deployment staged. Reboot to activate AuroraMP $RELEASE_TAG."
+  info "Optional hint: 'rpm-ostree apply-live' may apply changes without a reboot when supported."
+}
+
+install_rpm() {
+  fetch_asset
+  if ! check_same_version; then
+    return 0
+  fi
+  _old_pkg=""
+  if have rpm && rpm -q auroramp >/dev/null 2>&1; then
+    _old_pkg="auroramp"
+  fi
+  if [ -n "$_old_pkg" ]; then
+    confirm_action "Download is complete. Remove existing auroramp with $PKG_TOOL, then install $RELEASE_TAG?"
+    info "Removing old auroramp with $PKG_TOOL..."
+    if [ "$PKG_TOOL" = "zypper" ]; then
+      if [ "$ASSUME_YES" = "1" ]; then
+        run_priv zypper --non-interactive remove auroramp
+      else
+        run_priv zypper remove auroramp
+      fi
+    else
+      if [ "$ASSUME_YES" = "1" ]; then
+        run_priv "$PKG_TOOL" remove -y auroramp
+      else
+        run_priv "$PKG_TOOL" remove auroramp
+      fi
+    fi
+    info "Installing $ASSET_NAME with $PKG_TOOL..."
+    if [ "$PKG_TOOL" = "zypper" ]; then
+      if [ "$ASSUME_YES" = "1" ]; then
+        run_priv zypper --non-interactive install "$DOWNLOADED_FILE"
+      else
+        run_priv zypper install "$DOWNLOADED_FILE"
+      fi
+    else
+      if [ "$ASSUME_YES" = "1" ]; then
+        run_priv "$PKG_TOOL" install -y "$DOWNLOADED_FILE"
+      else
+        run_priv "$PKG_TOOL" install "$DOWNLOADED_FILE"
+      fi
+    fi
+  else
+    confirm_action "Install AuroraMP $RELEASE_TAG with $PKG_TOOL?"
+    info "Installing $ASSET_NAME with $PKG_TOOL..."
+    if [ "$PKG_TOOL" = "zypper" ]; then
+      if [ "$ASSUME_YES" = "1" ]; then
+        run_priv zypper --non-interactive install "$DOWNLOADED_FILE"
+      else
+        run_priv zypper install "$DOWNLOADED_FILE"
+      fi
+    else
+      if [ "$ASSUME_YES" = "1" ]; then
+        run_priv "$PKG_TOOL" install -y "$DOWNLOADED_FILE"
+      else
+        run_priv "$PKG_TOOL" install "$DOWNLOADED_FILE"
+      fi
+    fi
+  fi
+  info "AuroraMP $RELEASE_TAG installed."
+}
+
 uninstall_existing() {
   die "Uninstall support is not implemented in this build of install.sh yet (use --dry-run)."
 }
 
 install_selected() {
-  die "Installer actions are not implemented in this build of install.sh yet (use --dry-run)."
+  case "$EFFECTIVE_METHOD" in
+    pacman) install_pacman ;;
+    deb) install_deb ;;
+    rpm-ostree) install_rpm_ostree ;;
+    rpm) install_rpm ;;
+    flatpak|appimage|tarball)
+      die "Fallback method '$EFFECTIVE_METHOD' is not implemented in this build of install.sh yet; use --dry-run."
+      ;;
+    dmg)
+      die "macOS DMG installation is not implemented in this build of install.sh yet; use --dry-run."
+      ;;
+    *)
+      die "Unsupported installation method: $EFFECTIVE_METHOD"
+      ;;
+  esac
 }
 
 main() {
