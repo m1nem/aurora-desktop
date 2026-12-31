@@ -15,6 +15,16 @@ on:
         required: false
         type: boolean
         default: false
+      android_only:
+        description: 'Run only the Android build job'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Existing release tag to attach Android APKs to when android_only is true'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -25,7 +35,7 @@ concurrency:
 
 jobs:
   prepare-release:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -49,7 +59,7 @@ jobs:
 
   android:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.android_only) || (needs.prepare-release.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.windows_only))) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -66,13 +76,30 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - uses: android-actions/setup-android@v3
-      - name: Install Android SDK platform, build-tools and NDK
+      - name: Configure preinstalled Android SDK
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          ANDROID_HOME="/usr/local/lib/android/sdk"
+          ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export ANDROID_HOME ANDROID_SDK_ROOT
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager -perm -111 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          test -x "$SDKMANAGER"
+          SDKMANAGER_DIR="$(dirname "$SDKMANAGER")"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"
+          {
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$SDKMANAGER_DIR"
+            echo "$ANDROID_HOME/platform-tools"
+          } >> "$GITHUB_PATH"
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --version 4.1.2 --locked
       - name: Build Rust native libraries for arm64-v8a and armeabi-v7a
@@ -108,12 +135,24 @@ jobs:
           else
             echo "::warning::Android release signing secrets are not configured (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Falling back to a debug-signed release APK; uninstall debug-signed APKs before installing a future release-signed build because signing keys do not match for in-place upgrades."
           fi
+      - name: Resolve Android release version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          ANDROID_ONLY: ${{ inputs.android_only }}
+        run: |
+          set -euo pipefail
+          TAG=""
+          if [ "$ANDROID_ONLY" = "true" ]; then
+            TAG="$RELEASE_TAG"
+          fi
+          if [ -z "$TAG" ]; then TAG="$INPUT_TAG"; fi
+          if [ -z "$TAG" ]; then TAG="$GITHUB_REF_NAME"; fi
+          echo "AURORA_ANDROID_VERSION=${TAG#v}" >> "$GITHUB_ENV"
       - name: Build per-ABI release APKs
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="$GITHUB_REF_NAME"; fi
-          VER="${TAG#v}"
+          VER="$AURORA_ANDROID_VERSION"
           export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           mkdir -p dist
@@ -125,9 +164,7 @@ jobs:
       - name: Verify Android APK policy and ABI contents
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="$GITHUB_REF_NAME"; fi
-          VER="${TAG#v}"
+          VER="$AURORA_ANDROID_VERSION"
           python3 - "$VER" <<'PY'
           import pathlib, re, sys, zipfile
           ver = sys.argv[1]
@@ -145,15 +182,40 @@ jobs:
                   assert py, f"{apk} missing embedded Python runtime for {abi}"
               print(f"{apk.name}: 0 yt-dlp/ffmpeg entries, lib/{abi}/libaurora_native.so present")
           PY
+      - name: Upload Android APK workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuroraMP-android-apks
+          path: dist/AuroraMP-*-android-*.apk
+          if-no-files-found: error
       - name: Upload Android APKs to GitHub Release
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: dist/AuroraMP-*-android-*.apk
+      - name: Attach Android APKs to existing release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.android_only && inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VER="$AURORA_ANDROID_VERSION"
+          ARM64_APK="dist/AuroraMP-${VER}-android-arm64-v8a.apk"
+          ARMV7_APK="dist/AuroraMP-${VER}-android-armeabi-v7a.apk"
+          test -f "$ARM64_APK"
+          test -f "$ARMV7_APK"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ARM64_APK" "$ARMV7_APK" --clobber
+            echo "Uploaded both Android APKs to release $RELEASE_TAG."
+          else
+            echo "::notice::GitHub Release '$RELEASE_TAG' does not exist yet; leaving both APKs as workflow artifacts without failing."
+          fi
 
   linux-x86_64:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -250,7 +312,7 @@ jobs:
 
   arch-x86_64:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -302,7 +364,7 @@ jobs:
 
   flatpak-x86_64:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -387,7 +449,7 @@ jobs:
 
   windows-x86_64:
     needs: prepare-release
-    if: ${{ !cancelled() && (needs.prepare-release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.windows_only)) }}
+    if: ${{ !cancelled() && (needs.prepare-release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.windows_only)) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -462,7 +524,7 @@ jobs:
 
   macos:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     strategy:
       matrix:
         include:
