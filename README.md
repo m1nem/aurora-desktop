@@ -161,6 +161,20 @@ Read the manifest schema, validation rules, and submission checklist in [`plugin
 
 ## Installation
 
+### Option 1: One-line installer (Recommended — Linux & macOS)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/m1nem/auroramp/main/install.sh | sh
+```
+
+The installer automatically fetches the latest GitHub release, handles upgrades cleanly (including `pacman -U` in-place replacement and uninstall-before-install on `rpm-ostree` and traditional RPM distros), and works across init systems (`systemd`, `dinit`, `runit`, `s6`, `openrc`, `sysvinit`, `shepherd` — zero `systemd` dependency, with `sudo`/`doas` support). It provides Flatpak, AppImage, and portable tarball fallbacks on other Linux distros and installs macOS DMGs on Apple Silicon and Intel (including Rosetta shells).
+
+**Flags:** `--dry-run` · `--tag <tag>` · `--method <auto|pacman|deb|rpm|rpm-ostree|flatpak|appimage|tarball|dmg>` · `--yes` / `-y` · `--uninstall` · `--help`
+
+> Windows is not supported by `install.sh`; download `setup.exe` from [Releases](https://github.com/m1nem/auroramp/releases/latest).
+
+Prefer a manual install? The sections below list every published **v1.8.0** asset and per-distro install command.
+
 Prebuilt artifacts for **v1.8.0** are attached to the [GitHub Release](https://github.com/m1nem/auroramp/releases/tag/v1.8.0).
 
 | Platform | Format | Artifact |
