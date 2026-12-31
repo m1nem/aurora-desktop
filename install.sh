@@ -1581,6 +1581,120 @@ uninstall_existing() {
   info "AuroraMP uninstalled. User library, playlists, settings, and cover cache data were preserved."
 }
 
+run_dest_cmd() {
+  _needs_priv=$1
+  shift
+  if [ "$_needs_priv" = "1" ]; then
+    run_priv "$@"
+  else
+    "$@"
+  fi
+}
+
+macos_app_running() {
+  if have pgrep; then
+    if pgrep -x auroramp >/dev/null 2>&1; then
+      return 0
+    fi
+    if pgrep -x AuroraMP >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+install_dmg() {
+  [ "$OS" = "Darwin" ] || die "The dmg method is only supported on macOS."
+  if macos_app_running; then
+    if [ "$HAS_INTERACTIVE" = "1" ] && [ "$ASSUME_YES" != "1" ]; then
+      if ! confirm "AuroraMP is running. Quit AuroraMP, then continue?"; then
+        info "Cancelled. Quit AuroraMP and rerun the installer."
+        exit 0
+      fi
+      if macos_app_running; then
+        die "AuroraMP is still running. Quit it completely and rerun the installer."
+      fi
+    else
+      die "AuroraMP is currently running. Quit AuroraMP and rerun the installer; a running app is not replaced automatically."
+    fi
+  fi
+  fetch_asset
+  if ! check_same_version; then
+    return 0
+  fi
+
+  _dest_dir="$HOME/Applications"
+  _needs_priv=0
+  if [ -d "/Applications" ]; then
+    if [ -w "/Applications" ] || [ "$IS_ROOT" = "1" ] || [ "$PRIV_TOOL" = "sudo" ] || [ "$PRIV_TOOL" = "doas" ]; then
+      _dest_dir="/Applications"
+    fi
+  fi
+  if [ "$_dest_dir" = "/Applications" ] && [ ! -w "/Applications" ] && [ "$IS_ROOT" != "1" ]; then
+    _needs_priv=1
+  fi
+  _dest_app="$_dest_dir/AuroraMP.app"
+  confirm_action "Install AuroraMP $RELEASE_TAG to $_dest_app?"
+
+  MOUNT_DIR="$STAGING_DIR/auroramp-mnt"
+  mkdir -p "$MOUNT_DIR"
+  DMG_ATTACHED=1
+  info "Mounting $ASSET_NAME read-only..."
+  if ! hdiutil attach -nobrowse -readonly -quiet -mountpoint "$MOUNT_DIR" "$DOWNLOADED_FILE"; then
+    die "Could not mount $ASSET_NAME."
+  fi
+  _src_app="$MOUNT_DIR/AuroraMP.app"
+  if [ ! -d "$_src_app" ]; then
+    _found=$(find "$MOUNT_DIR" -maxdepth 3 -type d -name "AuroraMP.app" 2>/dev/null | head -n 1 || true)
+    if [ -n "$_found" ]; then
+      _src_app="$_found"
+    fi
+  fi
+  if [ ! -d "$_src_app" ]; then
+    die "AuroraMP.app was not found inside $ASSET_NAME."
+  fi
+  if [ ! -f "$_src_app/Contents/Info.plist" ] || [ ! -x "$_src_app/Contents/MacOS/auroramp" ]; then
+    die "The AuroraMP.app inside $ASSET_NAME failed sanity checks (Info.plist or executable missing)."
+  fi
+
+  run_dest_cmd "$_needs_priv" mkdir -p "$_dest_dir"
+  _stage_app="$_dest_dir/.AuroraMP.app.new.$$"
+  _old_app="$_dest_dir/.AuroraMP.app.old.$$"
+  run_dest_cmd "$_needs_priv" rm -rf "$_stage_app" "$_old_app"
+  if ! run_dest_cmd "$_needs_priv" ditto "$_src_app" "$_stage_app"; then
+    run_dest_cmd "$_needs_priv" rm -rf "$_stage_app" 2>/dev/null || true
+    die "Could not copy AuroraMP.app to $_dest_dir."
+  fi
+  if [ ! -x "$_stage_app/Contents/MacOS/auroramp" ]; then
+    run_dest_cmd "$_needs_priv" rm -rf "$_stage_app" 2>/dev/null || true
+    die "Copied AuroraMP.app failed the executable sanity check; existing installation was left untouched."
+  fi
+  _had_old=0
+  if [ -d "$_dest_app" ] || [ -L "$_dest_app" ]; then
+    _had_old=1
+    if ! run_dest_cmd "$_needs_priv" mv "$_dest_app" "$_old_app"; then
+      run_dest_cmd "$_needs_priv" rm -rf "$_stage_app" 2>/dev/null || true
+      die "Could not stage the existing AuroraMP.app for replacement; existing installation was left untouched."
+    fi
+  fi
+  if ! run_dest_cmd "$_needs_priv" mv "$_stage_app" "$_dest_app"; then
+    if [ "$_had_old" = "1" ]; then
+      run_dest_cmd "$_needs_priv" mv "$_old_app" "$_dest_app" 2>/dev/null || true
+    fi
+    run_dest_cmd "$_needs_priv" rm -rf "$_stage_app" 2>/dev/null || true
+    die "Could not replace $_dest_app; previous installation was restored where possible."
+  fi
+  if [ "$_had_old" = "1" ]; then
+    run_dest_cmd "$_needs_priv" rm -rf "$_old_app" 2>/dev/null || true
+  fi
+
+  info "Note: current AuroraMP macOS builds are unsigned/not notarized by Apple. Gatekeeper may block the first launch; use Right-click > Open or allow AuroraMP in System Settings > Privacy & Security."
+  if have xattr; then
+    run_dest_cmd "$_needs_priv" xattr -dr com.apple.quarantine "$_dest_app" >/dev/null 2>&1 || true
+  fi
+  info "Installed AuroraMP $RELEASE_TAG to $_dest_app."
+}
+
 install_selected() {
   case "$EFFECTIVE_METHOD" in
     pacman) install_pacman ;;
@@ -1590,9 +1704,7 @@ install_selected() {
     flatpak) install_flatpak ;;
     appimage) install_appimage ;;
     tarball) install_tarball ;;
-    dmg)
-      die "macOS DMG installation is not implemented in this build of install.sh yet; use --dry-run."
-      ;;
+    dmg) install_dmg ;;
     *)
       die "Unsupported installation method: $EFFECTIVE_METHOD"
       ;;
