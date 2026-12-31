@@ -600,7 +600,7 @@ jobs:
           echo "Staged AuroraMP.app: ${app_mb} MB; DMG image size: ${dmg_mb} MB"
           df -h
           du -sh "$APP"
-          hdiutil create -volname "AuroraMP" -size "${dmg_mb}m" -fs HFS+ -ov -format UDRW "$RW_DMG"
+          hdiutil create -size "${dmg_mb}m" -fs HFS+ -volname "AuroraMP" -type UDIF -ov "$RW_DMG"
           hdiutil attach "$RW_DMG" -nobrowse -readwrite
           ditto "$APP" "$MOUNT_POINT/AuroraMP.app"
           test -x "$MOUNT_POINT/AuroraMP.app/Contents/MacOS/auroramp"
