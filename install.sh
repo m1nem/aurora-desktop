@@ -581,34 +581,43 @@ for asset in data.get("assets") or []:
 PY
   else
     awk '
+      function extract(rec, key,    re, s) {
+        re = "\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\""
+        if (match(rec, re)) {
+          s = substr(rec, RSTART, RLENGTH)
+          sub("^\"" key "\"[[:space:]]*:[[:space:]]*\"", "", s)
+          sub(/"$/, "", s)
+          return s
+        }
+        return ""
+      }
       BEGIN { tag=""; name="" }
-      tag == "" && /"tag_name"[[:space:]]*:/ {
-        if (match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-          s=substr($0,RSTART,RLENGTH)
-          sub(/^"tag_name"[[:space:]]*:[[:space:]]*"/,"",s)
-          sub(/"$/,"",s)
-          tag=s
-          print "TAG\t" s
-        }
-      }
-      /"name"[[:space:]]*:/ {
-        if (match($0, /"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-          s=substr($0,RSTART,RLENGTH)
-          sub(/^"name"[[:space:]]*:[[:space:]]*"/,"",s)
-          sub(/"$/,"",s)
-          name=s
-        }
-      }
-      /"browser_download_url"[[:space:]]*:/ {
-        if (match($0, /"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-          s=substr($0,RSTART,RLENGTH)
-          sub(/^"browser_download_url"[[:space:]]*:[[:space:]]*"/,"",s)
-          sub(/"$/,"",s)
-          if (name != "") print "ASSET\t" name "\t" s
+      {
+        line=$0
+        gsub(/},[[:blank:]]*[{]/, "}\n{", line)
+        gsub(/"assets"[[:blank:]]*:[[:blank:]]*\[[{]/, "\"assets\":[\n{", line)
+        n = split(line, parts, "\n")
+        for (i=1; i<=n; i++) {
+          rec=parts[i]
+          if (tag == "" && index(rec, "\"tag_name\"")) {
+            v = extract(rec, "tag_name")
+            if (v != "") {
+              tag=v
+              print "TAG\t" v
+            }
+          }
+          if (index(rec, "\"name\"")) {
+            v = extract(rec, "name")
+            if (v != "") name=v
+          }
+          if (index(rec, "\"browser_download_url\"")) {
+            v = extract(rec, "browser_download_url")
+            if (v != "" && name != "") print "ASSET\t" name "\t" v
+          }
         }
       }
       END { if (tag == "") exit 1 }
-    ' "$_json"
+    ' "$_json" > "$RELEASE_META"
   fi
 }
 
