@@ -21,10 +21,15 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Existing release tag to attach Android APKs to when android_only is true'
+        description: 'Existing release tag to attach Android APKs or macOS ARM64 DMG to when android_only or macos_arm_only is true'
         required: false
         type: string
         default: ''
+      macos_arm_only:
+        description: 'Run only the macOS Apple Silicon (aarch64-apple-darwin) build job'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -35,7 +40,7 @@ concurrency:
 
 jobs:
   prepare-release:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) && !(github.event_name == 'workflow_dispatch' && inputs.macos_arm_only) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -59,7 +64,7 @@ jobs:
 
   android:
     needs: prepare-release
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.android_only) || (needs.prepare-release.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.windows_only))) }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.macos_arm_only) && ((github.event_name == 'workflow_dispatch' && inputs.android_only) || (needs.prepare-release.result == 'success' && !(github.event_name == 'workflow_dispatch' && inputs.windows_only))) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -215,7 +220,7 @@ jobs:
 
   linux-x86_64:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) && !(github.event_name == 'workflow_dispatch' && inputs.macos_arm_only) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -312,7 +317,7 @@ jobs:
 
   arch-x86_64:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) && !(github.event_name == 'workflow_dispatch' && inputs.macos_arm_only) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -364,7 +369,7 @@ jobs:
 
   flatpak-x86_64:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) && !(github.event_name == 'workflow_dispatch' && inputs.macos_arm_only) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -449,7 +454,7 @@ jobs:
 
   windows-x86_64:
     needs: prepare-release
-    if: ${{ !cancelled() && (needs.prepare-release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.windows_only)) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
+    if: ${{ !cancelled() && (needs.prepare-release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.windows_only)) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) && !(github.event_name == 'workflow_dispatch' && inputs.macos_arm_only) }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -524,16 +529,12 @@ jobs:
 
   macos:
     needs: prepare-release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
+    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.windows_only) && !(github.event_name == 'workflow_dispatch' && inputs.android_only) && ((github.event_name == 'workflow_dispatch' && inputs.macos_arm_only) || (needs.prepare-release.result == 'success')) }}
+    permissions:
+      contents: write
     strategy:
       matrix:
-        include:
-          - runs-on: macos-15
-            target: aarch64-apple-darwin
-            arch: aarch64
-          - runs-on: macos-15-intel
-            target: x86_64-apple-darwin
-            arch: x86_64
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.macos_arm_only && '[{"runs-on":"macos-15","target":"aarch64-apple-darwin","arch":"aarch64"}]' || '[{"runs-on":"macos-15","target":"aarch64-apple-darwin","arch":"aarch64"},{"runs-on":"macos-15-intel","target":"x86_64-apple-darwin","arch":"x86_64"}]') }}
     runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v4
@@ -542,15 +543,40 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Build macOS release
         run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Bundle .app
+      - name: Bundle .app and create DMG
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          MACOS_ARM_ONLY: ${{ inputs.macos_arm_only }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
+          TAG=""
+          if [ "$MACOS_ARM_ONLY" = "true" ]; then
+            TAG="$RELEASE_TAG"
+          fi
+          if [ -z "$TAG" ]; then TAG="$INPUT_TAG"; fi
           if [ -z "$TAG" ]; then TAG="$GITHUB_REF_NAME"; fi
           VER="${TAG#v}"
-          APP="dist/AuroraMP.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          STAGE="$RUNNER_TEMP/auroramp-dmg"
+          APP="$STAGE/AuroraMP.app"
+          RW_DMG="$RUNNER_TEMP/AuroraMP-rw.dmg"
+          MOUNT_POINT="/Volumes/AuroraMP"
+          FINAL_DMG="dist/AuroraMP-${VER}-${{ matrix.arch }}.dmg"
+          cleanup() {
+            if [ -d "$MOUNT_POINT" ]; then
+              hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || hdiutil detach "$MOUNT_POINT" -force >/dev/null 2>&1 || true
+            fi
+            rm -f "$RW_DMG" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          if [ -d "$MOUNT_POINT" ]; then
+            hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || hdiutil detach "$MOUNT_POINT" -force >/dev/null 2>&1 || true
+          fi
+          rm -rf "$STAGE"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" dist
           cp "target/${{ matrix.target }}/release/aurora-native" "$APP/Contents/MacOS/auroramp"
+          chmod +x "$APP/Contents/MacOS/auroramp"
+          test -x "$APP/Contents/MacOS/auroramp"
           cp src/assets/icons/icon.png "$APP/Contents/Resources/auroramp.png"
           cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -568,8 +594,46 @@ jobs:
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
           EOF
-          hdiutil create -volname "AuroraMP" -srcfolder "$APP" -ov -format UDZO "dist/AuroraMP-${VER}-${{ matrix.arch }}.dmg"
+          rm -rf target
+          app_mb="$(du -sm "$APP" | awk '{print $1}')"
+          dmg_mb=$(( app_mb * 2 + 128 ))
+          echo "Staged AuroraMP.app: ${app_mb} MB; DMG image size: ${dmg_mb} MB"
+          df -h
+          du -sh "$APP"
+          hdiutil create -volname "AuroraMP" -size "${dmg_mb}m" -fs HFS+ -ov -format UDRW "$RW_DMG"
+          hdiutil attach "$RW_DMG" -nobrowse -readwrite
+          ditto "$APP" "$MOUNT_POINT/AuroraMP.app"
+          test -x "$MOUNT_POINT/AuroraMP.app/Contents/MacOS/auroramp"
+          sync
+          hdiutil detach "$MOUNT_POINT"
+          hdiutil convert "$RW_DMG" -format UDZO -ov -o "$FINAL_DMG"
+          test -f "$FINAL_DMG"
+          ls -lh "$FINAL_DMG"
+          rm -rf "$STAGE"
+      - name: Upload macOS DMG workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuroraMP-macos-${{ matrix.arch }}
+          path: dist/AuroraMP-*-${{ matrix.arch }}.dmg
+          if-no-files-found: error
       - uses: softprops/action-gh-release@v2
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.macos_arm_only) }}
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: dist/*.dmg
+      - name: Attach macOS ARM64 DMG to existing release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_arm_only && matrix.arch == 'aarch64' && inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VER="${RELEASE_TAG#v}"
+          DMG="dist/AuroraMP-${VER}-aarch64.dmg"
+          test -f "$DMG"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$DMG" --clobber
+            echo "Uploaded $DMG to release $RELEASE_TAG."
+          else
+            echo "::notice::GitHub Release '$RELEASE_TAG' does not exist yet; leaving $DMG as a workflow artifact without failing."
+          fi
